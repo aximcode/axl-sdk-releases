@@ -88,10 +88,11 @@ axl_http_server_add_websocket_ex(AxlHttpServer *s, const char *path,
 // drop policy — which is why exactly one is.
 // ---------------------------------------------------------------------------
 
-#define WS_OUT_MAX_FRAMES  1024u
-#define WS_OUT_MAX_BYTES   (512u * 1024u)
+#define WS_OUT_MAX_FRAMES  AXL_WS_OUT_MAX_FRAMES
+#define WS_OUT_MAX_BYTES   AXL_WS_OUT_MAX_BYTES
 
 static void ws_outq_pump(HttpConn *conn);
+static void ws_close_pending_now(HttpConn *conn);
 
 /* Remove + free the head node (the frame whose send just completed). */
 static void
@@ -112,8 +113,9 @@ ws_outq_pop_free_head(HttpConn *conn)
 }
 
 /* Drop the oldest DROPPABLE frame to stay within budget. The in-flight head
-   (its buffer is referenced by a pending send) is never dropped — drop the
-   oldest queued-but-not-yet-sent frame instead. */
+   (its buffer is referenced by a pending send) is never dropped, nor is a
+   frame axl_ws_try_send queued (keep) -- drop the oldest queued, not yet
+   sent, lossy frame instead. */
 static void
 ws_outq_drop_one(HttpConn *conn)
 {
@@ -122,6 +124,10 @@ ws_outq_drop_one(HttpConn *conn)
     if (conn->ws_out_inflight) {
         prev   = conn->ws_out_head;          /* keep the in-flight head */
         victim = (prev != NULL) ? prev->next : NULL;
+    }
+    while (victim != NULL && victim->keep) {
+        prev   = victim;
+        victim = victim->next;
     }
     if (victim == NULL) {
         return;                               /* nothing droppable */
@@ -173,7 +179,23 @@ ws_out_on_sent_body(AxlTcp *sock, AxlStatus status, void *data)
         return false;
     }
     ws_outq_pop_free_head(conn);
+    if (conn->ws_close_deferred) {
+        ws_close_pending_now(conn);   /* nothing more goes out; close it now */
+        return false;
+    }
     ws_outq_pump(conn);
+    /* A refused try_send is owed one WRITABLE once half the budget is free:
+       room for real progress, not one frame's worth of churn. Disarmed
+       first, so a try_send from the handler that is refused re-arms. */
+    if (conn->active && conn->ws_out_armed
+        && conn->ws_out_bytes <= WS_OUT_MAX_BYTES / 2u
+        && conn->ws_out_count <= WS_OUT_MAX_FRAMES / 2u) {
+        conn->ws_out_armed = false;
+        if (conn->ws_connected && conn->ws_conn_handler != NULL) {
+            conn->ws_conn_handler((AxlWsConn *)conn, AXL_WS_WRITABLE, NULL, 0,
+                                  conn->ws_data);
+        }
+    }
     return false;   /* one-shot per frame */
 }
 
@@ -234,10 +256,38 @@ ws_outq_pump(HttpConn *conn)
     reset_connection(conn);
 }
 
+/* Does a frame of @p len fit the budget as the queue stands, shedding
+   nothing? */
+static bool
+ws_outq_fits(const HttpConn *conn, size_t len)
+{
+    return conn->ws_out_count < WS_OUT_MAX_FRAMES
+           && conn->ws_out_bytes + len <= WS_OUT_MAX_BYTES;
+}
+
+static int ws_outq_push(HttpConn *conn, const void *frame, size_t len,
+                        bool keep);
+
 int
 ws_outq_enqueue(HttpConn *conn, const void *frame, size_t len)
 {
+    return ws_outq_push(conn, frame, len, false);
+}
+
+/* Queue a frame. Lossy (keep false): shed older lossy frames to make room.
+   Lossless (keep true): queue it only if it fits as things stand, else
+   AXL_BUSY with nothing queued and the connection armed for WRITABLE. */
+static int
+ws_outq_push(HttpConn *conn, const void *frame, size_t len, bool keep)
+{
     if (conn == NULL || frame == NULL || len == 0) {
+        return AXL_ERR;
+    }
+    /* Nothing more goes out on a connection whose close is pending (a pong
+       would retry the head frame a failed send left queued), or that is
+       being torn down: a send from its own DISCONNECT handler would hand a
+       frame to a transport closed, and a TLS context freed, right after. */
+    if (conn->ws_close_deferred || conn->tearing_down) {
         return AXL_ERR;
     }
 
@@ -259,10 +309,16 @@ ws_outq_enqueue(HttpConn *conn, const void *frame, size_t len)
         return AXL_ERR;
     }
 
+    if (keep && !ws_outq_fits(conn, len)) {
+        conn->ws_out_armed = true;
+        return AXL_BUSY;
+    }
+
     /* Lossy back-pressure: drop the oldest droppable frame(s) until the new one
-       fits within budget. Keep at least the in-flight head. */
-    while ((conn->ws_out_count >= WS_OUT_MAX_FRAMES
-            || conn->ws_out_bytes + len > WS_OUT_MAX_BYTES)
+       fits within budget. Keep at least the in-flight head, and every frame
+       try_send queued: with nothing left to shed the frame is queued over
+       budget, by at most this one frame (the next lossy send sheds it). */
+    while (!ws_outq_fits(conn, len)
            && conn->ws_out_count > (conn->ws_out_inflight ? 1u : 0u)) {
         size_t before = conn->ws_out_count;
         ws_outq_drop_one(conn);
@@ -281,6 +337,7 @@ ws_outq_enqueue(HttpConn *conn, const void *frame, size_t len)
         return AXL_ERR;
     }
     n->len  = len;
+    n->keep = keep;
     n->next = NULL;
 
     if (conn->ws_out_tail != NULL) {
@@ -335,13 +392,79 @@ ws_outq_clear(HttpConn *conn)
     conn->ws_out_count    = 0;
     conn->ws_out_bytes    = 0;
     conn->ws_out_inflight = false;
+    conn->ws_out_armed    = false;
+}
+
+/* Complete a close an app-called send deferred, from a server callback
+   (nothing of the app's is on the stack). Removes the one-shot, if any. */
+static void
+ws_close_pending_now(HttpConn *conn)
+{
+    if (conn->active && conn->ws_close_deferred && !conn->tearing_down
+        && !conn->ws_in_connect && conn->ws_in_send == 0) {
+        if (conn->ws_close_abortive) {
+            reset_connection_abortive(conn);
+        } else {
+            reset_connection(conn);
+        }
+    }
+}
+
+/* The one-shot: a close an app-called send deferred (its transport failed),
+   run from the loop after the app's call has returned, as any other
+   teardown runs. */
+static bool
+ws_close_deferred_cb(void *data)
+{
+    HttpConn      *conn = (HttpConn *)data;
+    AxlHttpServer *s    = conn->server;
+
+    http_dispatch_begin(s);
+    conn->ws_close_src = 0;
+    ws_close_pending_now(conn);
+    http_dispatch_end(s);
+    return AXL_SOURCE_REMOVE;
+}
+
+/* Queue a frame from an app-called send, with the connection's teardown held
+   off while the send is on the stack (do_reset_connection defers it). A send
+   whose transport failed has deferred the close: it returns AXL_ERR, and the
+   close -- DISCONNECT included -- runs from the loop. Inside CONNECT the
+   CONNECT delivery runs it instead, once the handler returns. */
+static int
+ws_send_frame(HttpConn *conn, const void *frame, size_t len, bool keep)
+{
+    conn->ws_in_send++;
+    int rc = ws_outq_push(conn, frame, len, keep);
+    conn->ws_in_send--;
+    if (conn->ws_in_send == 0 && conn->ws_close_deferred && !conn->ws_in_connect) {
+        if (conn->ws_close_src == 0) {
+            /* 1 ms: axl_loop_add_timeout refuses 0. Without a source (no
+               room, or no loop running) the close still completes: at the
+               connection's next event, when the app closes it, or when the
+               server is freed. */
+            conn->ws_close_src = axl_loop_add_timeout(conn->server->loop, 1,
+                                                      ws_close_deferred_cb, conn);
+            if (conn->ws_close_src == 0) {
+                axl_warning("ws: cannot schedule a failed send's close; it "
+                            "completes at the connection's next event, the "
+                            "app's close, or the server's free");
+            }
+        }
+        return AXL_ERR;
+    }
+    if (conn->ws_close_deferred) {
+        return AXL_ERR;   /* inside CONNECT, or a nested send: not delivered */
+    }
+    return rc;
 }
 
 static int ws_broadcast_body(AxlHttpServer *s, const char *path,
                              const void *bcast_data, size_t size);
 
-/* A send failure on any connection fires its DISCONNECT mid-loop; bracketed
-   so a DISCONNECT that frees the server waits until the loop is done. */
+/* Bracketed so a server free asked for while the loop runs waits until it is
+   done. A connection whose send fails does not tear down mid-loop: its close
+   is deferred to the loop (ws_send_frame). */
 int
 axl_http_server_ws_broadcast(AxlHttpServer *s, const char *path,
                              const void *bcast_data, size_t size)
@@ -387,8 +510,9 @@ ws_broadcast_body(AxlHttpServer *s, const char *path,
 
     for (size_t i = 0; i < s->max_conns; i++) {
         HttpConn *conn = &s->conns[i];
-        if (!conn->active || !conn->is_websocket || conn->ws_close_deferred) {
-            continue;
+        if (!conn->active || !conn->is_websocket || conn->ws_close_deferred
+            || conn->tearing_down) {
+            continue;   /* closing: its own DISCONNECT may be the broadcaster */
         }
         if (conn->ws_path == NULL || axl_strcmp(conn->ws_path, path) != 0) {
             continue;
@@ -397,7 +521,7 @@ ws_broadcast_body(AxlHttpServer *s, const char *path,
         /* Through the connection's outbound queue (it copies the frame), so
            a burst of broadcasts is delivered in order and stays subject to the
            queue's drop-oldest policy for as long as it is undelivered. */
-        if (ws_outq_enqueue(conn, frame, frame_len) != AXL_OK) {
+        if (ws_send_frame(conn, frame, frame_len, false) != AXL_OK) {
             axl_warning("ws broadcast enqueue failed for conn %zu", i);
         }
     }
@@ -581,6 +705,14 @@ process_websocket_data(
 {
     uint8_t *buf;
     size_t   buf_len;
+    uint32_t gen = conn->gen;   /* see HttpConn.gen: a handler can outlive it */
+
+    /* A close a failed send left pending: complete it, deliver nothing.
+       This is the server's callback, so DISCONNECT may fire here. */
+    if (conn->ws_close_deferred) {
+        ws_close_pending_now(conn);
+        return;
+    }
 
     /* Combine partial data from previous receive */
     if (conn->ws_partial_buf != NULL && conn->ws_partial_len > 0) {
@@ -633,8 +765,16 @@ process_websocket_data(
             uint8_t pong_buf[256];
             size_t pong_len = ws_build_frame(WS_OP_PONG, payload,
                 hdr.payload_len, pong_buf, sizeof(pong_buf));
-            if (pong_len > 0) {
+            /* (A pending close never reaches here -- the parser returns
+               first -- and ws_outq_push refuses one anyway.) */
+            if (pong_len > 0 && !conn->ws_close_deferred) {
                 ws_outq_enqueue(conn, pong_buf, pong_len);
+            }
+            if (!http_conn_same(conn, gen)) {
+                if (buf != data) {
+                    axl_free(buf);
+                }
+                return;   /* the pong's send failed and tore the connection down */
             }
         } else if (hdr.opcode == WS_OP_CLOSE) {
             /* Clean close: tear down. Do NOT synchronously echo a close
@@ -666,10 +806,18 @@ process_websocket_data(
                                  conn->ws_data);
             }
             /* A handler may have torn the connection down (axl_ws_conn_close):
-               stop parsing further frames into a reset conn. */
-            if (!conn->active) {
+               stop parsing further frames into a reset conn -- or into the
+               slot's NEXT connection, which a handler running a nested loop
+               can outlive its own into (HttpConn.gen). One whose send failed
+               left the close PENDING: no more frames reach the app, and the
+               close is completed here, now the handler has returned (this is
+               the server's callback, not the app's). */
+            if (!http_conn_same(conn, gen) || conn->ws_close_deferred) {
                 if (buf != data) {
                     axl_free(buf);
+                }
+                if (http_conn_same(conn, gen)) {
+                    ws_close_pending_now(conn);
                 }
                 return;
             }
@@ -693,25 +841,40 @@ process_websocket_data(
 // ---------------------------------------------------------------------------
 
 static int ws_send_body(AxlWsConn *ws_conn, size_t opcode, const void *data,
-                        size_t size);
+                        size_t size, bool keep);
 
-/* A failed send tears the connection down and fires DISCONNECT, which may
-   free the server: bracketed like a server callback (http_dispatch_begin). */
-int
-axl_ws_send(AxlWsConn *ws_conn, size_t opcode, const void *data, size_t size)
+/* Bracketed like a server callback (http_dispatch_begin): a send no longer
+   tears its connection down inside the call (ws_send_frame defers it), but
+   the bracket keeps any server free asked for meanwhile until it returns. */
+static int
+ws_send_dispatch(AxlWsConn *ws_conn, size_t opcode, const void *data,
+                 size_t size, bool keep)
 {
     HttpConn      *conn = (HttpConn *)ws_conn;
     AxlHttpServer *s    = (conn != NULL) ? conn->server : NULL;
     int            rc;
 
     http_dispatch_begin(s);
-    rc = ws_send_body(ws_conn, opcode, data, size);
+    rc = ws_send_body(ws_conn, opcode, data, size, keep);
     http_dispatch_end(s);
     return rc;
 }
 
+int
+axl_ws_send(AxlWsConn *ws_conn, size_t opcode, const void *data, size_t size)
+{
+    return ws_send_dispatch(ws_conn, opcode, data, size, false);
+}
+
+int
+axl_ws_try_send(AxlWsConn *ws_conn, size_t opcode, const void *data, size_t size)
+{
+    return ws_send_dispatch(ws_conn, opcode, data, size, true);
+}
+
 static int
-ws_send_body(AxlWsConn *ws_conn, size_t opcode, const void *data, size_t size)
+ws_send_body(AxlWsConn *ws_conn, size_t opcode, const void *data, size_t size,
+             bool keep)
 {
     HttpConn *conn = (HttpConn *)ws_conn;
     if (conn == NULL || data == NULL || size == 0) {
@@ -746,9 +909,9 @@ ws_send_body(AxlWsConn *ws_conn, size_t opcode, const void *data, size_t size)
     }
 
     /* Through the connection's outbound queue (it copies the frame), so
-       back-to-back sends are delivered in order and stay subject to the
-       queue's drop-oldest policy for as long as they are undelivered. */
-    int rc = ws_outq_enqueue(conn, frame, frame_len);
+       back-to-back sends are delivered in order; a lossy one stays subject
+       to the queue's drop-oldest policy for as long as it is undelivered. */
+    int rc = ws_send_frame(conn, frame, frame_len, keep);
     axl_free(frame);
     return rc;
 }
@@ -799,8 +962,15 @@ int
 axl_ws_conn_close(AxlWsConn *ws_conn)
 {
     HttpConn *conn = (HttpConn *)ws_conn;
-    if (conn == NULL || !conn->active || !conn->is_websocket
-        || conn->ws_close_deferred) {
+    if (conn == NULL || !conn->active || !conn->is_websocket) {
+        return AXL_ERR;
+    }
+    /* A close already pending is the app's to complete once nothing it
+       waits for is on the stack: a send whose transport failed defers its
+       teardown to a loop one-shot, and the app closing first must not be
+       refused -- nor wait on a one-shot that could not be scheduled. Inside
+       CONNECT (or a send) it stays pending, and this close is a no-op. */
+    if (conn->ws_close_deferred && (conn->ws_in_connect || conn->ws_in_send > 0)) {
         return AXL_ERR;
     }
     /* Tear down (reset_connection fires the handler's AXL_WS_DISCONNECT).

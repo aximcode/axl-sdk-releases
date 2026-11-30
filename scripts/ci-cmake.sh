@@ -128,8 +128,16 @@ reports_version() {
 }
 
 if ! reports_version "$bin"; then
+    # axl_trap_exit (axl-trap.sh), not a bare trap: curl and tar fork below.
+    # Sourced HERE, on the one path that sets a trap, so --version, the
+    # other version queries and `name` answer from a lone copy of this
+    # script (axl_use_pinned_cmake asks --version before anything else, and
+    # fixtures copy this script on its own). axl-trap.sh defines functions
+    # only; a copy that reaches the download needs it beside.
+    # shellcheck source=axl-trap.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/axl-trap.sh" || exit 1
     tmp="$(mktemp -d "$root/.ci-cmake.XXXXXX")"
-    trap 'rm -rf "$tmp"' EXIT
+    axl_trap_exit 'rm -rf "$tmp"'
     url="https://github.com/Kitware/CMake/releases/download/v$version/$name.tar.gz"
     echo "ci-cmake.sh: fetching $url" >&2
     if ! curl -fsSL --retry 3 -o "$tmp/$name.tar.gz" "$url"; then

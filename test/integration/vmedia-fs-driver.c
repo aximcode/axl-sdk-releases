@@ -32,9 +32,12 @@
  * backend does not latch an error, so a fail-once fixture would let the
  * retry succeed and silently weaken the error=1 / refuse assertions.
  *
- * At start the driver copies every file in fs0:\vm\ into memory and
- * publishes them, flat, as `AXLVM:`. `load`ed from the shell it stays
- * resident, so the volume is live for every later command in that shell.
+ * At start the driver copies every file in the vm\ directory beside its own
+ * image into memory and publishes them, flat, as `AXLVM:`. Beside itself,
+ * not at a fixed fs0:\vm\: the test's files are where the test's run put
+ * them -- fs0:\ booted, the lease's directory on a pooled guest, whose fs0:
+ * is the pool's disk. `load`ed from the shell it stays resident, so the
+ * volume is live for every later command in that shell.
  *
  * Driven by test/integration/test-vmedia-reads-qemu.sh.
  *
@@ -49,7 +52,7 @@
 #include <axl/axl-fs-provider.h>
 
 #define VM_MAP            "AXLVM"
-#define VM_SRC_DIR        "fs0:\\vm"
+#define VM_SRC_DIR        "vm"   /* beside the driver's image */
 #define VM_MAX_FILES      8u
 /* The largest read the media returns intact. Deliberately the fixture's own
    constant, not the library's: the fixture models the media, and must not
@@ -269,7 +272,11 @@ static const AxlGuid vm_guid = AXL_GUID(
 static bool
 vm_load_sources(void)
 {
-    AxlDir *dir = axl_dir_open(VM_SRC_DIR);
+    char src_dir[512];
+    if (axl_app_image_dir_path(VM_SRC_DIR, src_dir, sizeof(src_dir)) != AXL_OK) {
+        return false;
+    }
+    AxlDir *dir = axl_dir_open(src_dir);
     if (dir == NULL) {
         return false;
     }
@@ -284,7 +291,7 @@ vm_load_sources(void)
             ok = false;
             break;
         }
-        AXL_AUTO_FREE char *src = axl_asprintf("%s\\%s", VM_SRC_DIR, e.name);
+        AXL_AUTO_FREE char *src = axl_asprintf("%s\\%s", src_dir, e.name);
         VmFile             *v   = &vm_files[vm_count];
         void               *buf = NULL;
         if (src == NULL

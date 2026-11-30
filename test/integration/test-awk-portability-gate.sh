@@ -25,13 +25,15 @@
 #
 # Usage: ./test/integration/test-awk-portability-gate.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 GATE="$PROJECT_DIR/scripts/check-awk-portability.py"
 
-WORK="$(mktemp -d -t axl-awkgate.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-awkgate.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }

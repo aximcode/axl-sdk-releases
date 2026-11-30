@@ -1,9 +1,7 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=72 local-only=0 builds=9p guest=none
-# guest=none: it types into the guest Shell (test_send_stdin), and a leased
-#   guest takes no typed serial input.
+# test-meta: arch=both needs= est=72 local-only=0 builds=9p guest=standard
 # test-9p-tool-serve-qemu.sh -- `9p serve` as a RESIDENT driver. The guest
-# Shell runs `9p.efi serve fs0:\9pexport --detach`, which deploys the
+# Shell runs `9p.efi serve fsN:\9pexport --detach`, which deploys the
 # embedded 9p-serve-dxe.efi; the driver brings the NIC up, exports the
 # staged tree and listens. The host then drives it with p9-client.py -- the
 # same wire client Phase 4 is gated by -- over a QEMU port forward.
@@ -16,12 +14,17 @@
 # its functional suite runs (~2 s) -- the adversarial suite is Phase 4's
 # gate and re-running it here would buy nothing for ~35 s.
 #
-# UNATTENDED SEQUENCE: the command sequence lives in startup.nsh and the
-# host runs its clients inside `stall` windows sized to the work (see the
-# *_WINDOW_US constants). A stall before a `reset -s` matters for
-# correctness, not just timing: it keeps the guest ALIVE while a post-stop
-# probe runs, so "the port no longer serves 9P" is evidence that the stop
-# closed the listener rather than that QEMU went away underneath it.
+# UNATTENDED SEQUENCE: the command sequence lives in
+# test-9p-tool-serve-qemu.nsh (booted, startup.nsh runs it and leaves the
+# prompt; on a lease the console is handed to a Shell and the script typed
+# there -- test_enable_stdin, common-test.sh) and the
+# host runs its clients inside `sleep.efi` windows sized to the work (see the
+# *_WINDOW_S constants). The wait after serve-stop matters for correctness,
+# not just timing: it keeps the guest ALIVE while a post-stop probe runs, so
+# "the port no longer serves 9P" is evidence that the stop closed the
+# listener rather than that QEMU went away underneath it. After the final
+# Ctrl-C the script stops (the break is handed back to the Shell) and the
+# guest waits at the prompt, alive, for the last probe.
 #
 # The run ends with serve's DOCUMENTED DEFAULT — no --detach, so the
 # launcher supervises in the foreground until Ctrl-C. That one needs guest
@@ -38,9 +41,14 @@
 # same-port re-listen that answers a real client proves serve-stop RELEASED
 # the port rather than just muting it. EFI_TCP4 has no SO_REUSEADDR.
 #
-# The export tree is staged from the HOST into the FAT image, so the guest
-# needs no seeding step and the bytes are exact. It mirrors the tree
-# p9-client.py's functional suite expects:
+# The export tree is staged from the HOST into a FAT image of its own
+# (TEST_DISK2: attached at boot, hot-plugged as a USB stick on a lease), so
+# the guest needs no seeding step and the bytes are exact. Not the boot disk:
+# a lease's is its virtio-fs share, and the resident driver reads the export
+# from its loop's TPL_CALLBACK tick, which OVMF's VirtioFsDxe does not
+# survive (it takes no TPL around a request; FAT does). The script finds the
+# stick by its marker (p9mark.txt); its fsN: is not the same booted and on a
+# lease. It mirrors the tree p9-client.py's functional suite expects:
 #   9pexport/hello.txt      "hello from 9p server\n"   (21 bytes)
 #   9pexport/sub/inner.txt  "inner\n"                  (6 bytes)
 #
@@ -57,13 +65,13 @@ test_setup
 
 HOST_PORT=$(test_port 0)
 GUEST_PORT=5640
-# Guest-side windows, in microseconds for the Shell's `stall`. Each is a
+# Guest-side windows, in seconds for `sleep.efi` (an idle wait). Each is a
 # BUDGET for a measured piece of host work, sized from what that work
 # actually takes (the run prints the functional suite's elapsed time against
 # its window) plus room for a slow CI host -- not a hang mask. p9-client.py's
 # own socket timeouts fail red long before any of these close, so widening
 # them buys nothing but idle seconds, doubled across two arches.
-SERVE_WINDOW_US=12000000    # host functional suite: 1 s X64 / 2 s AARCH64
+SERVE_WINDOW_S=12           # host functional suite: 1 s X64 / 2 s AARCH64
 # The post-stop probe is the one budget that is NOT sized to observed work:
 # it is sized to STOPPED_PROBE_S, because a correctly released port answers
 # the probe's SYN with nothing at all rather than with a refusal (see the
@@ -73,11 +81,11 @@ SERVE_WINDOW_US=12000000    # host functional suite: 1 s X64 / 2 s AARCH64
 # reporting success for a listener serve-stop was supposed to have closed
 # AND consuming the foreground fixture's one-shot mutations (the retry loop
 # below would then fail EEXIST forever). The margin is the point.
-# The same pair covers the Ctrl-C teardown's identical probe at the end of
-# the run, where the thing the window has to outlast is `reset -s` rather
-# than a re-serve: the probe asserts the guest is still UP.
+# The Ctrl-C teardown's identical probe at the end of the run needs no
+# window: the Ctrl-C stops the script, so the guest stays at the prompt, UP,
+# for as long as the probe takes.
 STOPPED_PROBE_S=8           # host-side hard bound on each not-serving probe
-STOPPED_WINDOW_US=16000000  # guest window: must exceed STOPPED_PROBE_S
+STOPPED_WINDOW_S=16         # guest window: must exceed STOPPED_PROBE_S
 # The foreground SERVE itself needs no window: `9p serve` without --detach
 # blocks the guest itself until the host's Ctrl-C arrives.
 
@@ -94,45 +102,22 @@ test_add_efi "$TEST_BUILD_DIR/tools/9p.efi"
 # MUTATES what it walks (it Tlcreates wtest.txt and Tmkdirs newdir), so a
 # second run against the first run's tree fails on EEXIST -- a fixture
 # collision that would look exactly like a broken foreground serve.
+P9_STAGING="$TEST_TMPDIR/p9disk"
 for _root in 9pexport 9pexport-fg; do
-    mkdir -p "$TEST_STAGING/$_root/sub"
-    printf 'hello from 9p server\n' > "$TEST_STAGING/$_root/hello.txt"
-    printf 'inner\n'                > "$TEST_STAGING/$_root/sub/inner.txt"
+    mkdir -p "$P9_STAGING/$_root/sub"
+    printf 'hello from 9p server\n' > "$P9_STAGING/$_root/hello.txt"
+    printf 'inner\n'                > "$P9_STAGING/$_root/sub/inner.txt"
 done
+printf 'p9mark\r\n' > "$P9_STAGING/p9mark.txt"
+export TEST_DISK2="$TEST_TMPDIR/p9export.img"
+if ! qemu_stage_disk "$P9_STAGING" "$TEST_DISK2" P9; then
+    echo "FAIL: cannot build the export volume's image"
+    exit 1
+fi
 
-# Interpolated heredoc (unquoted) so $GUEST_PORT lands in the startup script.
-cat << NSHEOF | test_set_startup
-@echo -off
-fs0:
-cd \\
-
-echo Connecting drivers...
-connect -r
-stall 1000000
-
-echo Configuring network via DHCP...
-ifconfig -s eth0 dhcp
-stall 3000000
-
-echo TOOL-SERVE
-9p.efi serve fs0:\\9pexport --port ${GUEST_PORT} --detach
-echo TOOL-STATUS-1
-9p.efi status
-echo TOOL-STATUS-1-DONE
-echo TOOL-SERVE-READY
-stall ${SERVE_WINDOW_US}
-9p.efi serve-stop
-9p.efi status
-echo TOOL-STOPPED
-stall ${STOPPED_WINDOW_US}
-echo TOOL-FG-SERVE
-9p.efi serve fs0:\\9pexport-fg --port ${GUEST_PORT}
-echo TOOL-FG-EXITED
-9p.efi status
-echo TOOL-FG-DONE
-stall ${STOPPED_WINDOW_US}
-reset -s
-NSHEOF
+# --keep-up: the prompt stays after the script, for the final Ctrl-C and the
+# probe after it.
+test_use_nsh --keep-up "$GUEST_PORT" "$SERVE_WINDOW_S" "$STOPPED_WINDOW_S"
 
 test_build_image
 
@@ -144,7 +129,7 @@ test_add_port_forward "$HOST_PORT" "$GUEST_PORT"
 test_enable_stdin
 test_run_background
 
-echo "  QEMU PID: $TEST_QEMU_PID, host :$HOST_PORT -> guest :$GUEST_PORT"
+echo "  host :$HOST_PORT -> guest :$GUEST_PORT"
 
 if ! test_wait_boot "TOOL-SERVE-READY" 120; then
     echo "FAIL: '9p serve' did not reach the ready marker within ${TEST_WAITED_S} seconds"
@@ -159,7 +144,7 @@ _client_start=$SECONDS
 timeout 90 python3 "$(dirname "$0")/p9-client.py" 127.0.0.1 "$HOST_PORT" \
     > "$CLIENT_OUT" 2>&1 || CLIENT_RC=$?
 echo "  functional suite took $((SECONDS - _client_start))s of the" \
-     "$((SERVE_WINDOW_US / 1000000))s serve window"
+     "${SERVE_WINDOW_S}s serve window"
 
 PASS=0
 FAIL=0
@@ -167,6 +152,13 @@ pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
 
 test_clean_log
+# The export volume the script found (the stick's marker): the paths the
+# launcher prints name it.
+P9VOL=$(grep -aoxE 'TOOL-VOLUME fs[0-9]+:' "$TEST_CLEAN_LOG" | head -1 | cut -d' ' -f2 || true)
+if [[ -z "$P9VOL" ]]; then
+    echo "FAIL: the script found no export volume ($(grep -a 'TOOL-VOLUME' "$TEST_CLEAN_LOG" | head -1))"
+    exit 1
+fi
 
 assert_guest_line() {
     local log="${2:-$TEST_CLEAN_LOG}"
@@ -200,9 +192,13 @@ assert_client_line() {
 # instant refusal, which is why the pre-fix probe returned in under a
 # second; whether a given teardown leaves the IP4 receive path up enough to
 # RST varies, so pinning either outcome would be pinning an accident.) Both
-# outcomes prove the same thing. What must NOT happen is a COMPLETED 9P
-# session -- that is the only way p9-client.py exits 0, so the assertion
-# still fails loudly if the port is really still serving.
+# outcomes prove the same thing. What must NOT happen is a 9P session: a
+# Tversion answered at all (its VERSION line) means the port still serves,
+# however the rest of the run went. Not the exit status alone: a server that
+# kept running after the Ctrl-C answers the functional suite's second run on
+# the same tree with Rlerror EEXIST (the first run created wtest.txt), which
+# p9-client.py reports as a CLIENT ERROR -- read as a refusal, that passed a
+# serve the Ctrl-C never stopped (sabotage, 2026-11-13).
 #
 # Guest-still-up is part of the claim, not a side condition: a port that
 # does not serve 9P proves the teardown closed the listener only while the
@@ -212,8 +208,10 @@ assert_port_not_serving() {
     local rc=0 alive=0 why t0=$SECONDS
     timeout "$STOPPED_PROBE_S" python3 "$(dirname "$0")/p9-client.py" \
         127.0.0.1 "$HOST_PORT" > "$out" 2>&1 || rc=$?
-    kill -0 "$TEST_QEMU_PID" 2>/dev/null && alive=1
-    if grep -q "CLIENT ERROR" "$out"; then
+    test_guest_running && alive=1
+    if grep -q "^VERSION " "$out"; then
+        why="unexpected: a 9P session answered ($(grep -m1 'CLIENT ERROR' "$out" || tail -1 "$out"))"
+    elif grep -q "CLIENT ERROR" "$out"; then
         why="connection refused"
     elif [[ $rc -eq 124 ]]; then
         why="no response within ${STOPPED_PROBE_S}s"
@@ -221,7 +219,7 @@ assert_port_not_serving() {
         why="unexpected: rc=$rc, $(tail -2 "$out" | tr '\n' ' ')"
     fi
     # Printed for the same reason the functional suite's elapsed time is: the
-    # guest-side stall covering this probe is a budget, and a budget nobody
+    # guest-side wait covering this probe is a budget, and a budget nobody
     # measures drifts back into 4x headroom.
     echo "  $label probe took $((SECONDS - t0))s (${STOPPED_PROBE_S}s bound)"
     if [[ $alive -eq 1 && $rc -ne 0 && $why != unexpected:* ]]; then
@@ -234,7 +232,7 @@ assert_port_not_serving() {
 echo ""
 echo "  --- launcher + residency ---"
 
-assert_guest_line "9p: serving fs0:\\9pexport on port ${GUEST_PORT}"
+assert_guest_line "9p: serving ${P9VOL}\\9pexport on port ${GUEST_PORT}"
 
 # Both `status` lines, sliced to the FIRST status call (the one right after
 # `serve`) so neither can be satisfied by the post-serve-stop call further
@@ -253,6 +251,25 @@ test_slice_log TOOL-STATUS-1 TOOL-STATUS-1-DONE "$STATUS1_LOG"
 
 assert_guest_line "9p-serve: running" "$STATUS1_LOG"
 assert_guest_line "9p-mount: stopped" "$STATUS1_LOG"
+
+# Under its state line, the running export's own log (the service log
+# `status` shows): setup's line, in the transcript format (setup's lines
+# print on the console during `start` too; this one is the log's copy).
+if grep -aqxE "  [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{15} \[INFO \] 9p-serve: exporting .*9pexport on port ${GUEST_PORT}" \
+        "$STATUS1_LOG"; then
+    pass "guest: status shows the export's own log line"
+else
+    fail "guest: status shows the export's own log line"
+fi
+# `-n 0`: exactly the two state lines, as before the log existed.
+STATUSN0_LOG="$TEST_TMPDIR/clean-status-n0.log"
+test_slice_log TOOL-STATUS-1-DONE TOOL-STATUS-N0-DONE "$STATUSN0_LOG"
+got_n0=$(grep -avE '^[[:space:]]*$|\[INFO\]  mem: ' "$STATUSN0_LOG" | paste -sd'|' - || true)
+if [[ "$got_n0" == "9p-serve: running|9p-mount: stopped" ]]; then
+    pass "guest: status -n 0 prints the two state lines alone"
+else
+    fail "guest: status -n 0 prints the two state lines alone (got '$got_n0')"
+fi
 
 echo ""
 echo "  --- the resident export answers a real 9P client ---"
@@ -349,7 +366,7 @@ else
     test_clean_log
     FG_LOG="$TEST_TMPDIR/clean-after-fg-serve.log"
     test_slice_log TOOL-FG-SERVE "" "$FG_LOG"
-    assert_guest_line "9p: serving fs0:\\9pexport-fg on port ${GUEST_PORT}" \
+    assert_guest_line "9p: serving ${P9VOL}\\9pexport-fg on port ${GUEST_PORT}" \
                       "$FG_LOG"
 
     # And real 9P replies off the re-bound port, not merely a zero exit: an
@@ -373,10 +390,21 @@ else
 
     # And the payload claim: supervise's axl_service_stop actually ran, so
     # the export is gone. Exactly the serve-stop probe, guest liveness
-    # included for the same reason -- the guest's closing stall is sized to
-    # outlast it so `reset -s` cannot race the liveness check.
+    # included for the same reason. The Ctrl-C that ended the serve stops the
+    # SCRIPT too (an AXL program hands the Shell its break back on exit), so
+    # the guest waits at the prompt: nothing can power it off under the probe.
     assert_port_not_serving "after Ctrl-C" \
         "$TEST_TMPDIR/p9-client-fg-afterbreak.out"
+
+    # The script's next line, seconds after the Ctrl-C (the probe above ran
+    # to its own timeout in between): never run, because the break stopped
+    # the script, as it does for any Shell command.
+    test_clean_log
+    if grep -Fxq "TOOL-FG-NOT-REACHED" "$TEST_CLEAN_LOG"; then
+        fail "the Ctrl-C did not stop the script: its next line ran"
+    else
+        pass "the Ctrl-C stopped the script: its next line never ran"
+    fi
 fi
 
 # --- no leaked loop source across EITHER teardown ------------------------
@@ -411,4 +439,4 @@ if [[ $FAIL -gt 0 ]]; then
     echo "--- Serial log ---"; tail -60 "$TEST_CLEAN_LOG"
 fi
 
-[[ $FAIL -eq 0 && $PASS -eq 18 ]] && exit 0 || exit 1
+[[ $FAIL -eq 0 && $PASS -eq 21 ]] && exit 0 || exit 1

@@ -4,6 +4,8 @@
 # excluded from discovery by name (*-selftest.sh).
 # selftest-schedule: tree -- its stub runs share build/x64-debug's stub owner
 # record and temp base, and it plants a fake owner there on purpose.
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 # Hermetic against the CALLER's run settings: CI's release-suite step exports
 # TEST_MAX_DURATION for its unit run, which the runner scrubs (cts_inherited)
@@ -11,14 +13,21 @@ set -uo pipefail
 # The scrub itself is checked by handing it explicitly.
 unset TEST_MAX_DURATION
 cd "$(dirname "$0")"
+# It asks ctest itself what a translated argv selects: the pinned ctest, as
+# the runner uses (scripts/axl-cmake-pin.sh).
+# shellcheck source=../../scripts/axl-cmake-pin.sh
+source ../../scripts/axl-cmake-pin.sh
+axl_use_pinned_cmake || exit 2
 # shellcheck source=lib/shm-holders.sh
 source lib/shm-holders.sh
 
-stub=$(mktemp -d); trap 'rm -rf "$stub"' EXIT
+stub=$(mktemp -d); axl_trap_exit 'rm -rf "$stub"'
 # The runner POOLS BY DEFAULT when the user service's socket exists: this
 # host's live pool must not decide what these cases run. Each case that is
-# about the default points XDG_RUNTIME_DIR at a socket of its own.
-export XDG_RUNTIME_DIR="$stub/xdg-none"; mkdir -p "$XDG_RUNTIME_DIR"
+# about the default points the default socket (AXL_POOL_DEFAULT_SOCK,
+# test/pool/poolclient/defaults.py) at a socket of its own.
+xdg_none="$stub/xdg-none"; mkdir -p "$xdg_none"
+export AXL_POOL_DEFAULT_SOCK="$xdg_none/pool.sock"
 printf '#!/bin/bash\nexit 0\n'   > "$stub/test-pass-qemu.sh"
 printf '#!/bin/bash\nexit 1\n'   > "$stub/test-fail-qemu.sh"
 printf '#!/bin/bash\nsleep 30\n' > "$stub/test-hang-qemu.sh"
@@ -51,6 +60,47 @@ need "skipped" "$out"
 [[ $rc -ne 0 ]] || { echo "  FAIL: runner exit 0 despite a failing test"; fail=1; }
 [[ $fail -eq 0 ]] && echo "  PASS: serial verdicts + non-zero exit"
 
+# --- the default logdir is a marked run, its family kept to 20 ----------------
+# Runs keep their logs for reading afterwards; unbounded, 1334 sat in /tmp
+# after ten days. With no --logdir the runner makes one of this tree's marked
+# runs and prunes its family to the newest 20 (scripts/axl-run-retention.sh).
+# A STUB run (RUN_INTEGRATION_DIR, as every run here is) has a family of its
+# own, axl-runlog-stub.*: these self-tests make twenty-odd stub runs, which
+# would otherwise evict every real run's logs of this tree. So: 22 finished
+# stub runs become 20 with the new one; this tree's REAL runs beside them, a
+# run of another tree, and a copy under another name are all left alone.
+rl=$(mktemp -d -t axl-rlsel.XXXXXXXX)
+me_tree="$(cd ../.. && pwd -P)"   # this script runs from test/integration
+mkrun() {   # mkrun NAME TREE AGE_MIN
+    mkdir "$rl/$1"
+    printf 'tree=%s\npid=999999999\nstart=1\n' "$2" > "$rl/$1/.axl-run"
+    touch -d "-$3 min" "$rl/$1/.axl-run"
+}
+for i in $(seq -w 1 22); do mkrun "axl-runlog-stub.old000$i" "$me_tree" "$((100 - 10#$i))"; done
+for i in 1 2 3; do mkrun "axl-runlog.real000$i" "$me_tree" 500; done
+mkrun axl-runlog-stub.other000 /some/other/tree 600
+rlo=$(TMPDIR="$rl" RUN_INTEGRATION_DIR="$stub" ./run-integration.sh -j1 --timeout 2 --only=test-pass-qemu.sh 2>&1)
+rlnew=$(sed -n 's/^logs: //p' <<<"$rlo")
+rlstub=$(ls -d "$rl"/axl-runlog-stub.* | grep -cv other000)
+rlreal=$(ls -d "$rl"/axl-runlog.real* 2>/dev/null | wc -l)
+[[ "$rlnew" == "$rl"/axl-runlog-stub.???????? && -f "$rlnew/.axl-run" && -f "$rlnew/test-pass-qemu.sh.log" ]] \
+    && [[ "$rlstub $rlreal $([[ -d "$rl/axl-runlog-stub.other000" ]] && echo other-kept)" == "20 3 other-kept" ]] \
+    && echo "  PASS: a stub run's logdir is a marked axl-runlog-stub.*, kept to 20; real runs and another tree's are left alone" \
+    || { echo "  FAIL: default logdir retention: logs=[$rlnew] stub=$rlstub real=$rlreal kept=[$(ls "$rl" | paste -sd' ')]"; fail=1; }
+rm -rf "$rl"
+# A run that RAN NOTHING (an empty selection) removes the logdir it made:
+# an empty directory must not take a real run's place among the 20. The
+# control -- a run that does start -- leaves exactly one.
+rn=$(mktemp -d -t axl-rlnone.XXXXXXXX)
+rno=$(TMPDIR="$rn" RUN_INTEGRATION_DIR="$stub" ./run-integration.sh -j1 --timeout 2 --only-local 2>&1)
+rnleft=$(ls -A "$rn" | wc -l | tr -d ' ')
+rnro=$(TMPDIR="$rn" RUN_INTEGRATION_DIR="$stub" ./run-integration.sh -j1 --timeout 2 --only=test-pass-qemu.sh 2>&1)
+rnran=$(ls -A "$rn" | wc -l | tr -d ' ')
+[[ "$(grep -c 'no test was selected' <<<"$rno") $(grep -c '^logs: ' <<<"$rno") $rnleft $rnran" == "1 0 0 1" ]] \
+    && echo "  PASS: an empty selection leaves no logdir and prints none (a run that starts leaves one: the control)" \
+    || { echo "  FAIL: empty selection logdir: selected-none=$(grep -c 'no test was selected' <<<"$rno") logs-lines=$(grep -c '^logs: ' <<<"$rno") left=$rnleft after-a-real-run=$rnran; that run: $(tail -3 <<<"$rnro" | paste -sd'|')"; fail=1; }
+rm -rf "$rn"
+
 # --- caching is ON BY DEFAULT, and OFF for the runs that must be authoritative
 #
 # The cache skips a test whose inputs are byte-identical to its last green run
@@ -81,7 +131,8 @@ cacheenv() {   # $1.. = runner args; echoes the probe's observation
 # whose environment carries one) must not turn it back on.
 [[ "$(AXL_TEST_CACHE=/tmp/inherited-cache cacheenv -j1 --timeout 2 --no-cache)" == "CACHEENV=unset" ]] \
     || { echo "  FAIL: an inherited AXL_TEST_CACHE re-enabled the cache under --no-cache"; fail=1; }
-[[ "$(cacheenv -j1 --timeout 2 --ci)" == "CACHEENV=unset" ]] \
+# (--ci takes no --timeout: the x64-ci preset's limit wins over the caller's.)
+[[ "$(cacheenv -j1 --ci)" == "CACHEENV=unset" ]] \
     || { echo "  FAIL: --ci did not disable the cache — CI would skip tests"; fail=1; }
 outc=$(RUN_INTEGRATION_DIR="$stub" ./run-integration.sh -j1 --timeout 2 --only=test-cacheprobe-qemu.sh 2>&1)
 # The PARTIAL banner must fire only when something was actually skipped, or it
@@ -259,9 +310,10 @@ printf 'NON_ARTIFACT_GOALS = report-x\n' > "$fxproj/scripts/axl-lists.conf"
 # project carries the REAL one, not a stand-in -- what is asserted below is
 # what the runner actually runs.
 # With the pinned-CMake helper it sources and the pin beside it
-# (scripts/axl-cmake-pin.sh).
+# (scripts/axl-cmake-pin.sh), and axl-trap.sh, which the pin's download path
+# sources -- the set a real scripts/ dir gives them.
 cp "$PWD/../../scripts/axl-build.sh" "$PWD/../../scripts/axl-cmake-pin.sh" \
-   "$PWD/../../scripts/ci-cmake.sh" "$fxproj/scripts/"
+   "$PWD/../../scripts/ci-cmake.sh" "$PWD/../../scripts/axl-trap.sh" "$fxproj/scripts/"
 # The stub records a cache input of its own (a file that does not change), so
 # a second invocation with nothing touched is a genuine cache HIT -- which is
 # the state the defect hides in.
@@ -357,7 +409,7 @@ want_fp=$("$fxproj/scripts/axl-build.sh" --env-fingerprint ARCH=x64 fixture-a re
     || { echo "  FAIL: skip/run of the test's own calls: log=[$(cat "$mflogs/test-mf-qemu.sh.log")] fx=[$(cat "$FXLOG")]"; fail=1; }
 # An answer that could not be had is not "none": a project whose list of
 # non-artifact goals cannot be read stops the run.
-nproj=$(mktemp -d); mkdir -p "$nproj/scripts"; cp "$fxproj"/scripts/{axl-build,axl-cmake-pin,ci-cmake}.sh "$nproj/scripts/"
+nproj=$(mktemp -d); mkdir -p "$nproj/scripts"; cp "$fxproj"/scripts/{axl-build,axl-cmake-pin,ci-cmake,axl-trap}.sh "$nproj/scripts/"
 nout=$(RUN_PROJECT_DIR="$nproj" RUN_INTEGRATION_DIR="$mfstub" \
        ./run-integration.sh -j1 --timeout 30 --no-cache --logdir "$(mktemp -d)" 2>&1); nrc=$?
 # Under CTest the prep is a fixture: its failure fails the run (1) and the
@@ -383,14 +435,22 @@ unset FXLOG
 rm -rf "$fxstub" "$fxproj" "$fxlog" "$fxcache"
 [[ $fail -eq 0 ]] && echo "  PASS: declared fixtures are built once, before the cache decision, at the right arch"
 
-# --- --shard i/K partitions the set: union == full, no overlap ---
-a=$(RUN_INTEGRATION_DIR="$stub" ./run-integration.sh --shard 0/2 --list | sort)
-b=$(RUN_INTEGRATION_DIR="$stub" ./run-integration.sh --shard 1/2 --list | sort)
-allset=$(RUN_INTEGRATION_DIR="$stub" ./run-integration.sh --list | sort)
-union=$(printf '%s\n%s\n' "$a" "$b" | grep -v '^$' | sort -u)
-overlap=$(comm -12 <(printf '%s\n' "$a" | grep -v '^$') <(printf '%s\n' "$b" | grep -v '^$'))
-if [[ "$union" == "$allset" ]]; then echo "  PASS: shards cover the full set"; else echo "  FAIL: shard union != full set"; fail=1; fi
-if [[ -z "$overlap" ]]; then echo "  PASS: shards do not overlap"; else echo "  FAIL: shard overlap: $overlap"; fail=1; fi
+# --- the flags the thin wrapper dropped are refused BY NAME --------------------
+# docs/AXL-Test-Phase2-Design.md §4.2.1 (owner decision 2026-11-24): --shard
+# had no caller once CI stopped sharding, and --cache was a documented no-op.
+# An old habit learns why, instead of an "unknown option".
+echo "-- dropped flags --"
+for f in --shard --shard=0/2 "--shard 0/2"; do
+    # shellcheck disable=SC2086 # the split is the point: "--shard 0/2" is two words
+    o=$(RUN_INTEGRATION_DIR="$stub" ./run-integration.sh $f --list 2>&1); rc=$?
+    want="run-integration.sh: --shard was dropped (docs/AXL-Test-Phase2-Design.md §4.2.1): nothing calls it since CI stopped sharding. Name tests with --only."
+    if [[ $rc -eq 2 && "$o" == "$want" ]]; then echo "  PASS: $f refused by name (2)"
+    else echo "  FAIL: $f: rc=$rc, got [$o], want [$want]"; fail=1; fi
+done
+o=$(RUN_INTEGRATION_DIR="$stub" ./run-integration.sh --cache --list 2>&1); rc=$?
+want="run-integration.sh: --cache was dropped: the skip cache is on by default (--no-cache turns it off)."
+if [[ $rc -eq 2 && "$o" == "$want" ]]; then echo "  PASS: --cache refused by name (2)"
+else echo "  FAIL: --cache: rc=$rc, got [$o], want [$want]"; fail=1; fi
 
 # --- a signalled runner must reap the guest pool BEFORE removing the tree ---
 # The runner exports one shared AXL_QEMU_TMPDIR and every worker launches a
@@ -534,12 +594,29 @@ STUB
 # that matters (ci-plan.sh) is itself fixture-tested and sabotage-verified.
 echo "-- --only --"
 o=$(RUN_INTEGRATION_DIR="$stub" ./run-integration.sh --only=test-pass-qemu.sh --list 2>&1)
-[[ "$(echo "$o" | grep -c .)" == "1" ]] && grep -q 'test-pass-qemu.sh' <<<"$o"     || { echo "  FAIL: --only=<name> did not select exactly that test: $o"; fail=1; }
+[[ "$o" == "integration.test-pass-qemu" ]]     || { echo "  FAIL: --only=<name> did not select exactly that test, by its CTest name: $o"; fail=1; }
 
 # The `.sh` is optional, because a caller naming tests is a human or a script
 # quoting a test-meta name, and both spellings are what people write.
 o=$(RUN_INTEGRATION_DIR="$stub" ./run-integration.sh --only=test-pass-qemu --list 2>&1)
-grep -q 'test-pass-qemu.sh' <<<"$o"     || { echo "  FAIL: --only without .sh did not match: $o"; fail=1; }
+[[ "$o" == "integration.test-pass-qemu" ]]     || { echo "  FAIL: --only without .sh did not match: $o"; fail=1; }
+o=$(RUN_INTEGRATION_DIR="$stub" ./run-integration.sh --only=integration.test-pass-qemu --list 2>&1); rc=$?
+[[ $rc -eq 2 && "$o" == "run-integration: --only=integration.test-pass-qemu: name a bash test by its script, test-pass-qemu or test-pass-qemu.sh" ]] \
+    || { echo "  FAIL: --only takes a bash test by its script name, not integration.<name> (rc=$rc): $o"; fail=1; }
+# Refusals, each said exactly: a list of only commas (unset variables) is
+# no request to run nothing; a selection flag twice; a --timeout that is no
+# number; --ci beside --only-local.
+for c in "--only=,|run-integration: --only=, names no test (only commas): a typo or unset
+                 variables, not a request to run nothing." \
+         "--only=test-pass-qemu --only=test-skip-qemu|run-integration: --only given twice; name one comma list." \
+         "--timeout x|run-integration: --timeout 'x': want a whole number of seconds" \
+         "--timeout|run-integration: --timeout '': want a whole number of seconds" \
+         "--ci --only-local|run-integration: --ci runs no local-only test and --only-local only those; pick one." \
+         "--for=src/x.c --only=test-pass-qemu|run-integration: --for and --only each name a selection; pick one."; do
+    # shellcheck disable=SC2086 # the words are the flags
+    o=$(RUN_INTEGRATION_DIR="$stub" ./run-integration.sh --list ${c%%|*} 2>&1); rc=$?
+    [[ $rc -eq 2 && "$o" == "${c#*|}" ]] || { echo "  FAIL: '${c%%|*}' was not refused exactly (rc=$rc): $o"; fail=1; }
+done
 
 o=$(RUN_INTEGRATION_DIR="$stub" ./run-integration.sh --only=test-pass-qemu.sh,test-skip-qemu.sh --list 2>&1)
 [[ "$(echo "$o" | grep -c .)" == "2" ]]     || { echo "  FAIL: --only with two names did not select two: $o"; fail=1; }
@@ -593,9 +670,9 @@ chmod +x "$lstub"/*.sh
 cilim=$(jq -r '.testPresets[] | select(.name == "x64-ci") | .environment.AXL_IT_TIMEOUT' ../../CMakePresets.json)
 [[ "$cilim" =~ ^[0-9]+$ ]] \
     || { echo "  FAIL: the x64-ci preset holds no AXL_IT_TIMEOUT to read (got '$cilim')"; fail=1; cilim=0; }
-# And the runner no longer keeps a copy of it.
-[[ "$(grep -c '^CI_TIMEOUT=' ./run-integration.sh)" == 0 ]] \
-    || { echo "  FAIL: run-integration.sh still keeps its own CI_TIMEOUT copy"; fail=1; }
+# And the runner keeps no copy of it, nor reads it: --ci is the preset.
+[[ "$(grep -c 'CI_TIMEOUT\|AXL_IT_TIMEOUT.*CMakePresets' ./run-integration.sh)" == 0 ]] \
+    || { echo "  FAIL: run-integration.sh still keeps (or reads) its own copy of CI's limit"; fail=1; }
 # The limit each test is RUN under, as the test sees it (AXL_TEST_TIMEOUT).
 limit_seen() {   # $1 = a tag for the log dir, then runner args
     local d="$llogs/$1"; shift
@@ -604,11 +681,16 @@ limit_seen() {   # $1 = a tag for the log dir, then runner args
 }
 [[ "$(limit_seen ci --ci)" == "LIMIT=$cilim" ]] \
     || { echo "  FAIL: a --ci run did not apply the preset's ${cilim}s limit"; fail=1; }
-# An explicit --timeout wins over --ci's default, in either order.
-[[ "$(limit_seen ci-t --ci --timeout 7)" == "LIMIT=7" ]] \
-    || { echo "  FAIL: --ci --timeout 7 did not run the test under 7 s"; fail=1; }
-[[ "$(limit_seen t-ci --timeout 7 --ci)" == "LIMIT=7" ]] \
-    || { echo "  FAIL: --timeout 7 --ci did not run the test under 7 s"; fail=1; }
+# --ci is `ctest --preset x64-ci`, whose environment wins over the caller's:
+# a --timeout beside it would be silently ignored, so it is refused, in either
+# order (docs/AXL-Test-Phase2-Design.md §4.2.1).
+for o in "--ci --timeout 7" "--timeout 7 --ci"; do
+    # shellcheck disable=SC2086 # the words are the flags
+    r=$(RUN_INTEGRATION_DIR="$lstub" ./run-integration.sh $o --list 2>&1); rc=$?
+    [[ $rc -eq 2 && "$r" == "run-integration: --ci runs ctest --preset x64-ci, whose AXL_IT_TIMEOUT wins over
+                 --timeout (a preset's environment overrides the caller's). Drop one." ]] \
+        || { echo "  FAIL: $o was not refused, said exactly (rc=$rc): $r"; fail=1; }
+done
 # ...and --ci is what applies it: a plain run must not see the same limit.
 # The plain run must also have RUN the probe: an empty reading is not a
 # different limit, it is no reading at all.
@@ -621,14 +703,11 @@ lloc=$(limit_seen local)
 # name, BEFORE running anything: the probe must not have run.
 printf '#!/bin/bash\n# test-meta: est=%s\nexit 0\n' "$(( cilim + 1 ))" > "$lstub/test-over-qemu.sh"
 o=$(RUN_INTEGRATION_DIR="$lstub" ./run-integration.sh --ci -j1 --logdir "$llogs/refuse" 2>&1); rc=$?
-[[ $rc -eq 2 ]] && grep -qF "run-integration: --ci REFUSES to start" <<<"$o" \
-    && grep -qF "test-over-qemu.sh: est=$(( cilim + 1 ))s > ${cilim}s" <<<"$o" \
+[[ $rc -eq 2 ]] && grep -qxF "run-integration: --ci REFUSES to start: scripts/check-test-est.py failed (exit 1)" <<<"$o" \
+    && grep -qxF "    test-over-qemu.sh: est=$(( cilim + 1 ))s > ${cilim}s" <<<"$o" \
     || { echo "  FAIL: a --ci run under CI's limit did not refuse an over-limit est by name (rc=$rc): $o"; fail=1; }
 [[ ! -e "$llogs/refuse/test-limitprobe-qemu.sh.log" ]] \
     || { echo "  FAIL: a --ci run that refused still ran a test"; fail=1; }
-# A hand-picked --timeout is advice, not CI's limit: it warns and runs.
-[[ "$(limit_seen ci-own --ci --timeout "$cilim")" == "LIMIT=$cilim" ]] \
-    || { echo "  FAIL: --ci with its own --timeout refused instead of warning"; fail=1; }
 rm -f "$lstub/test-over-qemu.sh"
 # The gate itself moved; the old flag says where, and runs nothing.
 o=$(RUN_INTEGRATION_DIR="$lstub" ./run-integration.sh --ci --check-est 2>&1); rc=$?
@@ -855,6 +934,21 @@ bdrop=$(bash "$bdir/probe.sh" "$bdir/base" 0 2>&1); bdroprc=$?
     || { echo "  FAIL: a count drop under a breached budget was not reported (rc=$bdroprc): $bdrop"; fail=1; }
 [[ "$(cat "$bdir/base")" == "99" ]] \
     || { echo "  FAIL: a run that DROPPED its count still lowered the baseline"; fail=1; }
+# The per-binary floors (.last-pass-counts, beside the baseline) are the
+# pooled ratchet's to write; this one-boot run names suites, not binaries,
+# and cannot. So a green one-boot run removes them, and says so -- even at an
+# UNCHANGED total, since assertions move between binaries: A +10 / B -10
+# leaves A's floor 10 too low for every later scoped run.
+for _start in 3 1; do
+    echo "$_start" > "$bdir/base"; printf 'AxlTestA 3\n' > "$bdir/bases"
+    brm=$(bash "$bdir/probe.sh" "$bdir/base" 600 2>&1)
+    [[ ! -f "$bdir/bases" ]] && grep -qxF "unit ratchet: per-binary floors removed ($bdir/bases): a one-boot run cannot write them; the next pooled whole run will" <<<"$brm" \
+        || { echo "  FAIL: a green one-boot run (baseline $_start -> 3) left the floors, or did not say so: $brm"; fail=1; }
+done
+# CONTROL: a run that fails the ratchet writes nothing, floors included.
+echo 99 > "$bdir/base"; printf 'AxlTestA 3\n' > "$bdir/bases"
+bash "$bdir/probe.sh" "$bdir/base" 600 > /dev/null 2>&1
+[[ -f "$bdir/bases" ]] || { echo "  FAIL: a one-boot run that FAILED the ratchet removed the floors"; fail=1; }
 rm -rf "$bdir"
 [[ $fail -eq 0 ]] && echo "  PASS: the ratchet is checked and recorded even when the wall-clock budget is breached"
 
@@ -879,15 +973,18 @@ sig_check HUP
 
 # --- --pool: guest= tests on a pooled guest ----------------------------------
 #
-# A stub `axlpool` (in a fake project root's test/pool) stands in for the
-# service: FAKE_POOL picks how it behaves. The stub test reports whether it
+# A stub pool client stands in for the service: the DEFAULT client
+# (`axlvmpool` first on PATH, since the P7 cutover) for the pool check, the
+# class keys and the lease, and the same file as the fake project root's
+# test/pool module for the registration's `code` query. FAKE_POOL picks how
+# it behaves. The stub test reports whether it
 # ran pooled (AXL_POOL_AGENT set) or booted, and exits FAKE_TEST_RC.
 pproj=$(mktemp -d); ptests=$(mktemp -d); pcache=$(mktemp -d)
-trap 'rm -rf "$stub" "$pproj" "$ptests" "$pcache"' EXIT
-mkdir -p "$pproj/test/pool/axlpool"
-: > "$pproj/test/pool/axlpool/__init__.py"
+axl_trap_exit 'rm -rf "$stub" "$pproj" "$ptests" "$pcache"'
+mkdir -p "$pproj/test/pool/poolclient"
+: > "$pproj/test/pool/poolclient/__init__.py"
 mkdir -p "$pproj/scripts"; printf 'NON_ARTIFACT_GOALS = none-here\n' > "$pproj/scripts/axl-lists.conf"
-cat > "$pproj/test/pool/axlpool/__main__.py" <<'PYEOF'
+cat > "$pproj/test/pool/poolclient/__main__.py" <<'PYEOF'
 """Stub axlpool for test-runner-selftest.sh: FAKE_POOL = ok | down | noarch | miss."""
 import os
 import subprocess
@@ -896,23 +993,36 @@ import sys
 mode = os.environ.get("FAKE_POOL", "ok")
 if sys.argv[1] == "status":
     if mode == "down":
-        print("axlpool: no pool service on stub.sock: refused", file=sys.stderr)
+        print("axlvmpool: no pool service on stub.sock: refused", file=sys.stderr)
         sys.exit(1)
-    print(f"axlpool: service stub on stub.sock, agents: {'AARCH64' if mode == 'noarch' else 'AARCH64 X64'}")
+    print(f"axlvmpool: service stub on stub.sock, agents: {'AARCH64' if mode == 'noarch' else 'AARCH64 X64'}")
     sys.exit(0)
 if sys.argv[1] == "code":
     # The code identity a pooled cache key holds (no identity, no key).
     print("c0de")
     sys.exit(0)
-if sys.argv[1] == "run":
+# The machine each class is (lib/pool-keys.sh): a pooled key holds the class's
+# key (no key, no cache), and a lease reports its guest's (the commit check).
+KEYS = {"plain": "b" * 64, "standard": "a" * 64}
+if sys.argv[1] == "class-keys":
+    for c in sorted(KEYS):
+        print(f"{c} {KEYS[c]}")
+    sys.exit(0)
+if sys.argv[1] == "lease":
     if mode == "miss":
-        print("axlpool run: no guest: miss (no-slot): stub", file=sys.stderr)
+        print("axlvmpool lease: no guest: miss (no-slot): stub", file=sys.stderr)
         print("AXLPOOL-MISS: no guest: miss (no-slot): stub", file=sys.stderr)
         sys.exit(77)
     child = sys.argv[sys.argv.index("--") + 1:]
-    sys.exit(subprocess.call(child, env=dict(os.environ, AXL_POOL_AGENT="127.0.0.1:1")))
+    klass = sys.argv[sys.argv.index("--class") + 1]
+    key = os.environ.get("FAKE_LEASE_KEY", KEYS.get(klass, ""))
+    sys.exit(subprocess.call(child, env=dict(os.environ, AXL_POOL_AGENT="127.0.0.1:1",
+                                             AXL_POOL_CLASS=klass, AXL_POOL_CLASS_KEY=key)))
 sys.exit(2)
 PYEOF
+mkdir -p "$pproj/bin"
+{ printf '#!%s\n' "$(command -v python3)"; cat "$pproj/test/pool/poolclient/__main__.py"; } > "$pproj/bin/axlvmpool"
+chmod +x "$pproj/bin/axlvmpool"
 cat > "$ptests/test-pooled-qemu.sh" <<SHEOF
 #!/bin/bash
 # test-meta: arch=x64 est=1 guest=standard
@@ -932,17 +1042,22 @@ SHEOF
 chmod +x "$ptests"/*.sh
 prun() {   # FAKE_POOL=... prun ARGS -> runner output + rc=N; the test's own log as LOG:
     local o r
-    o=$(RUN_PROJECT_DIR="$pproj" RUN_INTEGRATION_DIR="$ptests" RUN_TEST_CACHE_DIR="$pcache" \
-        ./run-integration.sh -j1 --timeout 20 --no-build --logdir "$pcache/logs" "$@" 2>&1); r=$?
+    local lim=(--timeout 20)
+    [[ " $* " == *" --ci "* ]] && lim=()   # --ci takes the x64-ci preset's limit
+    o=$(PATH="$pproj/bin:$PATH" RUN_PROJECT_DIR="$pproj" RUN_INTEGRATION_DIR="$ptests" RUN_TEST_CACHE_DIR="$pcache" \
+        ./run-integration.sh -j1 "${lim[@]}" --no-build --logdir "$pcache/logs" "$@" 2>&1); r=$?
     printf '%s\nrc=%s\nLOG:%s\n' "$o" "$r" "$(grep -m1 '^MODE=' "$pcache/logs/test-pooled-qemu.sh.log" 2>/dev/null)"
 }
+# ASKED for, the pool is the integration.pool fixture's to refuse (the
+# wrapper keeps no check of its own, docs/AXL-Test-Phase2-Design.md §4.2.1):
+# it FAILS, saying why, and the guest= test it guards does not run.
 po=$(FAKE_POOL=down prun --pool=stub.sock --no-cache)
-[[ "$(grep -c 'run-integration: --pool, but axlpool: no pool service' <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po")" == "1 rc=2" ]] \
-    && echo "  PASS: --pool with no service answering refuses to start (2)" \
+[[ "$(grep -c '^integration: integration.pool FAILED:$' <<<"$po") $(grep -c "| ctest AXL_IT_POOL=$PWD/stub.sock, but axlvmpool: no pool service on stub.sock: refused\$" <<<"$po") $(grep -c '^  test-pooled-qemu.sh NOT RUN' <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po")" == "1 1 1 rc=1" ]] \
+    && echo "  PASS: --pool with no service answering: the pool check fails, says why, and nothing guest= runs" \
     || { echo "  FAIL: --pool with no service: $po"; fail=1; }
 po=$(FAKE_POOL=noarch prun --pool=stub.sock --no-cache)
-[[ "$(grep -c 'the service has no agent for X64' <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po")" == "1 rc=2" ]] \
-    && echo "  PASS: --pool with no agent for the run's arch refuses to start (2)" \
+[[ "$(grep -c '^integration: integration.pool FAILED:$' <<<"$po") $(grep -c 'the service has no agent for X64' <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po")" == "1 1 rc=1" ]] \
+    && echo "  PASS: --pool with no agent for the run's arch: the pool check fails, saying so" \
     || { echo "  FAIL: --pool with no agent for the arch: $po"; fail=1; }
 po=$(FAKE_POOL=ok prun --pool=stub.sock --no-cache)
 [[ "$(grep -c 'test-pooled-qemu.sh PASS' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 LOG:MODE=pooled" ]] \
@@ -968,6 +1083,41 @@ pb=$(prun)
 [[ "$(grep -c 'test-pooled-qemu.sh CACHED' <<<"$po") $(grep -c 'test-pooled-qemu.sh CACHED' <<<"$pb") $(grep -o 'LOG:.*' <<<"$pb")" == "1 0 LOG:MODE=booted" ]] \
     && echo "  PASS: pooled and booted runs are cached apart (a pooled green does not skip a booted run)" \
     || { echo "  FAIL: one cache key across pooled and booted: pooled=[$po] booted=[$pb]"; fail=1; }
+# A green on ANOTHER machine than the run decided under (the service restarted
+# or revalidated mid-run) is not committed: the runner records the lease's
+# key in the lease itself -- this stub test reaches no common-test.sh.
+rm -rf "$pcache"/*.key "$pcache"/*.inputs "$pcache"/*.leased
+FAKE_LEASE_KEY="$(printf 'f%.0s' $(seq 64))" FAKE_POOL=ok prun --pool=stub.sock > /dev/null
+po=$(FAKE_POOL=ok prun --pool=stub.sock)
+po3=$(FAKE_POOL=ok prun --pool=stub.sock)
+[[ "$(grep -c 'test-pooled-qemu.sh PASS' <<<"$po") $(grep -c 'test-pooled-qemu.sh CACHED' <<<"$po3")" == "1 1" ]] \
+    && echo "  PASS: a pooled green on another machine than the run decided under is not committed (the next run runs; the one after is cached)" \
+    || { echo "  FAIL: a green on another machine was committed, or a matching one never cached: [$po] [$po3]"; fail=1; }
+# ...and the same for a guest=none test that leases for ITSELF (leases=): it
+# is told the run's pool (AXL_IT_POOL_SOCK, empty when booted) and its pooled
+# checks run only in a pooled run, so a green without them must not be
+# reused for a run with them, nor back (test_runs_pooled in lib/run-one.sh).
+cat > "$ptests/test-selflease-qemu.sh" <<SHEOF
+#!/bin/bash
+# test-meta: arch=x64 est=1 guest=none leases=standard
+# guest=none: a stub that would lease for itself
+source "$(pwd)/lib/test-cache.sh"
+cache_record_input "\$(basename "\$0")" "\$0"
+SHEOF
+cat >> "$ptests/test-selflease-qemu.sh" <<'SHEOF'
+echo "SELF=[${AXL_IT_POOL_SOCK-unset}]"
+exit 0
+SHEOF
+chmod +x "$ptests/test-selflease-qemu.sh"
+rm -rf "$pcache"/*.key "$pcache"/*.inputs
+FAKE_POOL=ok prun --pool=stub.sock > /dev/null
+lo=$(FAKE_POOL=ok prun --pool=stub.sock)
+lb=$(prun)
+lself=$(grep -m1 '^SELF=' "$pcache/logs/test-selflease-qemu.sh.log" 2>/dev/null)
+[[ "$(grep -c 'test-selflease-qemu.sh CACHED' <<<"$lo") $(grep -c 'test-selflease-qemu.sh CACHED' <<<"$lb") $lself" == "1 0 SELF=[]" ]] \
+    && echo "  PASS: a leases= test is cached apart pooled and booted, and the booted run is told it is not pooled" \
+    || { echo "  FAIL: a leases= test: pooled=[$lo] booted=[$lb] $lself"; fail=1; }
+rm -f "$ptests/test-selflease-qemu.sh"
 
 # THE DEFAULT IS THE POOL (Mike, 2026-11-06: every QEMU test that can run on
 # a pooled guest should). No flag: the user service's socket, if it exists
@@ -977,51 +1127,51 @@ pb=$(prun)
 # pool it cannot have.
 # A LISTENING socket for the stub service to answer behind (the runner asks
 # the SERVICE -- lib/pool-check.sh -- not merely whether the socket accepts).
-xdg_live="$pcache/xdg-live"; mkdir -p "$xdg_live/axlpool"
+xdg_live="$pcache/xdg-live"; mkdir -p "$xdg_live"
 python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(8); time.sleep(900)' \
-    "$xdg_live/axlpool/pool.sock" & xdg_live_pid=$!
+    "$xdg_live/pool.sock" & xdg_live_pid=$!
 # An interrupted self-test must not leave the listener, nor a borrowed owner record.
 bowner="$(cd ../.. && pwd -P)/build/x64-debug/integration-logs-stub/.run-owner"
-trap 'kill "$xdg_live_pid" ${bpid:-} 2>/dev/null; if [[ -f "$pcache/owner.bak" ]]; then mv -f "$pcache/owner.bak" "$bowner"; elif [[ -n "${bpid:-}" ]]; then rm -f "$bowner"; fi; rm -rf "$stub" "$pproj" "$ptests" "$pcache"' EXIT
-for _i in $(seq 1 50); do [[ -S "$xdg_live/axlpool/pool.sock" ]] && break; sleep 0.05; done
-pdef() { XDG_RUNTIME_DIR="$1" prun --no-cache "${@:2}"; }   # pdef XDG ARGS
-po=$(pdef "$XDG_RUNTIME_DIR")
-[[ "$(grep -c "^run-integration: pool: none (no service at $XDG_RUNTIME_DIR/axlpool/pool.sock) -- guest= tests boot\$" <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 rc=0 LOG:MODE=booted" ]] \
+axl_trap_exit 'kill "$xdg_live_pid" ${bpid:-} 2>/dev/null; if [[ -f "$pcache/owner.bak" ]]; then mv -f "$pcache/owner.bak" "$bowner"; elif [[ -n "${bpid:-}" ]]; then rm -f "$bowner"; fi; rm -rf "$stub" "$pproj" "$ptests" "$pcache"'
+for _i in $(seq 1 50); do [[ -S "$xdg_live/pool.sock" ]] && break; sleep 0.05; done
+pdef() { AXL_POOL_DEFAULT_SOCK="$1/pool.sock" prun --no-cache "${@:2}"; }   # pdef DIR ARGS
+po=$(pdef "$xdg_none")
+[[ "$(grep -c "^integration: pool: none (no service at $xdg_none/pool.sock) -- guest= tests boot\$" <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 rc=0 LOG:MODE=booted" ]] \
     && echo "  PASS: default, no service socket: booted, and said" \
     || { echo "  FAIL: default with no service socket: $po"; fail=1; }
 po=$(FAKE_POOL=ok pdef "$xdg_live")
-[[ "$(grep -c '^run-integration: pool (default): axlpool: service stub on stub.sock, agents: AARCH64 X64$' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 LOG:MODE=pooled" ]] \
+[[ "$(grep -c '^integration: pool: service stub on stub.sock, agents: AARCH64 X64$' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 LOG:MODE=pooled" ]] \
     && echo "  PASS: default, a serving service: the guest= test runs pooled, and said" \
     || { echo "  FAIL: default with a serving service: $po"; fail=1; }
 po=$(FAKE_POOL=down pdef "$xdg_live")
-[[ "$(grep -c '^run-integration: pool: unavailable (axlpool: no pool service on stub.sock: refused) -- guest= tests boot$' <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 rc=0 LOG:MODE=booted" ]] \
+[[ "$(grep -c '^integration: pool: unavailable (axlvmpool: no pool service on stub.sock: refused) -- guest= tests boot$' <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 rc=0 LOG:MODE=booted" ]] \
     && echo "  PASS: default, a service that does not answer: booted (not refused), and said why" \
     || { echo "  FAIL: default with a dead service: $po"; fail=1; }
 po=$(FAKE_POOL=ok pdef "$xdg_live" --no-pool)
-[[ "$(grep -c '^run-integration: pool: off (--no-pool) -- guest= tests boot$' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 LOG:MODE=booted" ]] \
+[[ "$(grep -c '^integration: pool: off (AXL_IT_POOL=off) -- guest= tests boot$' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 LOG:MODE=booted" ]] \
     && echo "  PASS: --no-pool boots beside a serving service" \
     || { echo "  FAIL: --no-pool: $po"; fail=1; }
 po=$(FAKE_POOL=ok pdef "$xdg_live" --ci)
-[[ "$(grep -c '^run-integration: pool (default): axlpool: service stub on stub.sock, agents: AARCH64 X64$' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 LOG:MODE=pooled" ]] \
+[[ "$(grep -c '^integration: pool: service stub on stub.sock, agents: AARCH64 X64$' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 LOG:MODE=pooled" ]] \
     && echo "  PASS: --ci pools beside a serving service, as CI on this host does" \
     || { echo "  FAIL: --ci: $po"; fail=1; }
 po=$(FAKE_POOL=noarch pdef "$xdg_live")
-[[ "$(grep -c '^run-integration: pool: unavailable (the service has no agent for X64 (axlpool: service stub on stub.sock, agents: AARCH64)) -- guest= tests boot$' <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 rc=0 LOG:MODE=booted" ]] \
+[[ "$(grep -c '^integration: pool: unavailable (the service has no agent for X64 (service stub on stub.sock, agents: AARCH64)) -- guest= tests boot$' <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 rc=0 LOG:MODE=booted" ]] \
     && echo "  PASS: default, a service with no agent for the arch: booted, and said why" \
     || { echo "  FAIL: default with no agent for the arch: $po"; fail=1; }
 # A run that only DEFAULTED to the pool hands ctest AXL_IT_POOL=auto, not a
-# socket: the registration re-decides at run time, and its pool check stays in
-# AUTO mode -- a service that dies mid-run lets the tests boot instead of
-# failing every one. --print-ctest prints exactly that.
-pc=$(XDG_RUNTIME_DIR="$xdg_live" RUN_PROJECT_DIR="$pproj" RUN_INTEGRATION_DIR="$ptests" ./run-integration.sh --print-ctest 2>&1)
+# socket -- whether or not a service is there: the registration decides, and
+# its pool check stays in AUTO mode, so a service that dies mid-run lets the
+# tests boot instead of failing every one. --print-ctest prints exactly that.
+pc=$(AXL_POOL_DEFAULT_SOCK="$xdg_live/pool.sock" RUN_PROJECT_DIR="$pproj" RUN_INTEGRATION_DIR="$ptests" ./run-integration.sh --print-ctest 2>&1)
 [[ "$(grep -cx 'ctest-env: AXL_IT_POOL=auto' <<<"$pc")" == 1 ]] \
     && echo "  PASS: a defaulted run hands ctest AXL_IT_POOL=auto (--print-ctest)" \
     || { echo "  FAIL: --print-ctest of a defaulted run: $(grep 'AXL_IT_POOL' <<<"$pc")"; fail=1; }
-pc=$(XDG_RUNTIME_DIR="$xdg_live" RUN_PROJECT_DIR="$pproj" RUN_INTEGRATION_DIR="$ptests" ./run-integration.sh --print-ctest --pool=/x/asked.sock 2>&1)
+pc=$(AXL_POOL_DEFAULT_SOCK="$xdg_live/pool.sock" RUN_PROJECT_DIR="$pproj" RUN_INTEGRATION_DIR="$ptests" ./run-integration.sh --print-ctest --pool=/x/asked.sock 2>&1)
 [[ "$(grep -cx 'ctest-env: AXL_IT_POOL=/x/asked.sock' <<<"$pc")" == 1 ]] \
     && echo "  PASS: an ASKED run hands ctest its socket (refuse mode)" \
     || { echo "  FAIL: --print-ctest of --pool: $(grep 'AXL_IT_POOL' <<<"$pc")"; fail=1; }
-pc=$(XDG_RUNTIME_DIR="$xdg_live" RUN_PROJECT_DIR="$pproj" RUN_INTEGRATION_DIR="$ptests" ./run-integration.sh --print-ctest --ci --pool=/x/asked.sock 2>&1)
+pc=$(AXL_POOL_DEFAULT_SOCK="$xdg_live/pool.sock" RUN_PROJECT_DIR="$pproj" RUN_INTEGRATION_DIR="$ptests" ./run-integration.sh --print-ctest --ci --pool=/x/asked.sock 2>&1)
 [[ "$(grep -cx 'ctest-env: AXL_IT_POOL=/x/asked.sock' <<<"$pc") $(grep -c 'contradict' <<<"$pc")" == "1 0" ]] \
     && echo "  PASS: --ci with --pool is an ASKED pooled CI run (its socket handed to ctest)" \
     || { echo "  FAIL: --ci with --pool: $pc"; fail=1; }
@@ -1038,7 +1188,7 @@ po=$(FAKE_POOL=ok pdef "$xdg_live")
 kill "$bpid" 2>/dev/null; wait "$bpid" 2>/dev/null
 if [[ -f "$pcache/owner.bak" ]]; then mv -f "$pcache/owner.bak" "$bowner"; else rm -f "$bowner"; fi
 bpid=""
-[[ "$(grep -c 'another ctest run' <<<"$po") $(grep -c '^run-integration: pool' <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po")" == "1 0 rc=2" ]] \
+[[ "$(grep -c 'another ctest run' <<<"$po") $(grep -cE '^(run-)?integration: pool' <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po")" == "1 0 rc=2" ]] \
     && echo "  PASS: a refused run (tree busy) asks and says nothing about the pool" \
     || { echo "  FAIL: a refusal printed after a pool line: $po"; fail=1; }
 kill "$xdg_live_pid" 2>/dev/null; wait "$xdg_live_pid" 2>/dev/null
@@ -1067,6 +1217,168 @@ nb2=$(env -u RUN_INTEGRATION_DIR -u RUN_PROJECT_DIR -u RUN_TEST_CACHE_DIR -u RUN
     || { echo "  FAIL: control: the shared build did not run/list without --no-build: $(head -3 <<<"$nb2")"; fail=1; }
 rm -rf "${nb_logs:?}" "${nb2_logs:?}"
 
+# --- THE GOLDEN MATRIX: every flag's --print-ctest, exact -------------------
+#
+# docs/AXL-Test-Phase2-Design.md §4.2.4: the refactor of this runner into a
+# thin wrapper (§4.2.1) is protected by the exact ctest call each flag set
+# makes today. A line may change only where the design says it does, and the
+# changed line is pinned here in the same change. Three stub tests: two for
+# both arches (est 5 and 1) and one x64-only local-only test. $S is the stub
+# directory, $L the log directory, $B the build root, $R the checkout, $J
+# the default -j.
+#
+# The changes S8 made, each pinned below: the pool is the registration's, so
+# every run hands ctest AXL_IT_POOL -- auto by default, 1 for --pool (the
+# registration resolves the default socket), off for --no-pool; the tests run
+# in the tree's listing order (the LPT ordering went: ctest orders by COST);
+# and --ci is CI's own line, check-test-est.py and then ctest --preset x64-ci
+# from the checkout, whose preset sets the limit and the cache.
+echo "-- the golden --print-ctest matrix --"
+before=$fail
+gold=$(mktemp -d); glogs=$(mktemp -d)
+printf '#!/bin/bash\n# test-meta: arch=both est=5\nexit 0\n' > "$gold/test-tra-qemu.sh"
+printf '#!/bin/bash\n# test-meta: arch=both est=1\nexit 0\n' > "$gold/test-trb-qemu.sh"
+printf '#!/bin/bash\n# test-meta: arch=x64 est=2 local-only=1\nexit 0\n' > "$gold/test-trl-qemu.sh"
+chmod +x "$gold"/*.sh
+gbuild="$(cd ../.. && pwd)/build"
+golden() {   # golden WANT ARGS... -- the runner's --print-ctest for ARGS, and its exit
+    local want="$1" got; shift
+    got=$( { AXL_POOL_DEFAULT_SOCK="$gold/none/pool.sock" RUN_INTEGRATION_DIR="$gold" \
+             ./run-integration.sh --print-ctest "$@"; echo "rc=$?"; } 2>&1 \
+           | sed -e "s|$gold|\$S|g" -e "s|$glogs|\$L|g" -e "s|$gbuild/|\$B/|g" -e "s|${gbuild%/build}|\$R|g" \
+                 -e "s| -j $(( $(nproc) * 2 )) | -j \$J |")
+    [[ "$got" == "$want" ]] && return 0
+    echo "  FAIL: golden --print-ctest $*:"
+    diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed 's/^/      /'
+    fail=1
+}
+golden 'ctest-env: AXL_IT_LOGDIR=$L
+ctest-env: AXL_IT_TIMEOUT=900
+ctest-env: AXL_IT_POOL=auto
+ctest-env: AXL_IT_DIR=$S
+ctest-prep-tests: $S/test-tra-qemu.sh
+ctest-prep-tests: $S/test-trb-qemu.sh
+ctest-prep-tests: $S/test-trl-qemu.sh
+ctest-test: integration.test-tra-qemu
+ctest-test: integration.test-trb-qemu
+ctest-test: integration.test-trl-qemu
+ctest: ctest --test-dir $B/x64-debug --tests-from-file $L/_selected.txt -j $J --no-tests=error --output-junit $L/ctest-junit.xml --test-output-size-passed 65536 --test-output-size-failed 65536
+rc=0' --logdir "$glogs"
+golden 'ctest-env: AXL_IT_LOGDIR=$L
+ctest-env: AXL_IT_TIMEOUT=7
+ctest-env: AXL_IT_CACHE=0
+ctest-env: AXL_IT_POOL=auto
+ctest-env: RUN_NO_BUILD=1
+ctest-env: AXL_IT_DIR=$S
+ctest-prep-tests: $S/test-tra-qemu.sh
+ctest-prep-tests: $S/test-trb-qemu.sh
+ctest-prep-tests: $S/test-trl-qemu.sh
+ctest-test: integration.test-tra-qemu
+ctest-test: integration.test-trb-qemu
+ctest-test: integration.test-trl-qemu
+ctest: ctest --test-dir $B/x64-debug --tests-from-file $L/_selected.txt -j 3 --no-tests=error --output-junit $L/ctest-junit.xml --test-output-size-passed 65536 --test-output-size-failed 65536
+rc=0' --logdir "$glogs" -j3 --timeout 7 --no-build --no-cache
+golden 'ctest-env: AXL_IT_LOGDIR=$L
+ctest-env: AXL_IT_TIMEOUT=900
+ctest-env: AXL_IT_POOL=auto
+ctest-env: AXL_IT_DIR=$S
+ctest-prep-tests: $S/test-trb-qemu.sh
+ctest-test: integration.test-trb-qemu
+ctest: ctest --test-dir $B/x64-debug --tests-from-file $L/_selected.txt -j $J --no-tests=error --output-junit $L/ctest-junit.xml --test-output-size-passed 65536 --test-output-size-failed 65536
+rc=0' --logdir "$glogs" --only=test-trb-qemu
+golden 'ctest-env: AXL_IT_LOGDIR=$L
+ctest-env: AXL_IT_POOL=auto
+ctest-env: AXL_IT_DIR=$S
+ctest-prep-tests: $S/test-tra-qemu.sh
+ctest-prep-tests: $S/test-trb-qemu.sh
+ctest-test: integration.test-tra-qemu
+ctest-test: integration.test-trb-qemu
+ctest-check: $R/scripts/check-test-est.py
+ctest-cwd: $R
+ctest: ctest --preset x64-ci --tests-from-file $L/_selected.txt -j $J --no-tests=error --output-junit $L/ctest-junit.xml --test-output-size-passed 65536 --test-output-size-failed 65536
+rc=0' --logdir "$glogs" --ci
+golden 'ctest-env: AXL_IT_LOGDIR=$L
+ctest-env: AXL_IT_TIMEOUT=900
+ctest-env: AXL_IT_POOL=auto
+ctest-env: AXL_IT_DIR=$S
+ctest-prep-tests: $S/test-trl-qemu.sh
+ctest-test: integration.test-trl-qemu
+ctest: ctest --test-dir $B/x64-debug --tests-from-file $L/_selected.txt -j $J --no-tests=error --output-junit $L/ctest-junit.xml --test-output-size-passed 65536 --test-output-size-failed 65536
+rc=0' --logdir "$glogs" --only-local
+golden 'ctest-env: AXL_IT_LOGDIR=$L
+ctest-env: AXL_IT_TIMEOUT=900
+ctest-env: AXL_IT_POOL=/x/s.sock
+ctest-env: AXL_IT_DIR=$S
+ctest-prep-tests: $S/test-tra-qemu.sh
+ctest-prep-tests: $S/test-trb-qemu.sh
+ctest-prep-tests: $S/test-trl-qemu.sh
+ctest-test: integration.test-tra-qemu
+ctest-test: integration.test-trb-qemu
+ctest-test: integration.test-trl-qemu
+ctest: ctest --test-dir $B/x64-debug --tests-from-file $L/_selected.txt -j $J --no-tests=error --output-junit $L/ctest-junit.xml --test-output-size-passed 65536 --test-output-size-failed 65536
+rc=0' --logdir "$glogs" --pool=/x/s.sock
+golden 'ctest-env: AXL_IT_LOGDIR=$L
+ctest-env: AXL_IT_TIMEOUT=900
+ctest-env: AXL_IT_POOL=1
+ctest-env: AXL_IT_DIR=$S
+ctest-prep-tests: $S/test-tra-qemu.sh
+ctest-prep-tests: $S/test-trb-qemu.sh
+ctest-prep-tests: $S/test-trl-qemu.sh
+ctest-test: integration.test-tra-qemu
+ctest-test: integration.test-trb-qemu
+ctest-test: integration.test-trl-qemu
+ctest: ctest --test-dir $B/x64-debug --tests-from-file $L/_selected.txt -j $J --no-tests=error --output-junit $L/ctest-junit.xml --test-output-size-passed 65536 --test-output-size-failed 65536
+rc=0' --logdir "$glogs" --pool
+golden 'ctest-env: AXL_IT_LOGDIR=$L
+ctest-env: AXL_IT_TIMEOUT=900
+ctest-env: AXL_IT_POOL=off
+ctest-env: AXL_IT_DIR=$S
+ctest-prep-tests: $S/test-tra-qemu.sh
+ctest-prep-tests: $S/test-trb-qemu.sh
+ctest-prep-tests: $S/test-trl-qemu.sh
+ctest-test: integration.test-tra-qemu
+ctest-test: integration.test-trb-qemu
+ctest-test: integration.test-trl-qemu
+ctest: ctest --test-dir $B/x64-debug --tests-from-file $L/_selected.txt -j $J --no-tests=error --output-junit $L/ctest-junit.xml --test-output-size-passed 65536 --test-output-size-failed 65536
+rc=0' --logdir "$glogs" --no-pool
+golden 'ctest-env: AXL_IT_LOGDIR=$L
+ctest-env: AXL_IT_TIMEOUT=900
+ctest-env: AXL_IT_POOL=auto
+ctest-env: AXL_IT_DIR=$S
+ctest-prep-tests: $S/test-tra-qemu.sh
+ctest-prep-tests: $S/test-trb-qemu.sh
+ctest-test: integration.test-tra-qemu
+ctest-test: integration.test-trb-qemu
+ctest: ctest --test-dir $B/aa64-debug --tests-from-file $L/_selected.txt -j $J --no-tests=error --output-junit $L/ctest-junit.xml --test-output-size-passed 65536 --test-output-size-failed 65536
+rc=0' --logdir "$glogs" --arch AARCH64
+golden 'ctest-env: AXL_IT_LOGDIR=<a fresh axl-runlog-stub.* in $TMPDIR>
+ctest-env: AXL_IT_TIMEOUT=900
+ctest-env: AXL_IT_POOL=auto
+ctest-env: AXL_IT_DIR=$S
+ctest-prep-tests: $S/test-tra-qemu.sh
+ctest-prep-tests: $S/test-trb-qemu.sh
+ctest-prep-tests: $S/test-trl-qemu.sh
+ctest-test: integration.test-tra-qemu
+ctest-test: integration.test-trb-qemu
+ctest-test: integration.test-trl-qemu
+ctest: ctest --test-dir $B/x64-debug --tests-from-file \<a\ fresh\ axl-runlog-stub.\*\ in\ \$TMPDIR\>/_selected.txt -j $J --no-tests=error --output-junit \<a\ fresh\ axl-runlog-stub.\*\ in\ \$TMPDIR\>/ctest-junit.xml --test-output-size-passed 65536 --test-output-size-failed 65536
+rc=0'
+# A LISTING WRITES NO REPORT: the x64-ci preset names a JUnit file, and a
+# --ci listing once overwrote the tree's last real report (release-suite.sh
+# reads it for its UNJUDGED tests) with an empty one.
+gjx="$gbuild/x64-debug/ctest-junit.xml"; gjkeep=""
+[[ -f "$gjx" ]] && { gjkeep=$(mktemp); cp -p "$gjx" "$gjkeep"; }
+printf 'sentinel\n' > "$gjx"; touch -d '2001-01-01' "$gjx"
+for a in "--ci --list" "--ci --print-ctest" "--list"; do
+    # shellcheck disable=SC2086 # the words are the flags
+    RUN_INTEGRATION_DIR="$gold" ./run-integration.sh $a > /dev/null 2>&1
+done
+[[ "$(cat "$gjx") $(stat -c %Y "$gjx")" == "sentinel $(date -d '2001-01-01' +%s)" ]] \
+    || { echo "  FAIL: a listing (--list / --print-ctest, --ci or not) rewrote $gjx"; fail=1; }
+if [[ -n "$gjkeep" ]]; then mv -f "$gjkeep" "$gjx"; else rm -f "$gjx"; fi
+rm -rf "${gold:?}" "${glogs:?}"
+[[ $fail -eq $before ]] && echo "  PASS: every flag set's --print-ctest is exactly the golden one; a listing writes no report"
+
 # --- THE TRANSLATION: what each flag becomes, in ctest's argv and environment
 #
 # The runner is a front end over CTest (slice 5a step 6). --print-ctest prints
@@ -1087,6 +1399,7 @@ o=$(pc -j3 --no-cache --logdir "$tlogs")
 [[ "$o" == "ctest-env: AXL_IT_LOGDIR=$tlogs
 ctest-env: AXL_IT_TIMEOUT=900
 ctest-env: AXL_IT_CACHE=0
+ctest-env: AXL_IT_POOL=auto
 ctest-env: AXL_IT_DIR=$tstub
 ctest-prep-tests: $tstub/test-tra-qemu.sh
 ctest-prep-tests: $tstub/test-trb-qemu.sh
@@ -1098,15 +1411,15 @@ o=$(pc --timeout 7 --no-build)
 grep -qx 'ctest-env: AXL_IT_TIMEOUT=7' <<<"$o" && grep -qx 'ctest-env: RUN_NO_BUILD=1' <<<"$o" \
     && ! grep -q 'AXL_IT_CACHE=' <<<"$o" \
     || { echo "  FAIL: --timeout 7 --no-build (cache on) did not translate: $o"; fail=1; }
-# No -j is a CPU budget of nproc+4 that each test draws its cpu= from, and
+# No -j is a CPU budget of nproc*2 that each test draws its cpu= from, and
 # NO load-average gate (AXL-CI-Release-Speed-Design.md §15).
 o=$(pc --no-cache --logdir "$tlogs")
-[[ "$(grep '^ctest: ' <<<"$o")" == "ctest: ctest --test-dir $TREE_X64 --tests-from-file $tlogs/_selected.txt -j $((ncpu + 4)) --no-tests=error --output-junit $tlogs/ctest-junit.xml --test-output-size-passed 65536 --test-output-size-failed 65536" ]] \
-    || { echo "  FAIL: no -j did not become -j nproc+4 with no --test-load: $(grep '^ctest: ' <<<"$o")"; fail=1; }
+[[ "$(grep '^ctest: ' <<<"$o")" == "ctest: ctest --test-dir $TREE_X64 --tests-from-file $tlogs/_selected.txt -j $((ncpu * 2)) --no-tests=error --output-junit $tlogs/ctest-junit.xml --test-output-size-passed 65536 --test-output-size-failed 65536" ]] \
+    || { echo "  FAIL: no -j did not become -j nproc*2 with no --test-load: $(grep '^ctest: ' <<<"$o")"; fail=1; }
 o=$(pc --ci --only=test-trb-qemu)
-grep -qx "ctest-env: AXL_IT_TIMEOUT=$cilim" <<<"$o" && grep -qx 'ctest-env: AXL_IT_CACHE=0' <<<"$o" \
+grep -q '^ctest: ctest --preset x64-ci ' <<<"$o" && ! grep -q 'AXL_IT_TIMEOUT=\|AXL_IT_CACHE=' <<<"$o" \
     && [[ "$(grep -c '^ctest-test: ' <<<"$o")" == 1 ]] \
-    || { echo "  FAIL: --ci --only did not take the preset's limit, the cache off and one test: $o"; fail=1; }
+    || { echo "  FAIL: --ci --only did not run the preset (its limit and cache, none of the runner's) on one test: $o"; fail=1; }
 # CTest's own answer for that argv: the selection, plus the fixtures it adds.
 o=$(pc --no-cache --logdir "$tlogs")
 sed -n 's/^ctest-test: //p' <<<"$o" > "$tlogs/_selected.txt"
@@ -1124,6 +1437,146 @@ o=$(AXL_TEST_CACHE=/x AXL_IT_POOL=/y AXL_PREP_SKIP_LOCAL=1 AXL_ONE_POOL_SOCK=/z 
 [[ "$(grep '^ctest-unset: ' <<<"$o" | sort | paste -sd' ')" == "ctest-unset: AXL_IT_POOL ctest-unset: AXL_ONE_POOL_SOCK ctest-unset: AXL_PREP_SKIP_LOCAL ctest-unset: AXL_TEST_CACHE ctest-unset: TEST_MAX_DURATION" ]] \
     || { echo "  FAIL: inherited run settings were not cleared: $o"; fail=1; }
 [[ $fail -eq $before ]] && echo "  PASS: each flag's translation is exact, ctest selects exactly that set, and nothing inherited rides along"
+
+# --- pytest tests by name, and ctest's own fixtures for them (S8) ------------
+# docs/AXL-Test-Phase2-Design.md §4.2.1: the list may hold integration.* and
+# pytest.* names together. A stub pytest root (AXL_PYTEST_DIR, the
+# registration's seam): the real plugin, one host-only file of two tests, one
+# of whose ids holds a comma.
+echo "-- pytest tests by name --"
+before=$fail; fail=0   # this block's own verdict, folded back below
+pyst=$(mktemp -d)
+printf '[pytest]\nstrict = true\n' > "$pyst/pytest.ini"
+cat > "$pyst/conftest.py" <<PY
+import sys
+sys.path[:0] = ["$PWD/py", "$PWD/../pool", "$PWD/lib"]
+pytest_plugins = ("axltest.plugin",)
+PY
+cat > "$pyst/test_p.py" <<'PY'
+import pytest
+pytestmark = pytest.mark.module("tools")
+def test_a(): pass
+@pytest.mark.parametrize("v", [pytest.param(1, id="x,y")])
+def test_c(v): pass
+PY
+ppc() { AXL_PYTEST_DIR="$pyst" pc "$@"; }
+o=$(ppc --logdir "$tlogs" --only='pytest.test_p.py::test_c[x,y],test-tra-qemu.sh,pytest.test_p.py::test_a')
+[[ "$(grep -E '^ctest-(test|prep-tests): ' <<<"$o")" == "ctest-prep-tests: $tstub/test-tra-qemu.sh
+ctest-test: pytest.test_p.py::test_c[x,y]
+ctest-test: integration.test-tra-qemu
+ctest-test: pytest.test_p.py::test_a" ]] \
+    || { echo "  FAIL: --only with pytest names (a comma inside an id's brackets kept) did not select them, the bash one alone prepped: $o"; fail=1; }
+o=$(ppc --list)
+[[ "$o" == "integration.test-tra-qemu
+integration.test-trb-qemu
+pytest.test_p.py" ]] \
+    || { echo "  FAIL: the whole label is every integration test, each pytest file as its bundle: $o"; fail=1; }
+o=$(ppc --only=pytest.test_p.py::test_nope --list); rc=$?
+[[ $rc -eq 2 && "$o" == "run-integration: --only names test(s) the x64 tree does not register:
+                 pytest.test_p.py::test_nope
+                 (--arch X64; see --list)" ]] \
+    || { echo "  FAIL: an unregistered pytest name was not refused, said exactly (rc=$rc): $o"; fail=1; }
+# CONFIRMED, not assumed: a selection of pytest tests alone brings
+# pytest.prep (the builds() goals) through ctest's FIXTURES_REQUIRED -- the
+# wrapper never names it.
+o=$(ppc --no-cache --logdir "$tlogs" --only=pytest.test_p.py::test_a)
+sed -n 's/^ctest-test: //p' <<<"$o" > "$tlogs/_selected.txt"
+mapfile -t _envs < <(sed -n 's/^ctest-env: //p' <<<"$o")
+sel=$(env "${_envs[@]}" AXL_PYTEST_DIR="$pyst" ctest --test-dir "$TREE_X64" --tests-from-file "$tlogs/_selected.txt" \
+          --show-only=json-v1 2>/dev/null | jq -r '.tests[].name' | sort | paste -sd' ')
+[[ "$sel" == "pytest.prep pytest.test_p.py::test_a" ]] \
+    || { echo "  FAIL: ctest does not bring pytest.prep for a pytest-only selection: $sel"; fail=1; }
+# ...and the run itself: one pytest test, its own result line, green.
+o=$(AXL_PYTEST_DIR="$pyst" RUN_INTEGRATION_DIR="$tstub" ./run-integration.sh -j1 --no-cache --only=pytest.test_p.py::test_a 2>&1); rc=$?
+[[ $rc -eq 0 ]] && grep -qxE '  pytest\.test_p\.py::test_a PASS [0-9]+s' <<<"$o" \
+    && grep -qx 'integration: 1 passed, 0 failed (X64)' <<<"$o" \
+    || { echo "  FAIL: a pytest test run by name did not pass with its own line (rc=$rc): $o"; fail=1; }
+# --for writes which-gates' ctest= lines for the run's arch -- pytest ones
+# too -- and refuses a name the tree does not register and a tree the lookup
+# could not list (unknown, never "none"). A stub stands in for which-gates.
+wgs="$pyst/wg.sh"
+wgrun() {   # wgrun PORCELAIN... -> the runner's --for --list over a which-gates printing those lines
+    local extra=()
+    [[ "${*: -1}" == --ci ]] && { extra=(--ci); set -- "${@:1:$#-1}"; }
+    printf '#!/bin/bash\nprintf "%%s\\n" %s\n' "$(printf '%q ' "$@")" > "$wgs"; chmod +x "$wgs"
+    AXL_WHICH_GATES="$wgs" AXL_PYTEST_DIR="$pyst" RUN_INTEGRATION_DIR="$tstub" ./run-integration.sh --for=x.c --list "${extra[@]}" 2>&1
+}
+o=$(wgrun "jobs=" "cover=lib/x-helper.sh" "ctest=X64:pytest.test_p.py::test_a" "ctest=X64:integration.test-tra-qemu" \
+          "ctest=AARCH64:integration.test-trb-qemu"); rc=$?
+[[ $rc -eq 0 && "$o" == "for: 1 path(s) -> 2 covering test(s), derived by wg.sh --porcelain:
+    pytest.test_p.py::test_a
+    integration.test-tra-qemu
+for: 1 covering file(s) DROPPED -- not a test this run has: a lib/ helper, a *-selftest.sh (scripts/run-selftests.sh runs those), or a test this tree or run excludes:
+    lib/x-helper.sh
+pytest.test_p.py::test_a
+integration.test-tra-qemu" ]] \
+    || { echo "  FAIL: --for did not run exactly this arch's ctest= names, the helper said (rc=$rc): $o"; fail=1; }
+# Another arch's unlisted tree is not this run's.
+o=$(wgrun "jobs=" "unlisted=AARCH64 (build/aa64-debug is not configured)" "ctest=X64:integration.test-tra-qemu"); rc=$?
+[[ $rc -eq 0 && "$(tail -1 <<<"$o")" == "integration.test-tra-qemu" ]] \
+    || { echo "  FAIL: --for refused over ANOTHER arch's unlisted tree (rc=$rc): $o"; fail=1; }
+# Under --ci (bundles only) a selector's pytest cases run as their bundle, once.
+o=$(wgrun "jobs=" "ctest=X64:pytest.test_p.py::test_a" "ctest=X64:pytest.test_p.py::test_c[x,y]" --ci); rc=$?
+[[ $rc -eq 0 && "$(tail -1 <<<"$o")" == "pytest.test_p.py" && "$(grep -c '^pytest' <<<"$o")" == 1 ]] \
+    || { echo "  FAIL: --ci --for did not run the selected cases as their bundle, once (rc=$rc): $o"; fail=1; }
+o=$(wgrun "jobs=" "ctest=X64:pytest.test_p.py::test_gone"); rc=$?
+[[ $rc -eq 2 && "$o" == "run-integration: --for: wg.sh named pytest.test_p.py::test_gone, which the x64 tree does not register" ]] \
+    || { echo "  FAIL: --for of a name the tree does not register was not refused (rc=$rc): $o"; fail=1; }
+o=$(wgrun "jobs=" "ctest=AARCH64:integration.test-tra-qemu" "unlisted=X64 (build/x64-debug is not configured)"); rc=$?
+[[ $rc -eq 2 && "$o" == "run-integration: --for: wg.sh could not list the x64 tree (build/x64-debug is not configured):
+                 its covering tests are unknown, not none." ]] \
+    || { echo "  FAIL: --for over a tree the lookup could not list was not refused (rc=$rc): $o"; fail=1; }
+rm -rf "${pyst:?}"
+[[ $fail -eq 0 ]] && echo "  PASS: pytest names select pytest tests (bundle or case) beside bash ones; ctest brings pytest.prep"
+fail=$(( fail | before ))
+
+# --- --rerun-failed: ctest's own record of the tree's last failures (S8) -----
+# Testing/Temporary/LastTestsFailed.log, narrowed to this runner's tests: a
+# verify.sh run on the tree leaves its unit binaries there, and a fixture
+# comes back with the tests that require it.
+echo "-- --rerun-failed --"
+before=$fail; fail=0   # this block's own verdict, folded back below
+rfs=$(mktemp -d)
+printf '#!/bin/bash\n# test-meta: arch=both est=1\nexit 0\n' > "$rfs/test-rfa-qemu.sh"
+printf '#!/bin/bash\n# test-meta: arch=both est=1\nexit "${RF_RC:-1}"\n' > "$rfs/test-rfb-qemu.sh"
+chmod +x "$rfs"/*.sh
+ltf="$TREE_X64/Testing/Temporary/LastTestsFailed.log"
+# The developer's own record of the tree's failures is kept and put back:
+# this block rewrites it (and every stub run on the real tree does too).
+ltf_keep=""; [[ -f "$ltf" ]] && { ltf_keep=$(mktemp); cp -p "$ltf" "$ltf_keep"; }
+o=$(RUN_INTEGRATION_DIR="$rfs" ./run-integration.sh -j1 --no-cache 2>&1); rc=$?
+[[ $rc -eq 1 ]] || { echo "  FAIL: control: the stub run with a failing test did not fail (rc=$rc): $o"; fail=1; }
+printf '998:integration.prep\n999:unit.AxlTestMem\n' >> "$ltf"
+o=$(RUN_INTEGRATION_DIR="$rfs" ./run-integration.sh --rerun-failed --print-ctest --logdir "$tlogs" 2>&1); rc=$?
+[[ $rc -eq 0 && "$(grep -E '^(ctest-test:|rerun-failed:|    )' <<<"$o")" == "rerun-failed: 1 failed test(s) are not this runner's (verify.sh's units and gates), or no longer registered:
+    unit.AxlTestMem
+rerun-failed: 1 test(s) the last ctest run on $TREE_X64 failed:
+    integration.test-rfb-qemu
+ctest-test: integration.test-rfb-qemu" ]] \
+    || { echo "  FAIL: --rerun-failed did not take exactly the failed integration test (rc=$rc): $o"; fail=1; }
+o=$(RF_RC=0 RUN_INTEGRATION_DIR="$rfs" ./run-integration.sh -j1 --no-cache --rerun-failed 2>&1); rc=$?
+[[ $rc -eq 0 ]] && grep -qx 'integration: 1 passed, 0 failed (X64)' <<<"$o" \
+    && grep -qx 'integration: PARTIAL -- --rerun-failed: ran the 1 test(s) the last run on this tree failed, not the suite.' <<<"$o" \
+    || { echo "  FAIL: a --rerun-failed run did not run the one failed test, PARTIAL (rc=$rc): $o"; fail=1; }
+rm -f "$ltf"
+o=$(RUN_INTEGRATION_DIR="$rfs" ./run-integration.sh --rerun-failed --list 2>&1); rc=$?
+[[ $rc -eq 0 && "$o" == "run-integration: --rerun-failed: no failed integration or pytest test to rerun in $TREE_X64 ($ltf)" ]] \
+    || { echo "  FAIL: --rerun-failed with no record: not a clean 'nothing to rerun' (rc=$rc): $o"; fail=1; }
+# Under --ci a recorded failure that is local-only is not in the run: with
+# nothing else to rerun that is a refusal, as --affected's, not "nothing failed".
+printf '#!/bin/bash\n# test-meta: arch=x64 est=1 local-only=1\nexit 1\n' > "$rfs/test-rfl-qemu.sh"; chmod +x "$rfs/test-rfl-qemu.sh"
+printf '1:integration.test-rfl-qemu\n' > "$ltf"
+o=$(RUN_INTEGRATION_DIR="$rfs" ./run-integration.sh --ci --rerun-failed --list 2>&1); rc=$?
+[[ $rc -eq 2 && "$(tail -1 <<<"$o")" == "run-integration: --rerun-failed: 1 failed test(s) to rerun, but none is in this run (--arch X64)" ]] \
+    || { echo "  FAIL: --ci --rerun-failed of only a local-only failure was not refused (rc=$rc): $o"; fail=1; }
+rm -f "$ltf"
+o=$(RUN_INTEGRATION_DIR="$rfs" ./run-integration.sh --rerun-failed --only=test-rfa-qemu --list 2>&1); rc=$?
+[[ $rc -eq 2 && "$o" == "run-integration: --rerun-failed and --only each name a selection; pick one." ]] \
+    || { echo "  FAIL: --rerun-failed with --only was not refused (rc=$rc): $o"; fail=1; }
+rm -rf "${rfs:?}"
+if [[ -n "$ltf_keep" ]]; then mv -f "$ltf_keep" "$ltf"; else rm -f "$ltf"; fi
+[[ $fail -eq 0 ]] && echo "  PASS: --rerun-failed reruns the tree's recorded failures that are this runner's, and says what it left"
+fail=$(( fail | before ))
 
 echo "-- refusals and the tree --"
 before=$fail
@@ -1156,9 +1609,9 @@ o=$(RUN_INTEGRATION_DIR="$tstub" ./run-integration.sh -j1 --no-cache 2>&1)
 grep -q 'configuring' <<<"$o" && { echo "  FAIL: a current registration was reconfigured: $o"; fail=1; }
 # An EMPTY selection runs nothing -- not the whole tree, which is what ctest
 # might make of an empty --tests-from-file -- and says 0 passed.
-o=$(RUN_INTEGRATION_DIR="$tstub" ./run-integration.sh -j1 --no-cache --shard 4/5 2>&1); rc=$?
+o=$(RUN_INTEGRATION_DIR="$tstub" ./run-integration.sh -j1 --no-cache --only-local 2>&1); rc=$?
 [[ $rc -eq 0 ]] && grep -q '^integration: 0 passed, 0 failed (X64)$' <<<"$o" && ! grep -q '^ctest:' <<<"$o" \
-    || { echo "  FAIL: an empty shard was not a clean 0-test run without ctest (rc=$rc): $o"; fail=1; }
+    || { echo "  FAIL: an empty selection (--only-local, no local test) was not a clean 0-test run without ctest (rc=$rc): $o"; fail=1; }
 # A RELATIVE --logdir is the caller's directory, as it always was.
 rel="rel-logdir.$$"
 o=$(RUN_INTEGRATION_DIR="$tstub" ./run-integration.sh -j1 --no-cache --logdir "$rel" 2>&1); rc=$?
@@ -1169,13 +1622,13 @@ rm -rf "${rel:?}"
 # once, in the x64 tree, so an aa64 run neither lists it nor reports it NOT
 # RUN -- and --only naming it is refused, by name.
 printf '#!/bin/bash\n# test-meta: arch=none est=1\nexit 0\n' > "$tstub/test-trhost.sh"
-o=$(RUN_INTEGRATION_DIR="$tstub" ./run-integration.sh --arch AARCH64 --list 2>&1 | xargs -n1 basename | sort | paste -sd' ')
-[[ "$o" == "test-tra-qemu.sh test-trb-qemu.sh" ]] \
+o=$(RUN_INTEGRATION_DIR="$tstub" ./run-integration.sh --arch AARCH64 --list 2>&1 | sort | paste -sd' ')
+[[ "$o" == "integration.test-tra-qemu integration.test-trb-qemu" ]] \
     || { echo "  FAIL: an aa64 --list did not leave out the arch=none test: $o"; fail=1; }
 o=$(RUN_INTEGRATION_DIR="$tstub" ./run-integration.sh --arch AARCH64 --only=test-trhost --list 2>&1); rc=$?
-[[ $rc -eq 2 ]] && grep -qF 'run-integration: --only names test(s) that discovery did not find' <<<"$o" \
+[[ $rc -eq 2 ]] && grep -qxF 'run-integration: --only names test(s) the aa64 tree does not register:' <<<"$o" \
     || { echo "  FAIL: an aa64 --only of an arch=none test was not refused (rc=$rc): $o"; fail=1; }
-o=$(RUN_INTEGRATION_DIR="$tstub" ./run-integration.sh --list 2>&1 | grep -c 'test-trhost.sh$')
+o=$(RUN_INTEGRATION_DIR="$tstub" ./run-integration.sh --list 2>&1 | grep -c '^integration.test-trhost$')
 [[ "$o" == 1 ]] || { echo "  FAIL: control: x64 did not list the arch=none test ($o)"; fail=1; }
 rm -f "$tstub/test-trhost.sh"
 # THE REAP IS THIS RUN'S ONLY WHEN THE TREE'S RUN WAS: a run that never owned

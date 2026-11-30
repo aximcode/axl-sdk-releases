@@ -11,7 +11,7 @@
 # act on it:
 #
 #   - with no trap, bash dies of the TERM on the spot. Its child -- the
-#     `timeout` around the test, or the `axlpool run` holding a lease -- is
+#     `timeout` around the test, or the `axlvmpool lease` holding a lease -- is
 #     orphaned, outside the tree ctest later KILLs, and runs on: worse than
 #     the plain KILL it replaced, which at least reached it;
 #   - with a trap, bash runs it only once a FOREGROUND child has ended, and
@@ -21,7 +21,7 @@
 # so the handler here runs at once. It passes a TERM to the child, whose own
 # handling does the cleanup -- `timeout` forwards it to its whole process
 # group (the test, whose common-test.sh handlers end its guests), `axlpool
-# run` to its test's group and then releases the lease -- and fwd_wait goes on
+# lease` to its test's group and then releases the lease -- and fwd_wait goes on
 # waiting for the child to end. lib/podman-run.sh solved the same deferral for
 # its podman client the same way.
 #

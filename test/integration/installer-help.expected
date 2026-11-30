@@ -1,0 +1,39 @@
+usage: sh install.sh [options]
+
+  --version X.Y.Z     install this version (default: the latest release)
+  --prefix DIR        install root (default: ${XDG_DATA_HOME:-$HOME/.local/share})
+  --bin-dir DIR       where to link the commands (default: ${XDG_BIN_HOME:-$HOME/.local/bin})
+  --host-tools        install only the host tools (run-qemu and friends, no compiler)
+  --toolchain ARCH    also install the cross toolchain: x64 | aa64 | all
+  --uninstall         remove an installed version and its links
+  --use VERSION       make an already-installed version current; download it
+                      first only if it is not present. (`axl use` with no
+                      version names the one a project pins in a
+                      .axl-sdk-version file here or in a parent.)
+  --force             reinstall even if that version is already present
+  --prune             after installing, offer to remove superseded versions
+  --base-url URL      fetch from here instead of GitHub (mirror, or a local dir)
+
+Environment:
+  AXL_BIN_DIR         where to put the command links, when --bin-dir is not
+                      given. Recorded in the prefix, so `axl use` / `axl
+                      uninstall` later relink and unlink the same directory
+                      rather than guessing it again.
+  AXL_INSECURE_FETCH=1  skip TLS verification when downloading. For a host
+                      behind a corporate MITM proxy whose CA is not installed.
+                      Downloads are still checked against SHA256SUMS -- but
+                      SHA256SUMS is fetched over the same connection, so this
+                      protects against corruption, NOT against a substitution
+                      by whoever is intercepting. Sound if you pinned the
+                      hashes yourself, out of band.
+  -y, --yes           do not prompt
+  -h, --help          this
+
+Everything installs under one versioned directory and is removed by deleting
+it. Nothing is written outside the prefix except the toolchain, which lives in
+/opt because a compiler is shared between SDK versions.
+
+The .deb/.rpm (axl-sdk-<version>, in /opt/axl-sdk-<version>) are the other
+way to install: system-wide, managed by apt/dnf. This script never extracts
+over, selects or removes a version a package installed, and a version it
+installs takes precedence on PATH over the package's.

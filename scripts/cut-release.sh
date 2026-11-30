@@ -553,7 +553,7 @@ say "Bumping version + dating CHANGELOG"
 # below is not enough on its own: with `set -euo pipefail`, a SIGPIPE'd
 # `git diff` kills the script before it is reached.)
 #
-# INT/TERM/HUP go through axl_trap_cleanup (axl-common.sh), not a bare
+# INT/TERM/HUP go through axl_trap_cleanup (axl-trap.sh), not a bare
 # `trap restore_metadata EXIT INT TERM HUP`: a trap handler that does not
 # itself exit RESUMES the script where the signal landed, at the interrupted
 # command's own failure status -- so a Ctrl-C here restored the metadata and

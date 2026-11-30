@@ -32,11 +32,12 @@ You need an OVMF firmware built with `-DDEBUG_LEVEL=...` such that
 `Loading driver at 0x... NAME.efi` lines reach the debug console,
 plus the matching `*.debug` ELF files.
 
-The known-good local build is at:
+A known-good build lays them out like this, under its EDK2 workspace
+(`<uefi-ws>` below and in the examples):
 
 ```
-firmware:  /home/mgosha/uefi/build/firmware/OVMF_{CODE,VARS}.fd
-symbols:   /home/mgosha/uefi/Build/OvmfX64/DEBUG_GCC5/X64/*.debug
+firmware:  <uefi-ws>/build/firmware/OVMF_{CODE,VARS}.fd
+symbols:   <uefi-ws>/Build/OvmfX64/DEBUG_GCC5/X64/*.debug
 ```
 
 The system `edk2-ovmf` package is built without those symbols and
@@ -45,12 +46,11 @@ test-http; do not use it.
 
 ### 2. EDK2 source on disk
 
-GDB resolves source paths from DWARF (`/home/mgosha/uefi/edk2/...`).
-The matching tree lives at `/home/mgosha/projects/edk2`. Add it to
-GDB with:
+GDB resolves source paths from DWARF (`<uefi-ws>/edk2/...`, as built).
+Point it at a checkout of the matching EDK2 tree (`<edk2-src>`):
 
 ```
-(gdb) directory /home/mgosha/projects/edk2
+(gdb) directory <edk2-src>
 ```
 
 Or set in `~/.gdbinit`. The TCP path AXL exercises is in
@@ -61,9 +61,150 @@ Or set in `~/.gdbinit`. The TCP path AXL exercises is in
 ### 3. QEMU build
 
 The `--gdb` integration assumes a QEMU that supports the standard
-`-gdb tcp::PORT` and `-debugcon`. The locally built QEMU at
-`/home/mgosha/projects/qemu/qemu-10.0.0/build/qemu-system-x86_64`
-is known-good.
+`-gdb tcp::PORT` and `-debugcon`. A QEMU 10.0.0 built from source
+(`<qemu-src>/build/qemu-system-x86_64`) is known-good.
+
+#### Locally carried QEMU patches
+
+The maintainers' QEMU 10.0.0 build carries four small patches that are not
+upstream, and replaces two of its bundled option ROMs (the last row of the
+table below). The patches are kept in
+[`scripts/qemu-patches/`](../scripts/qemu-patches/).
+The SPD tests (`local-only=1`) need the first one. The three network patches
+are optional: their tests run, or skip loudly, on stock QEMU. Each is
+applied with `patch -p1` from the QEMU source root, then `ninja` in its
+build directory. Install only what the patch changed (the `qemu-system-*`
+binaries, plus `share/qemu/trace-events-all` when it adds trace events):
+stage with
+`DESTDIR=<dir on the same filesystem> ninja install`, then `mv -f` each file
+over the install tree. meson's own install removes the old file and copies the
+new one in place, so a QEMU launched during the copy could exec a
+half-written binary. A rename is atomic, and running guests keep the old
+inode. Expect `ninja` to rebuild the whole tree, not one file: it regenerates
+meson's files, and every tool then relinks with whatever compiler is current.
+
+| Patch | What it changes | Without it |
+|-------|-----------------|------------|
+| `0001-smbus-eeprom-add-memdev-link.patch` | adds a `memdev=` link to `smbus-eeprom`, so an SPD blob can be loaded from the command line | `test-spd-qemu.sh` and the SPD fixture-replay tests cannot run, which is why they are `local-only=1` (`docs/AXL-Hardware-Fixture-Design.md`) |
+| `0002-virtio-net-add-x-link-down-property.patch` | adds an `x-link-down` virtio-net property that realizes the NIC with its link down | the link-down tests in `test-netload-qemu.sh` and friends use QMP `set_link off` instead (`lib/linkdown-lib.sh`), or skip when neither is available |
+| `0003-e1000-keep-frame-queued-on-full-rx-ring.patch` | e1000 keeps a frame queued, as e1000e does, when the guest's rx ring has no free descriptor, rather than dropping it | `test-e1000-upload-stall-qemu.sh` skips |
+| `0004-virtio-net-bound-the-rx-hold.patch` | virtio-net's hold for a full rx ring is bounded at 64 frames per queue pair, dropping the oldest, instead of the net layer's 10000 | `test-virtio-net-rx-hold-qemu.sh` skips; a guest flooded while its ring is full can be deaf for minutes |
+| `share/qemu/efi-e1000.rom`, `efi-e1000e.rom` (a ROM, not a patch) | replaces QEMU's bundled iPXE option ROMs for e1000 and e1000e with AlmaLinux's packaged ones | x64 guests can wedge their NIC under load (below); `test-qemu-ipxe-rom.sh` fails |
+
+**Why the e1000 one.** Stock 10.0.0's `e1000_receive_iov` returns -1 when
+the ring is full, and the net layer reads -1 as *consumed*: the frame is
+lost. An x64 test guest's NIC is e1000 driven by iPXE's option ROM, booted
+or pooled (the pool's X64 `standard` class uses `--nic-model e1000` to match
+booted tests). That driver posts only 8 rx descriptors, while slirp delivers a
+host->guest burst of
+13-23 TCP segments. The excess is dropped, and slirp's TCP (no SACK)
+recovers each extra loss by a retransmit timeout: a paced 1 MiB ssh upload
+showed 14-15 retransmits and a ~1.5 s stall every time. That was a QEMU
+artefact, not an AxlSsh or AxlTcp defect. Patched (the frame waits for
+`set_rdt()`'s flush), the upload has no gap above ~60 ms. A frame that could
+never fit the ring is still dropped, or the queue would wait on it forever.
+AARCH64 guests, and pool classes that ask for virtio-net, never had the
+problem. The patch adds the trace event `e1000_receiver_no_buffers_queued`, so
+`qemu-system-x86_64 -trace help` shows whether a binary carries it. The test
+asks that of the binary the guest's QEMU process is actually running
+(`/proc/<pid>/exe`). After an install, a pool guest started earlier keeps the
+old binary until the pool restarts it. The test also checks that the guest's
+NIC really is that e1000, and skips when the guest's QEMU lacks the patch.
+
+**The hold is bounded, at 64 frames, and drops the OLDEST at the
+bound** (`E1000_RX_HOLD_MAX`, through a `qemu_net_queue_set_max_len()` the
+patch adds to the net layer). The first version held up to the net layer's
+own cap of 10000 frames, and a held frame is a delayed one. An idle OVMF
+guest takes ONE frame per 10 ms MNP poll, so a peer that sends faster built
+a standing queue up to ~100 s deep. The pool hit it as
+`reset failed | restore: the agent did not answer within 30 s` after
+`test-http-rebind-storm-qemu.sh`: slirp keeps a storm's half-open
+connections across `hostfwd_remove` and the snapshot-load (slirp is not in
+the snapshot) and retransmits their SYNs into the restored guest, and the
+agent's /ping SYN waited behind them. The second version bounded the hold
+at 32 but dropped the NEW frame at the bound: a fresh frame arriving just
+after a burst was the one lost (a SYN then waits out slirp's retransmits,
+~6 s), and 32 was too small for a 64 KiB upload burst (4-5 frames dropped,
+a 1-1.5 s stall). No drop policy helps a flood that never stops and
+outruns the guest's drain: each delivers the same fraction of frames. A
+drop at the bound is invisible to the guest and on a `filter-dump`
+capture: the e1000's QOM property `x-rx-hold-drops` (read with QMP
+`qom-get`) counts them, and the trace event `qemu_net_queue_cap_drop`
+names each. `test-e1000-upload-stall-qemu.sh` fails an upload that made
+the bound drop anything, and a connection opened right after a burst that
+waited too long for the guest (the second version's failure); it fails
+outright on a binary without the counter. (`test-pool-storm-qemu.sh`,
+which failed on the first version, went with the Python pool service in
+P7.)
+
+**Why the virtio-net one** (`0004`, applied after `0003`, whose
+`qemu_net_queue_set_max_len()` it uses). virtio-net never DROPPED a frame
+its ring had no buffer for -- `virtio_net_receive` returns 0 and the net
+layer holds it -- but the hold was the net layer's cap of 10000 frames,
+the e1000's first version again. The pool (axlvmpool) hit it on a
+restored AARCH64 guest after `test-http-rebind-storm-qemu.sh`: slirp
+retransmitted the storm's half-open SYNs into the guest, the queue grew
+to ~100 s deep at the guest's 100 frames/s drain, and the agent's `/info`
+went unanswered for 232 s with the vCPU at 2-5%. `0004` bounds each queue
+pair at `VIRTIO_NET_RX_HOLD_MAX` (64) and drops the OLDEST at the bound,
+counted in `x-rx-hold-drops` on the `virtio-net-device` (under
+`virtio-net-pci`, its `virtio-backend` child). AAVMF's VirtioNetDxe keeps
+64 rx buffers posted, so a running guest's ring takes slirp's bursts
+before anything is held; 64, not 32, for a driver that posts fewer (the
+patch's comment has the measurements). `test-virtio-net-rx-hold-qemu.sh`
+(AARCH64; the e1000 test's body, `lib/nic-rx-hold-lib.sh`) checks it: a
+SYN behind a 2000-frame burst reached a paused-then-resumed guest in
+~640 ms, against no answer within 10 s unbounded; it skips on a binary
+without the trace event `virtio_net_rx_no_buffers_queued`.
+
+**Why the iPXE ROM.** QEMU 10.0.0's `pc-bios/efi-e1000.rom` and
+`efi-e1000e.rom` are built from an iPXE older than upstream commit
+e10a40d41f ("[efi] Avoid dropping below TPL as at entry to iPXE"). Its
+`efi_currticks()` (`roms/ipxe/src/interface/efi/efi_timer.c`) calls
+`RestoreTPL(TPL_APPLICATION)` then `RaiseTPL(TPL_CALLBACK)` on every timer
+read, so pending `TPL_CALLBACK` events run INSIDE SNP calls. MnpDxe's
+`MnpSystemPoll` then re-enters `MnpReceivePacket` nested and corrupts its
+buffer lists. Under load, typically after a pool guest's snapshot restore, a
+DEBUG OVMF ASSERTs. A release OVMF spins a vCPU at 100% with a dead NIC, and
+the pool agent stops answering. The x64 guests' NIC is e1000 (above), and
+iPXE's ROM is the driver OVMF binds to it, so every x64 guest is exposed;
+virtio-net guests load no iPXE. The fix is the ROMs from AlmaLinux's
+`ipxe-roms-qemu-20240119-5.gitde8a0821.el10.alma.1` (iPXE de8a0821, which
+restores the TPL it was entered at): `/usr/share/ipxe/qemu/efi-e1000.rom`
+and `efi-e1000e.rom`, symlinks to `/usr/share/ipxe.efi/8086100e.rom` and
+`808610d3.rom`. With them, the same load shows no nesting, no ASSERT, and a
+vCPU near 9%. The newer iPXE still posts 8 rx descriptors on a 16-entry
+ring (`INTEL_RX_FILL`), so the e1000 patch above is still needed: its ring
+fills just as often (measured with its trace event during
+`test-e1000-upload-stall-qemu.sh`).
+
+`ninja install` in the QEMU build, or any rebuild that installs
+`share/qemu`, puts the stock ROMs back. Reinstall them the same atomic way
+(the package path can change, so copy the content rather than linking it):
+
+```bash
+Q=<qemu-install>/share/qemu
+for r in e1000 e1000e; do
+    cp --dereference /usr/share/ipxe/qemu/efi-$r.rom "$Q/.efi-$r.rom.new"
+    mv -f "$Q/.efi-$r.rom.new" "$Q/efi-$r.rom"
+done
+sha256sum "$Q"/efi-e1000*.rom
+```
+
+A QEMU reads the ROM when it starts, so a running guest keeps the old one,
+and so does a pool guest restored from a snapshot taken before the swap (the
+ROM's code is in the snapshot's RAM): discard those snapshots.
+`test-qemu-ipxe-rom.sh` fails when the QEMU `find_qemu` resolves would load
+either stock ROM (it asks the binary for its data directories with
+`-L help`), passes on the fixed ones, and skips on a ROM it does not know
+(a distro QEMU's own iPXE build).
+
+| File | sha256 |
+|------|--------|
+| stock `efi-e1000.rom` (QEMU 10.0.0) | `f37222fcdf0481bfbaf7a16d9aaf740aeb41d3d24c187801eb6e9a628cec0fc8` |
+| stock `efi-e1000e.rom` (QEMU 10.0.0) | `102c20348be2d0ebe45a77b076b31848182c2f7b4364775b6bc2ece6e97b4024` |
+| fixed `efi-e1000.rom` (`8086100e.rom`) | `6a96abd6265172b16e5963bea3f96a8cb89876d8f01a4ac0a6f731d123e99158` |
+| fixed `efi-e1000e.rom` (`808610d3.rom`) | `30beb76dfd5496a3bd4c864952d7eccfe9a05df349c844ddebb9abbf3690a0ac` |
 
 ---
 
@@ -73,9 +214,9 @@ Use this when you can boot the EFI directly without DHCP / network
 setup (most unit-test EFIs, pure-CPU tests, mem/data tests).
 
 ```bash
-QEMU_BIN=/home/mgosha/projects/qemu/qemu-10.0.0/build/qemu-system-x86_64 \
-OVMF_CODE=/home/mgosha/uefi/build/firmware/OVMF_CODE.fd \
-OVMF_VARS=/home/mgosha/uefi/build/firmware/OVMF_VARS.fd \
+QEMU_BIN=<qemu-src>/build/qemu-system-x86_64 \
+OVMF_CODE=<uefi-ws>/build/firmware/OVMF_CODE.fd \
+OVMF_VARS=<uefi-ws>/build/firmware/OVMF_VARS.fd \
 ./scripts/run-qemu.sh --gdb --background \
     --serial-log /tmp/srv.log --debugcon /tmp/dc.log \
     build/x64-debug/AxlTestCpuIdle.efi
@@ -118,6 +259,9 @@ Notes:
 
 ## Tests that need a DEBUG OVMF
 
+(How the ordinary firmware and the UEFI Shell are chosen is
+[AXL-Firmware.md](AXL-Firmware.md).)
+
 A few integration tests boot a DEBUG build of OVMF on purpose: its pool is
 cleared when freed and its ASSERTs are compiled in, so a use-after-free
 faults instead of landing quietly (`test-stderr-stale-qemu.sh`, the
@@ -127,8 +271,9 @@ function, `find_debug_ovmf` in `scripts/axl-common.sh`:
 | Setting | Where it looks |
 |---------|----------------|
 | `AXL_OVMF_DEBUG_DIR=DIR` | `DIR/OVMF_CODE.fd` + `DIR/OVMF_VARS.fd`, and nowhere else |
-| unset, `EDK2_DIR` set | `$EDK2_DIR/Build/OvmfX64/DEBUG_GCC5/FV`, then the next row |
-| unset | `$HOME/uefi/Build/OvmfX64/DEBUG_GCC5/FV` -- not searched when `HOME` is unset |
+| unset, `EDK2_DIR` set | `$EDK2_DIR/Build/OvmfX64/DEBUG_GCC5/FV`, then the next rows |
+| unset | the axl-firmware releases installed in `$XDG_DATA_HOME/axl-firmware/` (an absolute `XDG_DATA_HOME`, else `$HOME/.local/share`), newest first by version: the first whose `manifest.json` records a DEBUG X64 image with ASSERTs compiled in and freed memory cleared (the CODE and VARS its manifest names); then the next row |
+| unset | `$HOME/uefi/Build/OvmfX64/DEBUG_GCC5/FV` -- neither `$HOME` default is searched when `HOME` is unset |
 
 **`OVMF_CODE`/`OVMF_VARS` are REMOVED as overrides for these tests.** They
 used to pick the DEBUG firmware for the console-device group; they no longer
@@ -138,7 +283,10 @@ firmware for `run-qemu.sh` and every other test, as above.)
 
 When it finds none, the message names every place it looked and why each
 had none -- `missing`, `unreadable` (this account cannot read it, which is
-not the same as absent), `no CODE file` or `no VARS file`.
+not the same as absent), `no CODE file` or `no VARS file`; for a release,
+why its manifest does not qualify (`its x64 image is RELEASE, not DEBUG`,
+`no manifest.json`, `manifest.json is unreadable (...)`, ...), or `not read`
+when the selector itself could not run (no `python3`, or it failed).
 
 Without one such a test SKIPs (exit 77). `scripts/release-suite.sh` sets
 `AXL_REQUIRE_DEBUG_OVMF=1`, which makes it FAIL instead, so a release is
@@ -180,7 +328,7 @@ symbols for. The debugcon log tells us those bases. The script:
 
 ```bash
 ./scripts/gdb-syms.py /tmp/dc.log \
-    --build-dir /home/mgosha/uefi/Build/OvmfX64/DEBUG_GCC5/X64 \
+    --build-dir <uefi-ws>/Build/OvmfX64/DEBUG_GCC5/X64 \
     --axl-build-dir build/x64-debug \
     > /tmp/syms.gdb
 ```

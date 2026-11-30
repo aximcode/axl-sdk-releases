@@ -69,13 +69,15 @@
 #
 # Usage: ./test/integration/test-make-test-release.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 TOOL="$PROJECT_DIR/scripts/make-test-release.sh"
 REPO_SLUG=aximcode/axl-sdk-releases
 
-WORK="$(mktemp -d -t axl-testrel.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-testrel.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }

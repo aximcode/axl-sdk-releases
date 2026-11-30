@@ -46,16 +46,6 @@ AXL_LOG_DOMAIN("task");
    -- the old spin bound, so the wait still ends on a dead AP. */
 #define WORKER_ANSWER_FALLBACK_SPINS  1000000u
 
-static inline void
-cpu_pause(void)
-{
-#if defined(__x86_64__) || defined(__i386__)
-    __builtin_ia32_pause();
-#elif defined(__aarch64__)
-    __asm__ volatile("yield" ::: "memory");
-#endif
-}
-
 // ---------------------------------------------------------------------------
 // Internal types
 // ---------------------------------------------------------------------------
@@ -75,17 +65,21 @@ typedef struct {
    completion -> a dropped task -> hang. A single state word makes that torn
    read structurally impossible.
 
-   Transitions (only the BSP does FREE<->SUBMITTED and DONE->FREE; only the
+   Transitions (only the BSP does FREE->SUBMITTED and DONE->REAPING->FREE; only the
    owning worker does SUBMITTED->DONE), so no observer ever sees a partial
    slot:
        FREE      --submit-->  SUBMITTED        (BSP)
        SUBMITTED --worker-->  DONE             (owning AP)
-       DONE      --poll---->  FREE             (BSP) */
+       DONE      --poll---->  REAPING          (BSP, before on_complete)
+       REAPING   --poll---->  FREE             (BSP, after it returns) */
 typedef enum {
     SLOT_FREE      = 0,   /* idle; calloc leaves slots here */
     SLOT_SUBMITTED = 1,   /* task assigned, worker will run it */
     SLOT_DONE      = 2,   /* task complete, awaiting poll */
-    SLOT_UNUSABLE  = 3    /* AP never reached the loop; never dispatch here */
+    SLOT_UNUSABLE  = 3,   /* AP never reached the loop; never dispatch here */
+    SLOT_REAPING   = 4    /* on_complete running: a poll nested inside it (a
+                             nested loop's idle source) must not reap the slot
+                             again, and submit must not reuse it yet */
 } SlotState;
 
 /* Exactly one cache line, and aligned to one.
@@ -305,7 +299,7 @@ worker_proc(
             __sync_synchronize();          /* release — task results visible before DONE */
             slot->state = SLOT_DONE;
         }
-        cpu_pause();
+        axl_backend_cpu_pause();
     }
 
     slot->exited = 1;               /* signal that this worker has exited */
@@ -344,7 +338,7 @@ wait_for_workers(
         if (ready == pool->slot_count || wait_budget_spent(&budget)) {
             break;
         }
-        cpu_pause();
+        axl_backend_cpu_pause();
     }
 
     /* Arrival is not liveness. `ready` is a sticky latch set by the
@@ -367,7 +361,7 @@ wait_for_workers(
         if (ready == pool->slot_count || wait_budget_spent(&budget)) {
             break;
         }
-        cpu_pause();
+        axl_backend_cpu_pause();
     }
 
     ready = 0;
@@ -435,7 +429,7 @@ stop_workers(
         if (all_exited || wait_budget_spent(&budget)) {
             break;
         }
-        cpu_pause();
+        axl_backend_cpu_pause();
     }
 
     if (!all_exited) {
@@ -706,6 +700,9 @@ axl_task_pool_poll(
     for (i = 0; i < pool->slot_count; i++) {
         if (pool->slots[i]->state == SLOT_DONE) {
             __sync_synchronize();          /* acquire — ensure task results visible */
+            /* Claimed before the callback: a wait nested inside it polls
+               this pool again, and must find the slot taken, not DONE. */
+            pool->slots[i]->state = SLOT_REAPING;
             if (pool->slots[i]->on_complete != NULL) {
                 pool->slots[i]->on_complete(pool->slots[i]->arena,
                                            pool->slots[i]->arg);

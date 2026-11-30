@@ -60,12 +60,25 @@ typedef struct HttpRoute HttpRoute;
 typedef struct WsOutNode {
     uint8_t          *data;   ///< raw WS frame bytes (plaintext, pre-encryption)
     size_t            len;
+    bool              keep;   ///< queued by axl_ws_try_send: never shed
     struct WsOutNode *next;
 } WsOutNode;
 
 typedef struct {
     bool             active;
     bool             tearing_down;   ///< reset_connection in progress (re-entry guard)
+    /* A receive has been armed on this connection (set by conn_recv_arm,
+       cleared only by the slot's reset). One that never armed is closed with
+       a RESET whatever its caller asked: see do_reset_connection. */
+    bool             recv_ever_armed;
+    /* Which connection the slot holds: bumped by every reset, and kept across
+       its memset. A handler can run a nested loop in which its connection is
+       reset and the slot handed to a newcomer, so `active` alone cannot say
+       the connection is still the one the code that called the handler was
+       serving -- it once went on parsing the old connection's buffer as the
+       newcomer's, and delivered the newcomer a frame no client sent. Code
+       that called into the app compares with http_conn_same. */
+    uint32_t         gen;
     AxlTcp          *sock;
     AxlHttpServer   *server;
     AxlTlsContext   *tls_ctx;
@@ -130,24 +143,30 @@ typedef struct {
     bool             ws_connect_pending; ///< fire AXL_WS_CONNECT once the 101 is sent (P1)
     bool             ws_connected;     ///< CONNECT delivered and not rejected — gates DISCONNECT (P1)
     bool             ws_in_connect;    ///< the app's CONNECT handler is on the stack
-    bool             ws_close_deferred; ///< a teardown asked for during CONNECT; run when it returns
+    bool             ws_close_deferred; ///< a teardown asked for during CONNECT (run when it returns) or by a failed send (run from the loop)
     bool             ws_close_abortive; ///< ...and whether that teardown was abortive
+    uint32_t         ws_in_send;       ///< app-called WS sends on the stack (send, try_send, broadcast)
+    AxlSourceId      ws_close_src;     ///< the loop one-shot that runs a close a send deferred, or 0
     char            *ws_path;         ///< path for broadcast matching
     uint8_t         *ws_partial_buf;  ///< incomplete frame buffer
     size_t           ws_partial_len;
     /* Outbound send queue. It began as the ws-broadcast-over-TLS desync fix,
        back when the transport refused a second send and the refused frame had
        already advanced the TLS write seqno. The transport queues now, so this
-       FIFO's remaining job is the one nothing below it does: LOSSY, bounded,
+       FIFO's remaining job is the one nothing below it does: bounded,
        frame-aware back-pressure. ALL outbound WS frames — broadcast,
-       axl_ws_send, pong — go through it, enqueued PRE-encryption with only the
-       head handed down at a time, so a drop-on-overflow sheds a raw frame and
-       never desyncs the stream. */
+       axl_ws_send, axl_ws_try_send, pong — go through it, enqueued
+       PRE-encryption with only the head handed down at a time, so a
+       drop-on-overflow sheds a raw frame and never desyncs the stream. It is
+       LOSSY for every sender but try_send, whose frames (WsOutNode.keep) are
+       never shed: it is refused instead (AXL_BUSY), and the connection armed
+       for one AXL_WS_WRITABLE (ws_out_armed). */
     WsOutNode       *ws_out_head;
     WsOutNode       *ws_out_tail;
     size_t           ws_out_count;
     size_t           ws_out_bytes;
     bool             ws_out_inflight;  ///< the head frame's async send is pending
+    bool             ws_out_armed;     ///< a try_send was refused: WRITABLE owed at half budget
     /* Async-response TX state.
      *
      * AxlHttpServer's response path is fully event-driven: the
@@ -333,6 +352,12 @@ int        static_file_handler(AxlHttpRequest *req, AxlHttpResponse *resp, void 
 
 /* axl-http-conn.c */
 void start_conn_recv(AxlHttpServer *s, HttpConn *conn);
+/* Every receive the server arms goes through here: axl_tcp_recv_async on
+   the server's loop, and on success the connection is marked as having
+   armed one (recv_ever_armed). @return false when the arm failed (nothing
+   is armed; the caller resets the connection). */
+bool conn_recv_arm(AxlHttpServer *s, HttpConn *conn, void *buf, size_t size,
+                   AxlTcpCallback cb);
 /* Keep @p n bytes that arrived past the end of the request being read:
    they begin the next one on this connection. When they cannot be kept
    (no memory) the connection is closed after this response instead --
@@ -360,6 +385,14 @@ void http_dispatch_begin(AxlHttpServer *s);
 bool http_dispatch_end(AxlHttpServer *s);
 void dispatch_and_respond(AxlHttpServer *s, HttpConn *conn);
 void reset_connection(HttpConn *conn);
+
+/* The connection a caller took @p gen from is still in its slot: live, and
+   not reset (and the slot perhaps reused) while app code ran. */
+static inline bool
+http_conn_same(const HttpConn *conn, uint32_t gen)
+{
+    return conn->active && conn->gen == gen;
+}
 /* Teardown variant: abortively closes the connection's socket (RST) so its
    firmware teardown finalizes synchronously — used by
    axl_http_server_free(., AXL_TEARDOWN_RESET) to release the listen port on return. */

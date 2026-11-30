@@ -126,6 +126,39 @@ test_check(bool cond, const char *name)
     }
 }
 
+/**
+ * The number of vCPUs the harness gave this binary's guest.
+ *
+ * `--cpus=N` on the command line -- test-axl.sh passes it for TEST_SMP, the
+ * unit-mp pass on the four-vCPU `unit_smp4` guest -- else 1: the `unit`
+ * guest's single vCPU, where an MP-dependent path only ever takes its no-AP
+ * fallback.
+ *
+ * An assertion whose right answer depends on the processor count compares
+ * against THIS, never against what the library under test reports: the
+ * library saying "one processor" on a guest that has four is exactly the
+ * failure to catch, and a pass that silently ran on fewer vCPUs than it asked
+ * for must fail rather than pass on the fallback. A malformed value is 0 --
+ * no machine has zero processors, so every count assertion fails on it
+ * instead of reading as 1.
+ */
+static inline unsigned int
+test_expected_cpus(int argc, char **argv)
+{
+    static const char opt[] = "--cpus=";
+    unsigned int      n = 1;
+
+    for (int i = 1; i < argc; i++) {
+        if (argv[i] != NULL && axl_strncmp(argv[i], opt, sizeof(opt) - 1) == 0) {
+            const char *end = NULL;
+            uint32_t    v   = 0;
+            n = (axl_str_to_u32(argv[i] + sizeof(opt) - 1, 10, &v, &end) == AXL_OK
+                 && end != NULL && *end == '\0') ? v : 0;
+        }
+    }
+    return n;
+}
+
 /* --------------------------------------------------------------------------
    Green-path log-quiet detector.
 

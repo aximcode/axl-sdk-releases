@@ -52,7 +52,7 @@ cd \
 load NetworkCommon.efi
 load UsbRndis.efi
 connect -r
-stall 2000000
+sleep.efi 2
 echo === TEST-DRIVERS ===
 netinfo.efi -v --no-load list
 echo === TEST-END ===

@@ -17,7 +17,7 @@ source "$SCRIPT_DIR/common-test.sh"
 set +e
 set -uo pipefail
 
-WORK="$(mktemp -d -t axl-efipack.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-efipack.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 "$PROJECT_DIR/scripts/axl-build.sh" ARCH=x64 axl-efi-pack >/dev/null || { echo "FAIL: axl-efi-pack did not build"; exit 1; }
 PACK="$(test_build_dir x64)/build/axl-efi-pack"
@@ -45,7 +45,7 @@ synth_mixed() {
     {
         printf 'MZ'; head -c 58 /dev/zero; printf '\200\000\000\000'
         head -c 64 /dev/zero; printf 'PE\000\000\144\206'
-        openssl enc -aes-128-ctr -pass pass:axl -pbkdf2 -nosalt < /dev/zero 2>/dev/null | head -c "$2"
+        head -c "$2" /dev/zero | openssl enc -aes-128-ctr -pass pass:axl -pbkdf2 -nosalt 2>/dev/null
         yes 'AXL packed image test body line 0123456789abcdef'
     } 2>/dev/null | head -c "$3" > "$1"
 }

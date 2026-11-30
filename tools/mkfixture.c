@@ -1846,6 +1846,8 @@ run_capture(
 
 AXL_TOOL_MAIN(mkfixture)
 {
+    /* Packed images load: its network bring-up loads drivers from disk. */
+    axl_driver_support_packed();
     return axl_args_run(argc, argv, &(AxlArgsNode){
         .name        = "mkfixture",
         .help        = "Capture a UEFI hardware fixture (HF2 - see "

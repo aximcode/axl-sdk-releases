@@ -66,6 +66,7 @@ set(AXL_UNIT_TESTS
     AxlTestJsonCorpus axl-test-json-corpus
     AxlTestSshHostKey axl-test-ssh-host-key
     AxlTestSshHostKeyWeak axl-test-ssh-host-key-weak
+    AxlTestConsoleShare axl-test-console-share
     AxlTestSshdBind axl-test-sshd-bind
     AxlTestSshdConf axl-test-sshd-conf
     AxlTestSshdSftp axl-test-sshd-sftp

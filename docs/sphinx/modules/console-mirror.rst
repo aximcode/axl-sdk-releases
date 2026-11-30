@@ -220,6 +220,27 @@ state — it stays in sync automatically: no consumer-side parallel parser to
 double-maintain, and the alt-screen and resize transitions the mirror drives
 flow straight into the model.
 
+Sharing one console with many viewers (AxlConsoleShare)
+-------------------------------------------------------
+
+:cpp:func:`axl_console_share_new` takes the console over (an
+``AxlConsoleDevice`` feeding a VT encoder) and serves it to any number of
+*sessions* -- SSH shell channels, WebSockets, anything that carries a VT byte
+stream out and keystrokes in. The transport stays the caller's: a session is
+a write function that is all or nothing per call and may refuse
+(``AXL_BUSY``), and the caller feeds it the bytes its user typed. It is what
+the ``sshd`` tool serves the Shell through.
+
+What the share does so no consumer has to: a slow session is skipped and
+later repainted from the screen model instead of holding up the console or
+receiving a torn stream; input split across packets is reassembled, and a
+paste the console's key ring cannot take waits in order (Ctrl-C jumps it);
+a terminal larger or smaller than the console is fitted to it; a console
+reshape repaints every session and reports the new size; and a console
+operation in flight is never snapshotted halfway. Who may type, and how
+sessions are authenticated, stays the caller's -- the warning above applies
+in full.
+
 API Reference
 -------------
 
@@ -238,3 +259,5 @@ API Reference
 .. doxygenfile:: axl-console-tee.h
 
 .. doxygenfile:: axl-console-screen.h
+
+.. doxygenfile:: axl-console-share.h

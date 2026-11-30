@@ -52,12 +52,19 @@ typedef struct AxlImage AxlImage;
  * accepted and normalized internally. The image is loaded but
  * not yet started.
  *
+ * The file is loaded as axl_driver_load loads it: a raw image as it is;
+ * an image packed by `axl-efi-pack` (as `axl-cc --compress` and the SDK's
+ * release tools are) requires axl_driver_support_packed(), and without
+ * it is refused (AXL_ERR, with a warning naming the call) rather than
+ * loaded as its stub. The same holds for axl_image_run.
+ *
  * **TPL:** call it below `TPL_CALLBACK`, from an application such as a
  * Shell command; at `TPL_CALLBACK` or above it returns AXL_UNSUPPORTED
  * and logs why (UEFI 2.11 Table 7.3).
  *
- * @return AXL_OK on success, AXL_ERR if the file can't be read or the
- *     image format is rejected.
+ * @return AXL_OK on success, AXL_ERR if the file can't be read, the
+ *     image format is rejected, or it is a packed image this image did
+ *     not enable (axl_driver_support_packed()).
  */
 int
 axl_image_load(

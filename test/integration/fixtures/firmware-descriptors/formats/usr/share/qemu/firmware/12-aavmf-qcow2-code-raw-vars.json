@@ -1,0 +1,28 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "mode": "split",
+        "executable": {
+            "filename": "/fw/qr-code.raw",
+            "format": "qcow2"
+        },
+        "nvram-template": {
+            "filename": "/fw/qr-vars.raw",
+            "format": "raw"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "aarch64",
+            "machines": [
+                "virt-*"
+            ]
+        }
+    ],
+    "features": [],
+    "tags": []
+}

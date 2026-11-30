@@ -28,6 +28,8 @@
 #
 # Usage: ./test/integration/test-release-asset-names.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -52,7 +54,7 @@ if ! "$PROJECT_DIR/scripts/axl-build.sh" ARCH=x64 BUILD=RELEASE sdk tools releas
 fi
 
 WORK="$(mktemp -d -t axl-assetnames.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 V="$(cat "$PROJECT_DIR/VERSION")"
 HOST="$(uname -m)"
 
@@ -60,7 +62,8 @@ echo "=== 1. the published asset set, for a release and a prerelease ==="
 # v4.7.5's assets (gh release view v4.7.5 -R aximcode/axl-sdk-releases), the
 # version replaced by @V@: the contract every later release keeps -- plus,
 # from 5.0.0, the .deb and .rpm, which a PRERELEASE does not get (an RPM
-# Version cannot hold a `-`). SHA256SUMS is written after the set is staged
+# Version cannot hold a `-`), and with them, since the .rpm is signed
+# (2026-11-21), the public key users import (RPM-GPG-KEY-axl-sdk). SHA256SUMS is written after the set is staged
 # and is not part of it.
 V475_ASSETS="axl-sdk-host-tools-@V@.tar.gz
 axl-sdk-linux-@V@-x86_64.tar.gz
@@ -69,14 +72,15 @@ axl-sdk-uefi-tools-@V@-x64.tar.gz
 install.sh
 VERSION"
 PKG_ASSETS="axl-sdk-@V@-@V@-1.x86_64.rpm
-axl-sdk-@V@_@V@-1_amd64.deb"
+axl-sdk-@V@_@V@-1_amd64.deb
+RPM-GPG-KEY-axl-sdk"
 expect() {   # expect VERSION with|without -- the contract's set for VERSION
     { sed "s/@V@/$1/g; s/x86_64/$HOST/" <<<"$V475_ASSETS"
       [[ "$2" == with ]] && sed "s/@V@/$1/g" <<<"$PKG_ASSETS"; } | LC_ALL=C sort
 }
 # THE ONE RULE is the driver's `assets`: release.yml and gate.check-asset-names
 # ask it, so it is what is pinned, both ways.
-check "a release (5.0.0) publishes eight assets: the six and the .deb/.rpm" \
+check "a release (5.0.0) publishes nine assets: the six, the .deb/.rpm and the .rpm signing key" \
     "$("$MAKER" assets --version 5.0.0)" "$(expect 5.0.0 with)"
 check "a prerelease (5.0.0-rc1) publishes the six, no packages" \
     "$("$MAKER" assets --version 5.0.0-rc1)" "$(expect 5.0.0-rc1 without)"
@@ -88,7 +92,7 @@ got="$( { "$MAKER" sdk --print-name
           "$MAKER" uefi-tools --arch x64 --print-name
           "$MAKER" uefi-tools --arch aa64 --print-name
           "$MAKER" host-tools --print-name
-          [[ "$V" == *-* ]] || { "$MAKER" deb --print-name; "$MAKER" rpm --print-name; }
+          [[ "$V" == *-* ]] || { "$MAKER" deb --print-name; "$MAKER" rpm --print-name; echo RPM-GPG-KEY-axl-sdk; }
           printf '%s\n' install.sh VERSION; } | LC_ALL=C sort)"
 check "each kind's --print-name names its member of that set" "$got" "$want"
 # The gate holds release.yml's staging to the same set, for both kinds.
@@ -112,7 +116,8 @@ done
 ask='ASSETS="$(./scripts/make-release-assets.sh assets --version "$V")"'
 guard="diff <(ls -1 stage | LC_ALL=C sort) <(printf '%s\\n' \"\$ASSETS\")"
 n="$(grep -cF -- "$ask" "$PROJECT_DIR/.github/workflows/release.yml") $(grep -cF -- "$guard" "$PROJECT_DIR/.github/workflows/release.yml")"
-check "release.yml asks the driver for the asset set (twice) and stages exactly it" "$n" "2 1"
+# Three asks: building the packages, signing the .rpm, staging the release.
+check "release.yml asks the driver for the asset set (three times) and stages exactly it" "$n" "3 1"
 
 # layout ARCHIVE -- the root, then each entry directly under it, sorted.
 layout() {

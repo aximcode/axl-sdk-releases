@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs=cmake,ninja est=40 local-only=0
+# test-meta: arch=x64 needs=cmake,ninja est=80 local-only=0
 # test-cmake-package.sh — the GENERATED CMake package must configure.
 #
 # WHY THIS EXISTS. scripts/install.sh generates an axl-config.cmake that
@@ -45,6 +45,8 @@
 # 3.16: x86_64 only).
 #
 # Requires a staged SDK (scripts/install.sh) and cmake.
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -uo pipefail
 
@@ -227,7 +229,7 @@ fi
 check 0 "[$AXL_PKG_RUN] cmake on PATH runs and is $AXL_PKG_CMAKE_VERSION"
 
 WORK="$(mktemp -d -t axl-cmake-pkg.XXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 mkdir -p "$WORK/src"
 printf '#include <axl.h>\nint main(void) { axl_print("hi\\n"); return 0; }\n' \
@@ -466,6 +468,179 @@ EOF
 }
 dep_case makefiles "Unix Makefiles"
 dep_case ninja Ninja
+
+# ---------------------------------------------------------------------
+# 7. A STATIC LIBRARY linked by images: axl_add_library, LIBRARIES, and the
+#    compile-only / link-only flag channels (INCLUDES, COMPILE_OPTIONS,
+#    LINK_OPTIONS).
+# ---------------------------------------------------------------------
+# A toolkit is one archive linked by many images, a driver among them. What
+# the package must give it, each asserted exactly:
+#   - the archive holds exactly its sources' objects, and is REBUILT, never
+#     updated: a source dropped from the list leaves no member behind;
+#   - an image pulls only the members it references (the link map says which);
+#   - the library's INCLUDES reach the images that link it, with no INCLUDES
+#     of their own -- and the library may be declared AFTER them;
+#   - the channels are separate: a LINK_OPTIONS flag is on no compile, an
+#     INCLUDES dir and a COMPILE_OPTIONS flag on no link, and the archive
+#     follows the image's own objects on the link line;
+#   - incremental: a header only the library includes rebuilds exactly the
+#     objects that include it, the archive and both images; an app source
+#     rebuilds only that app.
+# Under Ninja AND Unix Makefiles (the channel checks read `ninja -t
+# commands`, so they run under Ninja), per ARCH, so aa64's ar and objects are
+# exercised as well as x64's.
+#
+# lib_case ARCH MACHINE GENERATOR
+lib_case() {
+    local arch="$1" want="$2" gen="$3" tag d got
+    tag="$arch$([[ "$gen" == Ninja ]] || echo ",make")"
+    d="$WORK/lib-$arch-${gen// /}"
+    mkdir -p "$d/src/inc" "$d/src/lib"
+    printf 'int pkglib_used(void);\n' > "$d/src/inc/pkglib.h"
+    printf '#define PKGLIB_PRIV 3\n' > "$d/src/lib/private.h"
+    # It calls into libaxl what the app itself never does (axl_crc32, its own
+    # object), so the link succeeds only if the archive comes BEFORE
+    # libaxl.a, where ld can still resolve what its members need.
+    printf '#include <axl.h>\n#include <pkglib.h>\n#include "private.h"\nint pkglib_used(void) { return (int)(axl_crc32(0, "x", 1) & 0u) + PKGLIB_PRIV; }\n' \
+        > "$d/src/lib/used.c"
+    printf '#include "private.h"\nint pkglib_other(void);\nint pkglib_other(void) { return PKGLIB_PRIV + 1; }\n' \
+        > "$d/src/lib/other.c"
+    printf 'int pkglib_unused(void);\nint pkglib_unused(void) { return 9; }\n' \
+        > "$d/src/lib/unused.c"
+    printf '#include <pkglib.h>\nint main(void) { return pkglib_used() == 3 ? 0 : 1; }\n' \
+        > "$d/src/app.c"
+    # A second library, with no INCLUDES at all, linked by the driver too.
+    printf 'int pkbare_val(void);\nint pkbare_val(void) { return 0; }\n' > "$d/src/bare.c"
+    printf '#include <axl.h>\n#include <pkglib.h>\nint pkbare_val(void);\nunsigned long DriverEntry(void *h, void *st) { (void)h; (void)st; return (unsigned long)(pkglib_used() - 3 + pkbare_val()); }\n' \
+        > "$d/src/drv.c"
+    lib_lists() {   # lib_lists <library sources>
+        cat > "$d/src/CMakeLists.txt" <<EOF
+cmake_minimum_required(VERSION 3.20)
+project(axllibtest C)
+find_package(axl REQUIRED)
+# The images come FIRST: the library's archive and INCLUDES must reach them
+# however the project orders its declarations.
+axl_add_app(pkapp app.c LIBRARIES pkglib
+    COMPILE_OPTIONS -DPKG_COMPILE_ONLY_MARK
+    LINK_OPTIONS -Wl,-Map=\${CMAKE_CURRENT_BINARY_DIR}/pkapp.map)
+axl_add_driver(pkdrv drv.c LIBRARIES pkglib pkbare)
+axl_add_library(pkglib $1 INCLUDES \${CMAKE_CURRENT_SOURCE_DIR}/inc)
+axl_add_library(pkbare bare.c)
+# By path, too: an archive this project did not build.
+axl_add_app(pkpath app.c LIBRARIES \${CMAKE_CURRENT_BINARY_DIR}/libpkglib.a
+    INCLUDES \${CMAKE_CURRENT_SOURCE_DIR}/inc)
+add_dependencies(pkpath pkglib)
+EOF
+    }
+    lib_lists "lib/used.c lib/other.c lib/unused.c"
+    if ! { cmake -G "$gen" -S "$d/src" -B "$d/b" -DCMAKE_PREFIX_PATH="$STAGE" -DAXL_ARCH="$arch" \
+                > "$d/cfg.log" 2>&1 \
+            && cmake --build "$d/b" > "$d/b1.log" 2>&1; }; then
+        check 1 "lib[$tag]: the library fixture builds (see $d/cfg.log, $d/b1.log)"
+        tail -6 "$d/cfg.log" "$d/b1.log" 2>/dev/null | sed 's/^/      /'
+        return
+    fi
+    check 0 "lib[$tag]: the library fixture builds"
+    for img in pkapp pkdrv pkpath; do
+        got="$(pe_machine "$d/b/$img.efi" 2>/dev/null)"
+        [[ "$got" == "$want" ]]
+        check "$?" "lib[$tag]: $img.efi links the archive (machine 0x$got, wanted 0x$want)"
+    done
+
+    # The archive holds exactly the library's objects.
+    got="$(ar t "$d/b/libpkglib.a" 2>&1 | sort | tr '\n' ' ')"
+    [[ "$got" == "pkglib.0.used.o pkglib.1.other.o pkglib.2.unused.o " ]]
+    check "$?" "lib[$tag]: the archive's members are exactly its sources' objects (got: $got)"
+
+    # Selective linking: the map names the member pulled in, and not the one
+    # nothing references. CONTROL: the unused member IS in the archive (above).
+    local mp="$d/b/pkapp.map"
+    [[ "$(grep -c 'libpkglib\.a(pkglib\.0\.used\.o)' "$mp" 2>/dev/null)" -ge 1 \
+        && "$(grep -c 'pkglib\.2\.unused\.o' "$mp" 2>/dev/null)" == 0 ]]
+    check "$?" "lib[$tag]: the app pulled the member it uses and not the one it does not (map)"
+
+    # The channels. One compile and one link command for pkapp.
+    local cmds cc ld inc="$d/src/inc"
+    if [[ "$gen" == Ninja ]]; then
+    cmds="$(ninja -C "$d/b" -t commands pkapp 2>/dev/null)"
+    cc="$(grep -F -- " -c $d/src/app.c" <<< "$cmds" | grep -F 'pkapp.0.app.o')"
+    ld="$(grep -F -- "-o $d/b/pkapp.efi" <<< "$cmds")"
+    [[ -n "$cc" && -n "$ld" ]]
+    check "$?" "lib[$tag]: CONTROL: pkapp has one compile and one link command"
+    [[ "$cc" == *" -I$inc "* && "$cc" == *" -DPKG_COMPILE_ONLY_MARK "* && "$cc" != *"-Map"* ]]
+    check "$?" "lib[$tag]: the compile has the library's INCLUDES and COMPILE_OPTIONS, not LINK_OPTIONS"
+    [[ "$ld" == *" -Wl,-Map=$d/b/pkapp.map "* && "$ld" != *"-I$inc"* \
+        && "$ld" != *"PKG_COMPILE_ONLY_MARK"* ]]
+    check "$?" "lib[$tag]: the link has LINK_OPTIONS, not INCLUDES or COMPILE_OPTIONS"
+    # EXACTLY: the archive once, after the object, at the end of the inputs
+    # (a second copy ahead of the object would pass a looser match).
+    [[ "$ld" == *" $d/b/pkapp.0.app.o $d/b/libpkglib.a -o $d/b/pkapp.efi" \
+        && "$(grep -o 'libpkglib\.a' <<< "$ld" | wc -l)" == 1 ]]
+    check "$?" "lib[$tag]: the archive follows the app's own object, once, as the last input"
+    fi
+
+    # Incremental. The names of the steps a build ran, sorted.
+    steps() { grep -o 'axl-cc: [^ ]*' "$1" | LC_ALL=C sort | tr '\n' ' '; }
+    cmake --build "$d/b" > "$d/noop.log" 2>&1
+    got="$(steps "$d/noop.log")"
+    [[ -z "$got" ]]
+    check "$?" "lib[$tag]: a no-op rebuild runs nothing (ran: $got)"
+    sleep 1.1; touch "$d/src/lib/private.h"
+    cmake --build "$d/b" > "$d/b2.log" 2>&1
+    got="$(steps "$d/b2.log")"
+    [[ "$got" == "axl-cc: libpkglib.a axl-cc: pkapp.efi axl-cc: pkdrv.efi axl-cc: pkglib.other.o axl-cc: pkglib.used.o axl-cc: pkpath.efi " ]]
+    check "$?" "lib[$tag]: a library-only header rebuilds exactly its includers, the archive and every image (ran: $got)"
+    sleep 1.1; touch "$d/src/inc/pkglib.h"
+    cmake --build "$d/b" > "$d/b2b.log" 2>&1
+    got="$(steps "$d/b2b.log")"
+    [[ "$got" == "axl-cc: libpkglib.a axl-cc: pkapp.app.o axl-cc: pkapp.efi axl-cc: pkdrv.drv.o axl-cc: pkdrv.efi axl-cc: pkglib.used.o axl-cc: pkpath.app.o axl-cc: pkpath.efi " ]]
+    check "$?" "lib[$tag]: the library's PUBLIC header rebuilds its includers in the library and in every image (ran: $got)"
+    sleep 1.1; touch "$d/src/app.c"
+    cmake --build "$d/b" > "$d/b3.log" 2>&1
+    got="$(steps "$d/b3.log")"
+    [[ "$got" == "axl-cc: pkapp.app.o axl-cc: pkapp.efi axl-cc: pkpath.app.o axl-cc: pkpath.efi " ]]
+    check "$?" "lib[$tag]: an app source rebuilds only the images built from it (ran: $got)"
+
+    # Stale member: drop a source, and the archive no longer holds it.
+    sleep 1.1; lib_lists "lib/used.c lib/other.c"
+    cmake --build "$d/b" > "$d/b4.log" 2>&1
+    got="$(ar t "$d/b/libpkglib.a" 2>&1 | sort | tr '\n' ' ')"
+    [[ "$got" == "pkglib.0.used.o pkglib.1.other.o " ]]
+    check "$?" "lib[$tag]: a source dropped from the library leaves no member behind (got: $got)"
+}
+# LIBRARIES naming something that is not an axl_add_library() -- an image, or
+# a typo -- is refused at configure, by name, instead of linking without it
+# and failing later on undefined references.
+badlib_case() {   # badlib_case TAG LIBRARIES-ENTRY
+    local d="$WORK/badlib-$1" msg
+    mkdir -p "$d/src"
+    printf 'int main(void) { return 0; }\n' > "$d/src/app.c"
+    cat > "$d/src/CMakeLists.txt" <<EOF
+cmake_minimum_required(VERSION 3.20)
+project(axlbadlib C)
+find_package(axl REQUIRED)
+axl_add_app(other app.c)
+axl_add_app(user app.c LIBRARIES $2)
+EOF
+    cmake -S "$d/src" -B "$d/b" -DCMAKE_PREFIX_PATH="$STAGE" > "$d/cfg.log" 2>&1
+    local rc=$?
+    msg="$(awk '/^CMake Error at .*axl-config\.cmake:[0-9]+ \(message\):$/ { on = 1; next }
+                on && (/^$/ || /^Call Stack/) { exit } on' "$d/cfg.log" | tr -s ' \n' '  ' | sed 's/^ //; s/ $//')"
+    [[ "$rc" -ne 0 && "$msg" == "axl: user links $2 (LIBRARIES), which is not an axl_add_library() target" ]]
+    check "$?" "LIBRARIES $1: refused at configure, by name (rc=$rc; got: ${msg:-nothing})"
+}
+badlib_case image other
+badlib_case typo nosuchlib
+
+lib_case x64 8664 Ninja
+lib_case x64 8664 "Unix Makefiles"
+if [[ -f "$STAGE/lib/axl/aa64/libaxl.a" ]]; then
+    lib_case aa64 aa64 Ninja
+    lib_case aa64 aa64 "Unix Makefiles"
+else
+    check 1 "lib[aa64]: the staged SDK has aa64 (install.sh --arch all)"
+fi
 
 # The gap this file was written for: an exceptions image through CMake. It
 # used to CONFIGURE and then die at the first throw, because the package

@@ -2455,6 +2455,8 @@ run_netload(AxlArgs *a)
 
 AXL_TOOL_MAIN(netload)
 {
+    /* Packed images load: it loads whatever NIC drivers are staged, packed or not. */
+    axl_driver_support_packed();
     return axl_args_run(argc, argv, &(AxlArgsNode){
         .name    = "netload",
         .help    = "Load a staged NIC driver, check link, and try DHCP; "

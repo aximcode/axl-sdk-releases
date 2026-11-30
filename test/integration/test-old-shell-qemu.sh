@@ -91,7 +91,7 @@ if [[ ! -f "$PROBE" || ! -f "$DRIVER_A" || ! -f "$MKRD" || ! -f "$FSSELF" \
 fi
 
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # Fixture files the file-layer selftest resolves (fs0:\dof_in.txt,
 # fs0:\sub\nested.txt — staged into place by --extra at boot).
@@ -140,7 +140,7 @@ run_old_shell_interactive() {
     # Stop the background QEMU (matched by its serial-socket path). The `reset
     # -s` the caller sends usually exits it already; this is the backstop.
     local pid
-    for pid in $(ps -eo pid,cmd | grep 'qemu-system' | grep -F "$sock" \
+    for pid in $(ps -eo pid,cmd | grep -E 'qemu-system|qemu-(x64|aa64)/' | grep -F "$sock" \
                  | grep -v grep | awk '{print $1}'); do
         kill "$pid" 2>/dev/null
     done
@@ -167,12 +167,12 @@ SIB_LOG=$(run_old_shell "$WORK/beside.nsh" "$PROBE" \
 
 echo "$SIB_LOG" | sed -n '/SIB_BEGIN/,/SIB_DONE_MARKER/p' | sed 's/^/  /'
 
-if echo "$SIB_LOG" | grep -q '^SDSIB:sibling=OK$'; then
+if grep -q '^SDSIB:sibling=OK$' <<< "$SIB_LOG"; then
     test_host_pass "sibling-locate resolves with no EFI_SHELL_PROTOCOL"
 else
     test_host_fail "sibling-locate resolves with no EFI_SHELL_PROTOCOL"
 fi
-if echo "$SIB_LOG" | grep -q '^SDSIB:tag=A$'; then
+if grep -q '^SDSIB:tag=A$' <<< "$SIB_LOG"; then
     test_host_pass "sibling driver A dispatched (tag=A)"
 else
     test_host_fail "sibling driver A dispatched (tag=A)"
@@ -218,20 +218,20 @@ MKRD_LOG=$(run_old_shell "$WORK/mkrd.nsh" "$MKRD")
 echo "$MKRD_LOG" | grep -iE 'RAM disk created|MKRD_RC|map -r|VirtualDisk|proof.txt|axl-old-shell-proof' \
     | sed 's/^/  /'
 
-if echo "$MKRD_LOG" | grep -q '^RAM disk created:$'; then
+if grep -q '^RAM disk created:$' <<< "$MKRD_LOG"; then
     test_host_pass "mkrd reports the disk created (no doomed SetMap)"
 else
     test_host_fail "mkrd reports the disk created (no doomed SetMap)"
 fi
 # EFI_ABORTED shows as 8000000000000015; a clean create must leave 0.
-if echo "$MKRD_LOG" | grep -q 'MKRD_RC=\[0\]'; then
+if grep -q 'MKRD_RC=\[0\]' <<< "$MKRD_LOG"; then
     test_host_pass "mkrd exits 0 on a shell-less create (not EFI_ABORTED)"
 else
     test_host_fail "mkrd exits 0 on a shell-less create (not EFI_ABORTED)"
 fi
 # The disk is usable once the SCRIPT has run `map -r` — create + connect worked,
 # only the naming was left to the caller.
-if echo "$MKRD_LOG" | grep -q '^axl-old-shell-proof$'; then
+if grep -q '^axl-old-shell-proof$' <<< "$MKRD_LOG"; then
     test_host_pass "disk usable after the script's own 'map -r'"
 else
     test_host_fail "disk usable after the script's own 'map -r'"
@@ -244,12 +244,12 @@ fi
 CREATE_OUT=$(echo "$MKRD_LOG" | sed -n '/MARK_CREATE/,/MARK_RERUN_UNMOUNTED/p')
 # The negative checks cover the re-run before `map -r` too.
 CREATE_ALL=$(echo "$MKRD_LOG" | sed -n '/MARK_CREATE/,/MARK_AFTER_CREATE/p')
-if echo "$CREATE_OUT" | grep -qiF "Run 'map -r' to mount the disk"; then
+if grep -qiF "Run 'map -r' to mount the disk" <<< "$CREATE_OUT"; then
     test_host_pass "mkrd names the manual 'map -r' instead of running it"
 else
     test_host_fail "mkrd names the manual 'map -r' instead of running it"
 fi
-if echo "$CREATE_ALL" | grep -qiE "no 'map -r' needed"; then
+if grep -qiE "no 'map -r' needed" <<< "$CREATE_ALL"; then
     test_host_fail "mkrd no longer claims 'no map -r needed' on this shell"
 else
     test_host_pass "mkrd no longer claims 'no map -r needed' on this shell"
@@ -258,7 +258,7 @@ fi
 # the "Device mapping table" that this shell's in-context Execute prints. Scoped
 # to the create region: the script's OWN `map -r` (after MARK_AFTER_CREATE)
 # prints that table legitimately.
-if echo "$CREATE_ALL" | grep -qiF 'Device mapping table'; then
+if grep -qiF 'Device mapping table' <<< "$CREATE_ALL"; then
     test_host_fail "create runs no 'map -r' (no 'Device mapping table' in its output)"
 else
     test_host_pass "create runs no 'map -r' (no 'Device mapping table' in its output)"
@@ -267,7 +267,7 @@ fi
 # the shell's map once the SCRIPT ran `map -r` above): lowercase 'fs1:' (the old
 # shell's own casing), NOT '(unmapped)'. The modern shell shows uppercase 'FS<n>:', so the
 # listing stays consistent with whichever shell is in use.
-if echo "$MKRD_LOG" | grep -qE '^fs1:'; then
+if grep -qE '^fs1:' <<< "$MKRD_LOG"; then
     test_host_pass "mkrd -l shows lowercase fs1: on the old shell (GetMap reverse-lookup)"
 else
     test_host_fail "mkrd -l shows lowercase fs1: on the old shell (GetMap reverse-lookup)"
@@ -278,16 +278,16 @@ fi
 # disk, so mkrd reports it and asks for nothing -- another `map -r` would
 # re-probe every block device for no reason.
 RERUN_UNMOUNTED=$(echo "$MKRD_LOG" | sed -n '/MARK_RERUN_UNMOUNTED/,/MARK_AFTER_CREATE/p')
-if echo "$RERUN_UNMOUNTED" | grep -q '^RAM disk reused:$' \
-   && echo "$RERUN_UNMOUNTED" | grep -qiF "Run 'map -r' to mount the disk"; then
+if grep -q '^RAM disk reused:$' <<< "$RERUN_UNMOUNTED" \
+   && grep -qiF "Run 'map -r' to mount the disk" <<< "$RERUN_UNMOUNTED"; then
     test_host_pass "re-run before map -r: reused, still asks for map -r"
 else
     test_host_fail "re-run before map -r: reused, still asks for map -r"
 fi
 RERUN_MOUNTED=$(echo "$MKRD_LOG" | sed -n '/MARK_RERUN_MOUNTED/,/MARK_DESTROY/p')
-if echo "$RERUN_MOUNTED" | grep -q '^RAM disk reused:$' \
-   && echo "$RERUN_MOUNTED" | grep -qF 'mapping : fs1:' \
-   && ! echo "$RERUN_MOUNTED" | grep -qiF "Run 'map -r'"; then
+if grep -q '^RAM disk reused:$' <<< "$RERUN_MOUNTED" \
+   && grep -qF 'mapping : fs1:' <<< "$RERUN_MOUNTED" \
+   && ! grep -qiF "Run 'map -r'" <<< "$RERUN_MOUNTED"; then
     test_host_pass "re-run after map -r: reports fs1, asks for no map -r"
 else
     test_host_fail "re-run after map -r: reports fs1, asks for no map -r"
@@ -295,8 +295,8 @@ fi
 # This shell cannot remove a name, so -d leaves fs1 behind and says to run
 # `map -r`. It has no `map -u` at all, so the advice must not mention one.
 DESTROY_OUT=$(echo "$MKRD_LOG" | sed -n '/MARK_DESTROY/,/MARK_END/p')
-if echo "$DESTROY_OUT" | grep -qF "run 'map -r' to clear it" \
-   && ! echo "$DESTROY_OUT" | grep -qF "map -u"; then
+if grep -qF "run 'map -r' to clear it" <<< "$DESTROY_OUT" \
+   && ! grep -qF "map -u" <<< "$DESTROY_OUT"; then
     test_host_pass "-d on this shell names map -r and not map -u"
 else
     test_host_fail "-d on this shell names map -r and not map -u"
@@ -326,16 +326,16 @@ INT_LOG=$(run_old_shell_interactive "$MKRD" \
     "echo axl-alias-round-trip > p.txt" "type fs1:\\p.txt" "fs0:" \
     "mkrd -l" "mkrd -d FOOBAR" "mkrd -l" "reset -s")
 
-echo "$INT_LOG" | grep -aiE "mapping :|alias FOOBAR|axl-alias-round-trip|No RAM disks|^fs1:|Run 'map -r'" \
-    | sed 's/^/  /' | head
+grep -m10 -aiE "mapping :|alias FOOBAR|axl-alias-round-trip|No RAM disks|^fs1:|Run 'map -r'" \
+    <<< "$INT_LOG" | sed 's/^/  /'
 
-if echo "$INT_LOG" | grep -qiF "Run 'map -r' to mount the disk"; then
+if grep -qiF "Run 'map -r' to mount the disk" <<< "$INT_LOG"; then
     test_host_pass "mkrd advises 'map -r' interactively too (never runs it)"
 else
     test_host_fail "mkrd advises 'map -r' interactively too (never runs it)"
 fi
 INT_CREATE=$(echo "$INT_LOG" | sed -n '/mkrd FOOBAR/,/map -r/p')
-if echo "$INT_CREATE" | grep -q 'alias FOOBAR:'; then
+if grep -q 'alias FOOBAR:' <<< "$INT_CREATE"; then
     test_host_fail "mkrd claims no label alias it did not set on this shell"
 else
     test_host_pass "mkrd claims no label alias it did not set on this shell"
@@ -355,12 +355,12 @@ fi
 # need another way to create a name that persists. The modern-shell side of the
 # same question is contract-checked in test-ramdisk-map-qemu.sh.
 # fs1:\p.txt is on the RAM disk: the write went through the user's FOOBAR: alias.
-if echo "$INT_LOG" | grep -qE '^axl-alias-round-trip[[:space:]]*$'; then
+if grep -qE '^axl-alias-round-trip[[:space:]]*$' <<< "$INT_LOG"; then
     test_host_pass "user-made FOOBAR: alias round-trips (write FOOBAR:, read fs1:)"
 else
     test_host_fail "user-made FOOBAR: alias round-trips (write FOOBAR:, read fs1:)"
 fi
-if echo "$INT_LOG" | grep -qE '^fs1:'; then
+if grep -qE '^fs1:' <<< "$INT_LOG"; then
     test_host_pass "mkrd -l shows the disk's fsN after the user's map -r"
 else
     test_host_fail "mkrd -l shows the disk's fsN after the user's map -r"
@@ -368,12 +368,12 @@ fi
 # The user's `map FOOBAR fs1:` made the label an alias of this disk; -l shows
 # it as one (with the colon) only when the name maps to this disk, which this
 # shell answers through SHELL_ENVIRONMENT.GetMap.
-if echo "$INT_LOG" | grep -qE '^fs1:[[:space:]]+FOOBAR:[[:space:]]'; then
+if grep -qE '^fs1:[[:space:]]+FOOBAR:[[:space:]]' <<< "$INT_LOG"; then
     test_host_pass "mkrd -l shows the user-made FOOBAR: as this disk's alias"
 else
     test_host_fail "mkrd -l shows the user-made FOOBAR: as this disk's alias"
 fi
-if echo "$INT_LOG" | grep -q 'No RAM disks found'; then
+if grep -q 'No RAM disks found' <<< "$INT_LOG"; then
     test_host_pass "mkrd -d destroys the disk interactively (map cleaned)"
 else
     test_host_fail "mkrd -d destroys the disk interactively (map cleaned)"
@@ -422,12 +422,12 @@ else
 fi
 # Name the relative-resolution lines explicitly — they are the field symptom
 # (Mark's `do -f<relative>` scripts) and the RW-probe (`set-contents`).
-if echo "$FS_LOG" | grep -q '^FSSELF:info-rel=PASS'; then
+if grep -q '^FSSELF:info-rel=PASS' <<< "$FS_LOG"; then
     test_host_pass "cwd-relative stat resolves (startup.nsh)"
 else
     test_host_fail "cwd-relative stat resolves (startup.nsh)"
 fi
-if echo "$FS_LOG" | grep -q '^FSSELF:set-contents=PASS'; then
+if grep -q '^FSSELF:set-contents=PASS' <<< "$FS_LOG"; then
     test_host_pass "writable-volume probe succeeds (startup.nsh; the RW: ro fix)"
 else
     test_host_fail "writable-volume probe succeeds (startup.nsh; the RW: ro fix)"
@@ -452,12 +452,12 @@ FS_INT_LOG=$(run_old_shell_interactive \
 
 echo "$FS_INT_LOG" | grep -aE 'FSSELF:(results|sub-cwdrel)' | sed 's/^/  /'
 
-if echo "$FS_INT_LOG" | grep -q '^FSSELF:results pass=7 fail=0'; then
+if grep -q '^FSSELF:results pass=7 fail=0' <<< "$FS_INT_LOG"; then
     test_host_pass "cwd-relative battery resolves interactively (full mode)"
 else
     test_host_fail "cwd-relative battery resolves interactively (full mode)"
 fi
-if echo "$FS_INT_LOG" | grep -q '^FSSELF:sub-cwdrel-get=PASS'; then
+if grep -q '^FSSELF:sub-cwdrel-get=PASS' <<< "$FS_INT_LOG"; then
     test_host_pass "cwd-relative read from a subdir cwd resolves (interactive)"
 else
     test_host_fail "cwd-relative read from a subdir cwd resolves (interactive)"
@@ -499,26 +499,26 @@ echo "$FSREAD_LOG" | grep -aE 'FSREAD:(app|drv)-(line|setenv|getenv)|FSRVAR_(app
     | sed 's/^/  /'
 
 # 1. The driver read matches the standalone read (both the full spaced line).
-if echo "$FSREAD_LOG" | grep -q '^FSREAD:drv-line=\[HELLO_LINE one two\]$'; then
+if grep -q '^FSREAD:drv-line=\[HELLO_LINE one two\]$' <<< "$FSREAD_LOG"; then
     test_host_pass "resident driver reads the file stream (fopen+readline)"
 else
     test_host_fail "resident driver reads the file stream (fopen+readline)"
 fi
 # 2. setenv from the driver succeeds (drives the shell's `set` via Execute with
 #    a SHELL_INTERFACE-bearing parent handle — a driver's own handle is rejected).
-if echo "$FSREAD_LOG" | grep -q '^FSREAD:drv-setenv=OK$'; then
+if grep -q '^FSREAD:drv-setenv=OK$' <<< "$FSREAD_LOG"; then
     test_host_pass "resident driver setenv succeeds on the old shell"
 else
     test_host_fail "resident driver setenv succeeds on the old shell"
 fi
-if echo "$FSREAD_LOG" | grep -q '^FSREAD:drv-getenv=\[HELLO_LINE one two\]$'; then
+if grep -q '^FSREAD:drv-getenv=\[HELLO_LINE one two\]$' <<< "$FSREAD_LOG"; then
     test_host_pass "resident driver getenv reflects the value it just set"
 else
     test_host_fail "resident driver getenv reflects the value it just set"
 fi
 # unset must DELETE the var (parity with the modern shell's empty-value SetEnv),
 # driven via the old shell's `set -d`, not leave an empty var behind.
-if echo "$FSREAD_LOG" | grep -q '^FSREAD:drv-unset=gone$'; then
+if grep -q '^FSREAD:drv-unset=gone$' <<< "$FSREAD_LOG"; then
     test_host_pass "resident driver unsetenv deletes the var (set -d)"
 else
     test_host_fail "resident driver unsetenv deletes the var (set -d)"
@@ -526,8 +526,8 @@ fi
 # Unsetting a var that is not set prints nothing (the old shell's `set -d`
 # says "set: NAME not found") and succeeds, for the app and the driver alike.
 for ctx in app drv; do
-    if [[ "$(echo "$FSREAD_LOG" | tr -d '\r' | awk -v b="FSREAD:$ctx-unset-absent-begin" '
-            $0 == b { getline; print; exit }')" == "FSREAD:$ctx-unset-absent=OK" ]]; then
+    if [[ "$(awk -v b="FSREAD:$ctx-unset-absent-begin" '
+            $0 == b { getline; print; exit }' <<< "${FSREAD_LOG//$'\r'/}")" == "FSREAD:$ctx-unset-absent=OK" ]]; then
         test_host_pass "$ctx unsetenv of an unset var is silent and OK"
     else
         test_host_fail "$ctx unsetenv of an unset var is silent and OK"
@@ -535,7 +535,7 @@ for ctx in app drv; do
 done
 # 3. The var the driver set is visible to the SHELL afterward (persisted past
 #    the launcher's exit) — the whole point of `do -f<file> var`.
-if echo "$FSREAD_LOG" | grep -qE '^\* +FSRVAR_drv : HELLO_LINE one two'; then
+if grep -qE '^\* +FSRVAR_drv : HELLO_LINE one two' <<< "$FSREAD_LOG"; then
     test_host_pass "driver-set var persists into the shell (do -f<file> var)"
 else
     test_host_fail "driver-set var persists into the shell (do -f<file> var)"

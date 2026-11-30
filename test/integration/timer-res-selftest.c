@@ -14,6 +14,8 @@
  *   prune <us>             begin + end: END PERIOD=<us>
  *   foreign <us>           holds <us>, sets the tick to 2 ms behind AXL's back,
  *                          ends: END PERIOD=<us>; then puts 10 ms back itself
+ *   relax-hold <us>        hold, with axl_timer_resolution_relax
+ *   relax-child <us> <self> child, with the parent's request a relax
  *
  * Driven by test/integration/test-timer-resolution-qemu.sh. UEFI is used
  * directly for what no AXL API does on purpose: leaving through gBS->Exit,
@@ -38,11 +40,15 @@ timer_arch(void)
 static int
 hold(
     const char           *arg,
+    bool                  relax,
     AxlTimerResolutionId *id
     )
 {
     uint32_t granted = 0;
-    if (axl_timer_resolution_begin((uint32_t)axl_strtou64(arg), id, &granted) != AXL_OK) {
+    uint32_t us      = (uint32_t)axl_strtou64(arg);
+    int      rc      = relax ? axl_timer_resolution_relax(us, id, &granted)
+                             : axl_timer_resolution_begin(us, id, &granted);
+    if (rc != AXL_OK) {
         axl_printf("BEGIN-FAILED\n");
         return 1;
     }
@@ -60,7 +66,11 @@ main(
         axl_printf("usage: timer-res-selftest.efi <mode> [us] [self]\n");
         return 2;
     }
-    const char *mode = argv[1];
+    const char *mode  = argv[1];
+    bool        relax = axl_strncmp(mode, "relax-", 6) == 0;
+    if (relax) {
+        mode += 6;   /* relax-hold, relax-child: as hold and child */
+    }
     if (axl_strcmp(mode, "period") == 0) {
         axl_printf("PERIOD=%u\n", axl_timer_period_us());
         return 0;
@@ -70,7 +80,7 @@ main(
         return 2;
     }
     AxlTimerResolutionId id = 0;
-    if (hold(argv[2], &id) != 0) {
+    if (hold(argv[2], relax, &id) != 0) {
         return 1;
     }
     if (axl_strcmp(mode, "hold") == 0) {

@@ -39,7 +39,7 @@ set -uo pipefail
 MAKER="$PROJECT_DIR/scripts/make-release-assets.sh"
 VERSION="$(cat "$PROJECT_DIR/VERSION")"
 
-WORK="$(mktemp -d -t axl-httar.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-httar.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 # check <rc> <message>. Defined HERE, above every caller: a function
 # definition returns 0, so one placed between an assertion and the `$?` that
@@ -93,7 +93,7 @@ else
     test_host_fail "extracts to the single root axl-sdk-host-tools-${VERSION}/ (got: $(echo "$roots" | tr '\n' ' '))"
 fi
 
-for want in bin/axl libexec/axl/axl-common.sh libexec/axl/run-qemu.sh \
+for want in bin/axl libexec/axl/axl-common.sh libexec/axl/axl-trap.sh libexec/axl/run-qemu.sh \
             libexec/axl/axl_version.py libexec/axl/install.sh \
             share/axl/version VERSION LICENSE; do
     grep -qx "axl-sdk-host-tools-${VERSION}/${want}" "$LISTING"

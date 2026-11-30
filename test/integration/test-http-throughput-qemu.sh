@@ -5,8 +5,9 @@
 # A 1 MiB GET is ONE axl_tcp_send_async of the whole body. Two firmware limits
 # below AxlTcp used to make it take 7-10 s (x64) and 7.2 s (aa64):
 #   - EDK2 MnpDxe drains one received frame per 10 ms timer tick, and a TcpDxe
-#     Transmit token completes only once its tail is acknowledged, so every
-#     chunk waited ~10 ms per segment for its ACKs to be PROCESSED;
+#     Transmit token completes only once its last byte is segmented -- its
+#     sub-MSS tail waits until the ACKs for the rest are PROCESSED -- so
+#     every chunk waited ~10 ms per segment;
 #   - iPXE's SNP (x64's e1000 ROM) refuses the 16th frame since the last poll
 #     with EFI_OUT_OF_RESOURCES, which MnpDxe does not retry, so a burst that
 #     deep lost a segment until TCP's RTO.
@@ -18,7 +19,8 @@
 #      known pattern, and under THROUGHPUT_BOUND_SECS each;
 #   1b. the pacing settings: out-of-range values refused with the defaults
 #      kept (exact reply strings), and the piece size changed in BOTH
-#      directions while a 1 MiB send is on the wire, every byte arriving;
+#      directions while an 8 MiB /big8 send, held by a client that reads
+#      nothing, is still being cut into pieces, every byte arriving;
 #   1c. GET /plain answers while an 8 MiB transfer is actively progressing
 #      (the pacer polling), and that transfer is byte-exact;
 #   2. seven WebSocket clients, each broadcast frame going out as seven
@@ -81,7 +83,7 @@ test_run_background
 echo "  QEMU PID: $TEST_QEMU_PID, port: $HOST_PORT -> $GUEST_PORT"
 
 SLOW_PID=0
-trap '[[ $SLOW_PID -gt 0 ]] && { pkill -P "$SLOW_PID" 2>/dev/null; kill "$SLOW_PID" 2>/dev/null; }; test_cleanup' EXIT
+axl_trap_exit '[[ $SLOW_PID -gt 0 ]] && { pkill -P "$SLOW_PID" 2>/dev/null; kill "$SLOW_PID" 2>/dev/null; }; test_cleanup'
 
 if ! test_wait_boot "READY" 90; then
     echo "FAIL: server did not reach READY within ${TEST_WAITED_S} seconds"
@@ -172,75 +174,153 @@ expect_pacing() {
 expect_pacing "chunk=1023" "rc=INVALID chunk=8192 backoff=500" "pacing: chunk 1023 refused, defaults kept"
 expect_pacing "backoff=10001" "rc=INVALID chunk=8192 backoff=500" "pacing: backoff 10001 refused, defaults kept"
 
-# flip_mid_send -- start a 1 MiB GET under FROM, change to TO while it is on
-# the wire, and require every byte. A completion that retired a length
-# recomputed from the NEW setting instead of the ARMED one would skip bytes
-# (upward) or resend them (downward). FROM uses multi-segment pieces: 1 KB
-# pieces do not crawl even at back-off 0, because the poll before each
-# Transmit drains a one-segment piece's ACK.
-FLIP_BODY="$TEST_TMPDIR/flip.bin"
-# The change is made FLIP_DELAY into the transfer. Back-off 0 must make the
-# FROM transfer crawl (no loop-driven polling: multi-segment pieces wait on
-# the firmware's 10 ms-per-frame drain, ~7 s per MiB), so the GET must still
-# be running when the change is issued. That ordering is asserted,
-# not assumed: it is what makes this a mid-send change at all, and it fails
-# if back-off 0 were still polling (the GET would finish in ~0.1 s). Each
-# starting setting also asks for latency=firmware: an axl_net_set_latency
-# policy polls every 1 ms on its own, which drains a back-off-0 send far
-# faster than the crawl this needs (measured 2026-11-03: the GET was done
-# before the change) -- stated, so a change of the library's default cannot
-# move it. The closing no-query /pacing restores both.
+# flip_mid_send -- start an 8 MiB GET under FROM, change to TO while its
+# send is still being cut into pieces, and require every byte. A completion
+# that retired a length recomputed from the NEW setting instead of the ARMED
+# one would skip bytes (upward) or resend them (downward).
+#
+# WHY THE CHANGE LANDS MID-SEND, whatever the firmware. The client
+# (flip_client) asks for /big8 with a 4 KB receive buffer and reads NOTHING
+# until the change has been made:
+#   - the send has STARTED: the client waits until a byte of the response is
+#     queued at its socket (FIONREAD, which consumes nothing) and says
+#     "started". The response is ONE axl_tcp_send_async of headers and body,
+#     so its first piece was armed before the change; and AxlTcp re-arms the
+#     next piece in the completion that retires one, so a piece armed under
+#     FROM is always outstanding when /pacing runs on the same loop;
+#   - the send has NOT FINISHED: everything between AxlTcp and the client
+#     can hold at most FLIP_ABSORB bytes (below), and /big8 is larger, so
+#     AxlTcp still holds pieces of it to cut under TO.
+# Both are checked, not assumed. FLIP_DELAY then lets the guest fill the
+# path, so the change is made with the send stalled at a zero window. The
+# guest's pace cannot do this: the check once relied on back-off 0 crawling
+# behind the firmware's one-frame-per-10 ms receive (~7 s per MiB),
+# axl-firmware r4's MnpDxe receive budget (64 frames a tick) finished a
+# 1 MiB GET in under the delay, and a reader that only reads slowly is no
+# better -- the host buffers a whole 1 MiB body (section 3+4).
 FLIP_DELAY=1.5
-now_s() { date +%s.%N; }
+FLIP_SIZE=$((8 * 1024 * 1024))
+# FLIP_ABSORB, what can sit between AxlTcp and a client that reads nothing:
+#   - EDK2 TcpDxe's send buffer (TCP_SND_BUF_SIZE, 2 MiB; AxlTcp sets no
+#     ControlOption buffer size), which may overshoot by one piece (a token
+#     is copied whole once 2 KB are free);
+#   - what the guest has segmented and not had ACKed (TcpDxe completes a
+#     Transmit at segmentation and keeps unACKed data on its SndQue, outside
+#     that buffer), bounded by slirp's advertised window -- the free space in
+#     slirp's own buffer -- so it and what slirp holds together fit in the
+#     slirp term, counted at 1 MiB, several times its socket buffer;
+#   - the host's largest autotuned send buffer (tcp_wmem's third field, read
+#     now), which may overshoot by about one skb -- inside the slirp term's
+#     headroom with the piece above;
+#   - the client's receive buffer (4 KB, which Linux doubles).
+# A host tuned past ~5 MiB of tcp_wmem fails this check, loudly.
+read -r _ _ FLIP_WMEM_MAX < /proc/sys/net/ipv4/tcp_wmem
+FLIP_ABSORB=$((2 * 1024 * 1024 + FLIP_WMEM_MAX + 1024 * 1024 + 2 * 4096))
+if (( FLIP_SIZE > FLIP_ABSORB )); then
+    pass "flip: /big8 ($FLIP_SIZE bytes) outsizes everything a stalled reader leaves to absorb it ($FLIP_ABSORB bytes)"
+else
+    fail "flip: /big8 ($FLIP_SIZE bytes) does not outsize what a stalled reader leaves to absorb it ($FLIP_ABSORB bytes) -- nothing mid-send would be tested"
+fi
+# /big8's pattern over its whole length (the fixture's big_pattern()).
+FLIP_MD5=$(python3 -c 'import sys; sys.stdout.buffer.write(bytes(((i * 2654435761) & 0xffffffff) >> 24 for i in range(8 << 20)))' \
+    | md5sum | cut -d' ' -f1)
+# flip_client GO_FILE -- GET /big8 with a 4 KB receive buffer; say "started"
+# once a byte of the response is queued at the socket (read nothing); read
+# nothing more until GO_FILE exists; then read the whole response and print
+# one PASS/FAIL line for it.
+flip_client() {
+    python3 - "$HOST_PORT" "$1" "$FLIP_SIZE" "$FLIP_MD5" << 'PYEOF'
+import array, fcntl, hashlib, os, socket, sys, termios, time
+
+port, go, size, want_md5 = int(sys.argv[1]), sys.argv[2], int(sys.argv[3]), sys.argv[4]
+try:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    deadline = time.monotonic() + 30
+    s.settimeout(30)
+    s.connect(("127.0.0.1", port))
+    s.sendall(b"GET /big8 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    queued = array.array("i", [0])
+    while True:
+        fcntl.ioctl(s.fileno(), termios.FIONREAD, queued, True)
+        if queued[0] > 0:
+            break
+        if time.monotonic() > deadline:
+            raise TimeoutError("no byte of the response in 30 s")
+        time.sleep(0.01)
+    print("started", flush=True)
+    # The go signal has its own deadline: it waits on FLIP_DELAY and on the
+    # change's own GET (up to 10 s), not on the guest.
+    deadline = time.monotonic() + 30
+    while not os.path.exists(go):
+        if time.monotonic() > deadline:
+            raise TimeoutError("no go signal in 30 s")
+        time.sleep(0.05)
+    data = bytearray()
+    while True:
+        c = s.recv(1 << 20)
+        if not c:
+            break
+        data.extend(c)
+    s.close()
+    head, _, body = bytes(data).partition(b"\r\n\r\n")
+    status = head.split(b"\r\n")[0].decode("latin-1")
+    md5 = hashlib.md5(body).hexdigest()
+    if status == "HTTP/1.1 200 OK" and len(body) == size and md5 == want_md5:
+        print(f"PASS: 200, {size} bytes, md5 {md5}")
+    else:
+        print(f"FAIL: want 'HTTP/1.1 200 OK'/{size}/{want_md5}, got {status!r}/{len(body)}/{md5}")
+except Exception as e:
+    print(f"FAIL: flip client ({e!r})", flush=True)
+PYEOF
+}
 # flip_mid_send FROM_QUERY WANT_FROM_REPLY TO_QUERY WANT_TO_REPLY LABEL
 flip_mid_send() {
-    local code size md5 reply from_reply t_issue t_end
+    local reply from_reply line i
     local from=$1 want_from=$2 to=$3 want_to=$4 label=$5
+    local go="$TEST_TMPDIR/flip.go" out="$TEST_TMPDIR/flip.out"
     from_reply=$(pacing_get "$from")
     if [[ "$from_reply" == "$want_from" ]]; then
         pass "$label: starting setting replied '$from_reply'"
     else
         fail "$label: starting setting: want '$want_from', got '${from_reply}'"
     fi
-    rm -f "$FLIP_BODY" "$TEST_TMPDIR/flip.end"
-    ( curl -s -H "Connection: close" --max-time 60 -o "$FLIP_BODY" \
-           -w "%{http_code} %{size_download}" "${BASE_URL}/big" > "$TEST_TMPDIR/flip.out" 2>/dev/null
-      now_s > "$TEST_TMPDIR/flip.end" ) &
+    rm -f "$go" "$out"
+    flip_client "$go" > "$out" 2>&1 &
     SLOW_PID=$!
+    # Bounded by the client's own 30 s deadline for "started" (which covers
+    # its connect too): it says "started" or prints a FAIL line.
+    for ((i = 0; i < 350; i++)); do
+        grep -qE '^(started|FAIL: )' "$out" 2>/dev/null && break
+        sleep 0.1
+    done
+    if ! grep -qx 'started' "$out" 2>/dev/null; then
+        fail "$label: the send never started before the change -- nothing mid-send would be tested ($(tr '\n' '|' < "$out"))"
+    fi
     sleep "$FLIP_DELAY"
-    # Stamped BEFORE the change is issued: the GET must still be running at
-    # this instant. (After the change a 1 KB / back-off 500 remainder drains
-    # in tens of ms, so comparing against the REPLY's arrival would measure
-    # host scheduling, not the guest.)
-    t_issue=$(now_s)
     reply=$(pacing_get "$to")
+    touch "$go"
     wait "$SLOW_PID" 2>/dev/null || true
     SLOW_PID=0
-    t_end=$(cat "$TEST_TMPDIR/flip.end" 2>/dev/null || echo 0)
     if [[ "$reply" == "$want_to" ]]; then
         pass "$label: mid-send set replied '$reply'"
     else
         fail "$label: mid-send set: want '$want_to', got '${reply}'"
     fi
-    if [[ $(awk -v e="$t_end" -v r="$t_issue" 'BEGIN { print (e > r) ? 1 : 0 }') == 1 ]]; then
-        pass "$label: the GET was still on the wire when the change was issued ($(awk -v e="$t_end" -v r="$t_issue" 'BEGIN { printf "%.2f", e - r }')s after)"
-    else
-        fail "$label: the GET finished before the change was issued (back-off 0 not crawling?) -- nothing mid-send was tested"
-    fi
-    code="" size=""
-    read -r code size < "$TEST_TMPDIR/flip.out" || true
-    md5=$(md5sum "$FLIP_BODY" 2>/dev/null | cut -d' ' -f1 || true)
-    if [[ "$code" == "200" && "$size" == "$BIG_SIZE" && "$md5" == "$EXPECTED_MD5" ]]; then
-        pass "$label: 200, $BIG_SIZE bytes, md5 $EXPECTED_MD5"
-    else
-        fail "$label: want 200/$BIG_SIZE/$EXPECTED_MD5, got ${code:-none}/${size:-0}/${md5:-none}"
-    fi
+    # `|| true`: under errexit a client that printed no verdict (killed, a
+    # traceback) would otherwise end the whole test here, unreported.
+    line=$(grep -m1 -E '^(PASS|FAIL): ' "$out" || true)
+    case "$line" in
+        "PASS: "*) pass "$label: ${line#PASS: }" ;;
+        "FAIL: "*) fail "$label: ${line#FAIL: }" ;;
+        *)         fail "$label: the client printed no verdict: $(tr '\n' '|' < "$out")" ;;
+    esac
 }
-flip_mid_send "chunk=16384&backoff=0&latency=firmware" "rc=OK chunk=16384 backoff=0" \
-              "chunk=32768&backoff=500" "rc=OK chunk=32768 backoff=500" \
+flip_mid_send "chunk=16384" "rc=OK chunk=16384 backoff=500" \
+              "chunk=32768" "rc=OK chunk=32768 backoff=500" \
               "chunk raised mid-send (16 KB -> 32 KB)"
-flip_mid_send "chunk=32768&backoff=0&latency=firmware" "rc=OK chunk=32768 backoff=0" \
-              "chunk=1024&backoff=500" "rc=OK chunk=1024 backoff=500" \
+flip_mid_send "chunk=32768" "rc=OK chunk=32768 backoff=500" \
+              "chunk=1024" "rc=OK chunk=1024 backoff=500" \
               "chunk lowered mid-send (32 KB -> 1 KB)"
 expect_pacing "" "rc=OK chunk=8192 backoff=500" "pacing: no query restores the defaults"
 

@@ -195,7 +195,7 @@ heaprel_field() {
         driver) log=$(sed -n '/^HEAPREL_STARTED/,$p' "$TEST_CLEAN_LOG") ;;
         *)      log=$(cat "$TEST_CLEAN_LOG") ;;
     esac
-    grep -a "^HEAPREL $child launches=$n " <<< "$log" | head -1 \
+    grep -m1 -a "^HEAPREL $child launches=$n " <<< "$log" \
         | sed -n "s/.* $field=\\(-\\{0,1\\}[0-9]*\\).*/\\1/p"
 }
 

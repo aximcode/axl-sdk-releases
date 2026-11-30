@@ -28,7 +28,7 @@ exists to stop us returning to.
 
 AND that every sidecar is DOCUMENTED.  ``make-uefi-tools-readme.py`` hard-fails
 on a ``share/*.json5`` with no ``SIDECAR_DOCS`` entry -- correct, but that only
-fires when a release is cut, and ``verify.sh`` runs no integration test.  So
+fires when a release is cut, and a full ``verify.sh`` runs no integration test.  So
 the coverage check lives here too: adding a sidecar without describing it fails
 the local gate rather than the tag build.
 

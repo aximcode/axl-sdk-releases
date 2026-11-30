@@ -301,22 +301,36 @@ main(int argc, char *argv[])
        must stay roughly FLAT as the radius grows. The fill (buffer reset,
        needed because blur is in-place) is kept OUTSIDE the timer so it
        can't mask an O(r) reversion. A direct O(w*h*r) convolution would
-       scale ~linearly here (r=32 ≈ 8x the r=4 cost). --- */
+       scale ~linearly here (r=32 ≈ 8x the r=4 cost).
+       Each radius is judged by its FASTEST single blur, not the sum of all
+       of them: the guest's vCPU being descheduled only ever ADDS time, so a
+       sum carries whatever the host was doing (a CI suite run once timed
+       r=16 at 171ms and r=32 at 114ms -- impossible for the kernel, ordinary
+       for a loaded host), while the minimum is the kernel's own cost. An
+       O(w*h*r) kernel is ~8x slower at r=32 on EVERY run, its fastest too.
+       The radii are also INTERLEAVED (4, 8, 16, 32, 4, 8, ...), not timed
+       one radius after another: a slow stretch longer than one blur (warm-up,
+       a busy host for 50ms) then lands on every radius alike, where in
+       sequence it fell on whichever radius was running -- the minimum alone
+       still measured r=4 at 1361us and r=16 at 572us on one run. --- */
     {
         const int      SITERS = 40;
         const uint32_t radii[] = {4, 8, 16, 32};
-        uint64_t rus[4] = {0, 0, 0, 0};
-        for (size_t ri = 0; ri < 4; ri++) {
-            uint64_t acc = 0;
-            for (int it = 0; it < SITERS; it++) {
+        uint64_t rus[4] = {UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX};
+        for (int it = 0; it < SITERS; it++) {
+            for (size_t ri = 0; ri < 4; ri++) {
                 fill_lcg(lp, N, 0x9E37u + (uint32_t)ri);   /* untimed reset */
                 uint64_t a = axl_time_get_us();
                 axl_gfx_buffer_blur(lib, radii[ri]);
-                acc += axl_time_get_us() - a;
+                uint64_t d = axl_time_get_us() - a;
+                if (d < rus[ri]) {
+                    rus[ri] = d;
+                }
             }
-            rus[ri] = acc;
-            axl_printf("blur radius %2u over %d iters: %lluus\n",
-                       radii[ri], SITERS, (unsigned long long)acc);
+        }
+        for (size_t ri = 0; ri < 4; ri++) {
+            axl_printf("blur radius %2u fastest of %d iters: %lluus\n",
+                       radii[ri], SITERS, (unsigned long long)rus[ri]);
         }
         /* r=32 within 3x of r=4 -> cost is flat in r (O(w*h)); an O(w*h*r)
            kernel would be ~8x. Require a measurable r=4 baseline so a

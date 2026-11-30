@@ -13,6 +13,8 @@
 #
 # Usage: ./test/integration/test-check-test-inputs.sh [--arch X64]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
@@ -24,7 +26,7 @@ pass() { echo "  PASS: $1"; PASS=$((PASS+1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL+1)); }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # fixture ROOT -- a source tree with the key's readers and a build graph in
 # which fx-goal's product is fx.efi.
@@ -33,6 +35,8 @@ fixture() {
     mkdir -p "$r/test/integration/lib" "$r/share/dir" "$r/build/x64-debug" "$r/scripts"
     cp "$SCRIPT_DIR/lib/test-cache.sh" "$SCRIPT_DIR/lib/build-products.sh" \
        "$SCRIPT_DIR/lib/discover.sh" "$r/test/integration/lib/"
+    # build-products.sh run as a command sources it for axl_trap_exit.
+    cp "$PROJECT_DIR/scripts/axl-trap.sh" "$r/scripts/"
     printf 'x\n' > "$r/share/a.json5"
     printf 'x\n' > "$r/share/dir/in.json5"
     cat > "$r/build/x64-debug/build.ninja" <<'NINJA'

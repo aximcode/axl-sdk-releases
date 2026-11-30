@@ -21,6 +21,13 @@
  * Driven by: test/integration/test-compositor-qemu.sh
  *
  * Emits "COMPOSITOR-SELFTEST: <N> passed, <M> failed" as the final line.
+ *
+ * Every PASS/FAIL line is HELD until the scenes are done (report_flush):
+ * the console prints on the same GOP the scenes are read back from, and a
+ * firmware whose text mode fills the screen (edk2-stable202602's 160x42 at
+ * 1280x800) draws each line over the scene at (0,0). A partial present
+ * repaints only its damage, so the text it left elsewhere was read back as
+ * a wrong pixel.
  */
 
 #include <axl.h>
@@ -28,12 +35,39 @@
 
 static int g_pass = 0;
 static int g_fail = 0;
+static AxlString *g_report = NULL;  /* held report lines; NULL: print at once */
+
+/* One report line: held in g_report, or printed at once without it. */
+static void __attribute__((format(printf, 1, 2)))
+report(const char *fmt, ...)
+{
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    axl_vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    if (g_report == NULL || axl_string_append(g_report, line) != AXL_OK) {
+        axl_printf("%s", line);
+    }
+}
 
 static void
 check(bool cond, const char *label)
 {
-    if (cond) { g_pass++; axl_printf("PASS: %s\n", label); }
-    else      { g_fail++; axl_printf("FAIL: %s\n", label); }
+    if (cond) { g_pass++; } else { g_fail++; }
+    report("%s: %s\n", cond ? "PASS" : "FAIL", label);
+}
+
+/* Print every held line, then the verdict -- once no scene is on screen. */
+static void
+report_flush(void)
+{
+    if (g_report != NULL) {
+        axl_printf("%s", axl_string_str(g_report));
+        axl_string_free(g_report);
+        g_report = NULL;
+    }
+    axl_printf("COMPOSITOR-SELFTEST: %d passed, %d failed\n", g_pass, g_fail);
 }
 
 static bool
@@ -114,12 +148,9 @@ check_frame_eq(const AxlGfxPixel *cap, const AxlGfxPixel *ref, uint32_t w,
         }
     }
     if (bad != 0) {
-        axl_printf("  %u/%u px differ; first (%u,%u) got %02x%02x%02x want %02x%02x%02x\n",
-                   bad, w * h, fx, fy,
-                   cap[(size_t)fy * w + fx].red, cap[(size_t)fy * w + fx].green,
-                   cap[(size_t)fy * w + fx].blue,
-                   ref[(size_t)fy * w + fx].red, ref[(size_t)fy * w + fx].green,
-                   ref[(size_t)fy * w + fx].blue);
+        const AxlGfxPixel g = cap[(size_t)fy * w + fx], r = ref[(size_t)fy * w + fx];
+        report("  %u/%u px differ; first (%u,%u) got %02x%02x%02x want %02x%02x%02x\n",
+               bad, w * h, fx, fy, g.red, g.green, g.blue, r.red, r.green, r.blue);
     }
     check(bad == 0, label);
 }
@@ -355,10 +386,11 @@ main(int argc, char *argv[])
 
     /* The compositor presents its output to the screen at matching coords
        (damage bbox), so screen (x,y) == output (x,y) for x<CW, y<CH. */
+    g_report = axl_string_new(NULL);
     AxlCompositor *c = axl_compositor_new(CW, CH);
     check(c != NULL, "compositor created");
     if (c == NULL) {
-        axl_printf("COMPOSITOR-SELFTEST: 0 passed, 1 failed\n");
+        report_flush();
         return 1;
     }
     AxlSurface *a = axl_surface_new(axl_compositor_root(c), 40, 40); /* bottom */
@@ -460,6 +492,6 @@ main(int argc, char *argv[])
     /* E10: partial re-blur under a backdrop-blur veil (own scene + compositor). */
     test_backdrop_blur_seam();
 
-    axl_printf("COMPOSITOR-SELFTEST: %d passed, %d failed\n", g_pass, g_fail);
+    report_flush();
     return (g_fail == 0) ? 0 : 1;
 }

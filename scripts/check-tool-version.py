@@ -44,6 +44,7 @@ HOST_COMMANDS = {
     "axl-install-toolchain": SCRIPTS / "install-toolchain.sh",
     "axl-emulate":           SCRIPTS / "axl-emulate",
     "extract-fv-shell":      SCRIPTS / "extract-fv-shell.py",
+    "axl-firmware-select":   SCRIPTS / "axl-firmware-select.py",
     "gdb-syms":              SCRIPTS / "gdb-syms.py",
     "rsod-decode":           SCRIPTS / "rsod-decode.py",
 }
@@ -145,6 +146,7 @@ def main() -> int:
         staged = {p_: [str(stage_bin / "axl"), c_, "--version"]
                   for p_, c_ in (("axl-emulate", "emulate"),
                                  ("extract-fv-shell", "extract-fv-shell"),
+                                 ("axl-firmware-select", "firmware-select"),
                                  ("gdb-syms", "gdb-syms"),
                                  ("profile-qemu", "profile-qemu"),
                                  ("axl-prune", "prune"),

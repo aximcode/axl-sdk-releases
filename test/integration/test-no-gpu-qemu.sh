@@ -66,7 +66,7 @@ expect_guard() {
         pass "$label -> clean error (rc=$rc)"
     else
         fail "$label -> expected a clean 'cannot be combined' error (rc=$rc)"
-        echo "    --- output ---"; sed 's/^/    /' <<< "$out" | head -4
+        echo "    --- output ---"; head -4 <<< "$out" | sed 's/^/    /'
     fi
 }
 

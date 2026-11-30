@@ -1,0 +1,181 @@
+From: AximCode <noreply@aximcode.com>
+Subject: [PATCH] hw/net/virtio-net: bound what the net layer holds for a full
+ rx ring, dropping the oldest
+
+When a queue's rx ring has no buffer, virtio_net_receive_rcu() returns 0
+and the net layer holds the frame until virtio_net_handle_rx() flushes
+the queue -- correct (unlike e1000 before 0003, nothing is lost), but
+unbounded in practice: the hold is the net layer's default cap of 10000
+frames. OVMF/AAVMF's MNP takes ONE frame per 10 ms poll when idle, 100
+frames/s, so a guest that drains slower than its peer sends builds a
+standing queue up to 100 s deep, and a frame it is waiting for queues
+behind every stale one.
+
+Seen by the axl-sdk test pool (axlvmpool) on a restored AARCH64 guest:
+test-http-rebind-storm's connects leave slirp retransmitting every
+half-open SYN into the guest at ~100 frames/s; the delay from slirp's
+first SYN to the guest's reply grew linearly from 6 s to 102 s, and the
+agent's /info (5 s timeout, every 5 s) went unanswered for 232 s. The
+vCPU sat at 2-5% throughout: not CPU, the queue. The X64 control (e1000
+with 0003's bound) answered within 2 s.
+
+Give virtio-net's queues 0003's bound: VIRTIO_NET_RX_HOLD_MAX (64) frames
+per queue pair, and at the bound the OLDEST held frame without a sent_cb
+is dropped (qemu_net_queue_set_max_len(..., drop_oldest), which 0003 adds
+to net/queue.c -- this patch needs 0003 applied first). Why the oldest
+and not the new frame: 0003's reasoning, measured again here -- a fresh
+SYN behind a full hold waits only for the hold's drain; dropping the new
+frame loses it to slirp's SYN retransmits instead.
+
+Why 64 (the comment at the #define): AAVMF's VirtioNetDxe keeps 64 rx
+buffers posted, which take slirp's bursts (they stop at the guest's
+window, ~45 segments) before anything is held, so 32 would do for it; but
+another driver may bind the device with fewer buffers (iPXE's virtio-net
+option ROM on x86), and behind e1000's 8-buffer ring 32 lost frames of
+each 64 KiB burst. 64 matches E1000_RX_HOLD_MAX.
+
+Measured on one AARCH64 guest (virtio-net-pci, AAVMF, TCG), by
+test/integration/test-virtio-net-rx-hold-qemu.sh, booted: guest paused, a
+2000-datagram UDP burst read in by slirp, a connection's SYN queued behind
+it, guest resumed; the time to the guest's SSH banner from the resume:
+- unbounded (stock 10.0.0): no banner within 10 s, every round;
+- bound 64, dropping the oldest: 640-650 ms (1937 frames dropped);
+- bound 32, dropping the oldest: 327-330 ms;
+- bound 64, dropping the new frame: 5540-5978 ms (the SYN lost).
+Paused, every frame queues in the hold (qemu_can_send_packet() refuses
+while the VM is not running), so the posted ring takes none of the
+burst; in a running guest a fresh frame also waits behind the 64 posted
+buffers, ~1.3 s at the idle drain.
+Paced 1 MiB uploads in 32, 64, 128 and 256 KiB bursts dropped no frame at
+the bound (32 or 64) and had 0 retransmits.
+
+Frames that arrive while the VM is stopped, or before the driver is
+ready (DRIVER_OK, the rx queue set up), queue here too, and the bound
+now applies to them: past it the oldest are dropped. Harmless for what a
+test guest receives (TCP retransmits, ARP and DHCP retry). vhost-net
+bypasses this queue and is unaffected.
+
+Adds the QOM property x-rx-hold-drops on virtio-net-device (the frames
+dropped at the bound, over every queue pair; under virtio-net-pci it is
+the virtio-backend child) and the trace event
+virtio_net_rx_no_buffers_queued (a frame held for want of a buffer; also
+how the test detects a patched binary with `qemu-system-aarch64 -trace
+help`; on stock QEMU that test skips). Not submitted upstream.
+
+Building and installing: as 0003's notes (stage with DESTDIR, `mv -f`
+each file over the install tree; meson may regenerate and rebuild the
+whole tree). The binaries change, so a service that keys guests on the
+QEMU binary re-keys every class once.
+
+Apply from the qemu-10.0.0 source root, after 0001-0003:  patch -p1 < THIS_FILE
+---
+--- a/hw/net/virtio-net.c
++++ b/hw/net/virtio-net.c
+@@ -48,9 +48,37 @@
+ #include "net_rx_pkt.h"
+ #include "hw/virtio/vhost.h"
+ #include "system/qtest.h"
++#include "qapi/visitor.h"
+ 
+ #define VIRTIO_NET_VM_VERSION    11
+ 
++/*
++ * How many frames the net layer may hold for a queue whose rx ring has no
++ * buffer (virtio_net_receive_rcu returns 0 and the frame stays queued until
++ * virtio_net_handle_rx flushes it). Without a bound it is the net layer's
++ * own cap of 10000 frames, and a guest that drains slower than its peer
++ * sends -- OVMF/AAVMF's MNP takes ONE frame per 10 ms poll when idle, 100
++ * frames/s -- builds a standing queue up to 100 s deep: a frame it waits
++ * for (a SYN to its agent) sits behind 10000 stale ones. At the bound the
++ * OLDEST held frame goes (qemu_net_queue_set_max_len's drop_oldest), as
++ * e1000's E1000_RX_HOLD_MAX: dropping the new one would keep the queue full
++ * of stale frames under a flood that does not stop. Each drop is counted in
++ * x-rx-hold-drops and traced (qemu_net_queue_cap_drop).
++ *
++ * Why 64: a running guest's ring takes slirp's bursts before anything is
++ * held -- AAVMF's VirtioNetDxe keeps 64 rx buffers posted (VNET_MAX_PENDING)
++ * and slirp's bursts stop at the guest's window (~45 segments), so paced
++ * uploads in 32-256 KiB bursts dropped nothing at a bound of 32 or 64. But
++ * another driver may bind the device with fewer buffers (iPXE's virtio-net
++ * option ROM on x86), and behind e1000's 8-buffer ring a bound of 32 lost
++ * 4-5 frames of each 64 KiB burst; 64 matches E1000_RX_HOLD_MAX. The cost:
++ * a fresh frame behind a full hold waits for what is ahead of it at 100
++ * frames/s: the hold alone in a paused guest (measured 640-650 ms to an SSH
++ * banner after a 2000-frame burst; 327-330 ms at 32; unbounded, no banner
++ * within 10 s), the 64 posted buffers too in a running one, ~1.3 s.
++ */
++#define VIRTIO_NET_RX_HOLD_MAX 64
++
+ /* previously fixed value */
+ #define VIRTIO_NET_RX_QUEUE_DEFAULT_SIZE 256
+ #define VIRTIO_NET_TX_QUEUE_DEFAULT_SIZE 256
+@@ -1917,6 +1945,7 @@
+     unsigned mhdr_cnt = 0;
+     size_t offset, i, guest_offset, j;
+     ssize_t err;
++    int held_on = nc->queue_index;    /* the queue a held frame stays on */
+ 
+     memset(&extra_hdr, 0, sizeof(extra_hdr));
+ 
+@@ -1935,6 +1964,8 @@
+ 
+     /* hdr_len refers to the header we supply to the guest */
+     if (!virtio_net_has_buffers(q, size + n->guest_hdr_len - n->host_hdr_len)) {
++        /* Held by the net layer, up to VIRTIO_NET_RX_HOLD_MAX frames. */
++        trace_virtio_net_rx_no_buffers_queued(held_on, size);
+         return 0;
+     }
+ 
+@@ -3880,6 +3911,8 @@
+ 
+     for (i = 0; i < n->max_queue_pairs; i++) {
+         n->nic->ncs[i].do_not_pad = true;
++        qemu_net_queue_set_max_len(n->nic->ncs[i].incoming_queue,
++                                   VIRTIO_NET_RX_HOLD_MAX, true);
+     }
+ 
+     peer_test_vnet_hdr(n);
+@@ -4002,10 +4035,33 @@
+     virtio_net_disable_rss(n);
+ }
+ 
++/*
++ * x-rx-hold-drops: frames dropped at VIRTIO_NET_RX_HOLD_MAX, over every
++ * queue pair (qom-get).
++ */
++static void virtio_net_get_rx_hold_drops(Object *obj, Visitor *v,
++                                         const char *name, void *opaque,
++                                         Error **errp)
++{
++    VirtIONet *n = VIRTIO_NET(obj);
++    uint64_t drops = 0;
++    int i;
++
++    if (n->nic) {
++        for (i = 0; i < n->max_queue_pairs; i++) {
++            drops += qemu_net_queue_dropped(n->nic->ncs[i].incoming_queue);
++        }
++    }
++    visit_type_uint64(v, name, &drops, errp);
++}
++
+ static void virtio_net_instance_init(Object *obj)
+ {
+     VirtIONet *n = VIRTIO_NET(obj);
+ 
++    object_property_add(obj, "x-rx-hold-drops", "uint64",
++                        virtio_net_get_rx_hold_drops, NULL, NULL, NULL);
++
+     /*
+      * The default config_size is sizeof(struct virtio_net_config).
+      * Can be overridden with virtio_net_set_config_size.
+--- a/hw/net/trace-events
++++ b/hw/net/trace-events
+@@ -398,6 +398,7 @@
+ 
+ # virtio-net.c
+ virtio_net_announce_notify(void) ""
++virtio_net_rx_no_buffers_queued(int queue, size_t size) "queue %d: no rx buffer, %zu-byte packet kept queued"
+ virtio_net_announce_timer(int round) "%d"
+ virtio_net_handle_announce(int round) "%d"
+ virtio_net_post_load_device(void)

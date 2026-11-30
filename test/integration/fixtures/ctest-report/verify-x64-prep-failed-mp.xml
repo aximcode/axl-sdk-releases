@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)"
+	tests="11"
+	failures="1"
+	disabled="0"
+	skipped="8"
+	hostname=""
+	time="0"
+	timestamp="2026-11-14T11:38:46"
+	>
+	<testcase name="integration.prep" classname="integration.prep" time="0.00128324" status="fail">
+		<failure message="Failed"/>
+		<properties>
+			<property name="cmake_labels" value="prep"/>
+		</properties>
+		<system-out>pre-building once (ARCH=x64 all)...
+*** STAGED SDK IS STALE — run: ./scripts/install.sh --arch all --cpp
+    include/axl and the staged copy differ, so any test that
+    exercises the staged SDK would report on the PREVIOUS build.
+      Files include/axl/axl-mem.h and stage/include/axl-sdk/axl/axl-mem.h differ
+</system-out>
+	</testcase>
+	<testcase name="unit.counts-reset" classname="unit.counts-reset" time="0.00175769" status="run">
+		<properties>
+			<property name="cmake_labels" value="unit"/>
+		</properties>
+		<system-out>
+</system-out>
+	</testcase>
+	<testcase name="unit.AxlTestA" classname="unit.AxlTestA" time="0" status="notrun">
+		<skipped message="Fixture dependency failed"/>
+		<properties>
+			<property name="cmake_labels" value="arch:x64;unit"/>
+		</properties>
+		<system-out>Failed test dependencies: integration.prep</system-out>
+	</testcase>
+	<testcase name="unit.AxlTestB" classname="unit.AxlTestB" time="0" status="notrun">
+		<skipped message="Fixture dependency failed"/>
+		<properties>
+			<property name="cmake_labels" value="arch:x64;unit"/>
+		</properties>
+		<system-out>Failed test dependencies: integration.prep</system-out>
+	</testcase>
+	<testcase name="unit.inventory" classname="unit.inventory" time="0" status="notrun">
+		<skipped message="Fixture dependency failed"/>
+		<properties>
+			<property name="cmake_labels" value="unit"/>
+		</properties>
+		<system-out>Failed test dependencies: integration.prep</system-out>
+	</testcase>
+	<testcase name="unit.ratchet" classname="unit.ratchet" time="0.000975917" status="notrun">
+		<skipped message="SKIP_RETURN_CODE=77"/>
+		<properties>
+			<property name="cmake_labels" value="unit"/>
+		</properties>
+		<system-out>PARTIAL: 0 of 2 unit binaries left a count this run (the others did not run, or failed before reporting); the ratchet judges only a whole run
+</system-out>
+	</testcase>
+	<testcase name="gate.check-img" classname="gate.check-img" time="0" status="notrun">
+		<skipped message="Fixture dependency failed"/>
+		<properties>
+			<property name="cmake_labels" value="artifact;check;gate"/>
+		</properties>
+		<system-out>Failed test dependencies: integration.prep</system-out>
+	</testcase>
+	<testcase name="unit-mp.counts-reset" classname="unit-mp.counts-reset" time="0.0015889" status="run">
+		<properties>
+			<property name="cmake_labels" value="unit-mp"/>
+		</properties>
+		<system-out>
+</system-out>
+	</testcase>
+	<testcase name="unit-mp.AxlTestTask" classname="unit-mp.AxlTestTask" time="0" status="notrun">
+		<skipped message="Fixture dependency failed"/>
+		<properties>
+			<property name="cmake_labels" value="arch:x64;unit-mp"/>
+		</properties>
+		<system-out>Failed test dependencies: integration.prep</system-out>
+	</testcase>
+	<testcase name="unit-mp.AxlTestPlatform" classname="unit-mp.AxlTestPlatform" time="0" status="notrun">
+		<skipped message="Fixture dependency failed"/>
+		<properties>
+			<property name="cmake_labels" value="arch:x64;unit-mp"/>
+		</properties>
+		<system-out>Failed test dependencies: integration.prep</system-out>
+	</testcase>
+	<testcase name="unit-mp.balance" classname="unit-mp.balance" time="0.000993701" status="notrun">
+		<skipped message="SKIP_RETURN_CODE=77"/>
+		<properties>
+			<property name="cmake_labels" value="unit-mp"/>
+		</properties>
+		<system-out>PARTIAL: no unit-mp count from AxlTestTask AxlTestPlatform (did not run, or failed before reporting); nothing judged
+</system-out>
+	</testcase>
+</testsuite>

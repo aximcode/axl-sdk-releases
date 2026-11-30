@@ -171,6 +171,37 @@ axl_serial_is_console(
     AxlHandle handle   ///< handle from axl_serial_next
 );
 
+/**
+ * @brief Is a serial port held exclusively by another agent?
+ *
+ * True when the firmware's open records show the port's serial I/O open
+ * EXCLUSIVE (with or without BY_DRIVER) -- by a driver or another image.
+ * Such a holder owns the line: a debug agent, a Serial-Over-LAN redirector,
+ * a test pool's guest agent on a virtio-serial port. Bytes written through
+ * the port's protocol anyway land in the holder's stream and corrupt it,
+ * which is why axl_serial_open refuses a held port.
+ *
+ * A console port is never held: it answers false here and true from
+ * axl_serial_is_console. EDK2's terminal opens its port BY_DRIVER, not
+ * EXCLUSIVE; a vendor console driver that opens it EXCLUSIVE is the
+ * console's own driver (an exclusive open disconnects every other), so a
+ * port with a console bound on it is not counted as held either way. This
+ * image's own axl_serial_open claims are not firmware opens and never
+ * count -- that question is axl_serial_is_open.
+ *
+ * The answer is a snapshot: a holder can release the port, or take it, at
+ * any driver-model event. Act on axl_serial_open's AXL_BUSY, which asks
+ * again at the open.
+ *
+ * @return true if an exclusive open is recorded on @p handle and no console
+ *     is bound on it; false otherwise, or if @p handle is NULL or not a
+ *     serial port.
+ */
+bool
+axl_serial_is_held(
+    AxlHandle handle   ///< handle from axl_serial_next
+);
+
 // ---------------------------------------------------------------------------
 // Byte I/O — open a port and transmit/receive (Serial-Over-LAN, UART bridges)
 // ---------------------------------------------------------------------------
@@ -211,12 +242,15 @@ typedef void (*AxlSerialReadFn)(
  * silent, so sharing must be asked for by name: see axl_serial_open_shared.
  *
  * @warning Scope is THIS IMAGE. The claim lives in the library's static
- *     state, so it cannot see a port another loaded image has open. It
- *     resolves collisions between subsystems of one program, which is where
- *     they are both most likely and least visible.
+ *     state, so it cannot see a port another loaded image has open through
+ *     AXL. It resolves collisions between subsystems of one program, which
+ *     is where they are both most likely and least visible. The one claim
+ *     from outside this image it does honour is an exclusive firmware open
+ *     (axl_serial_is_held), asked at every open.
  *
  * @return AXL_OK with @p out set; AXL_BUSY if the port is already open in
- *     this image (@p out is left NULL); AXL_ERR on NULL args, a handle that
+ *     this image or held exclusively by another agent (axl_serial_is_held)
+ *     (@p out is left NULL either way); AXL_ERR on NULL args, a handle that
  *     does not publish the serial-I/O protocol, or allocation failure.
  */
 int
@@ -234,10 +268,12 @@ axl_serial_open(
  *
  * Still refuses (AXL_BUSY) when an EXCLUSIVE open holds the port: the holder
  * asked for exclusivity and gets it. Sharing is therefore all-or-nothing per
- * port, established by the first open.
+ * port, established by the first open. A port held exclusively by another
+ * agent (axl_serial_is_held) is refused the same way.
  *
- * @return AXL_OK with @p out set; AXL_BUSY if an exclusive open holds the
- *     port; AXL_ERR as for axl_serial_open.
+ * @return AXL_OK with @p out set; AXL_BUSY if an exclusive open in this
+ *     image, or another agent's exclusive firmware open, holds the port;
+ *     AXL_ERR as for axl_serial_open.
  */
 int
 axl_serial_open_shared(

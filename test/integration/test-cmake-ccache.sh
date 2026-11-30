@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=none needs=cmake,ninja,ccache est=40 cpu=5 local-only=0
+# test-meta: arch=none needs=cmake,ninja,ccache est=89 cpu=5 local-only=0
 # test-cmake-ccache.sh -- the CMake build compiles through ccache, and a cached
 # build is the SAME build.
 #
@@ -55,7 +55,7 @@ fi
 
 # The developer's own launcher and ccache switches would decide the result.
 unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER CCACHE_DISABLE CCACHE_RECACHE
-WORK="$(mktemp -d -t axl-cclaunch.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-cclaunch.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 export CCACHE_DIR="$WORK/cache"
 B="$WORK/on"
 # The launcher is matched by its RESOLVED PATH, never the bare word: build.ninja

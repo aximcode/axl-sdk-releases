@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # e1000-lib.sh -- a NIC driver the firmware lacks, for the suites that sweep
-# or embed one (test-sshd-sweep-qemu.sh, test-sshd-rtk-qemu.sh): iPXE's e1000
+# or embed one (test-sshd-sweep-*-qemu.sh, test-sshd-rtk-qemu.sh): iPXE's e1000
 # driver, cut from QEMU's efi-e1000.rom, for a ROM-less QEMU e1000. x64 only:
 # QEMU ships no aarch64 e1000 driver. Sourced after common-test.sh's
 # test_setup (find_qemu, $NAT, $TEST_TMPDIR). Never run on its own.

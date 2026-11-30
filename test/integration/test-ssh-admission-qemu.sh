@@ -85,15 +85,22 @@ HOSTILE_SCENARIOS="silent-evict kexwait-refuse auth-safe rank-evict flood-churn 
 #                  login that `timeout 10` ends
 #   tx-backpressure two peer logins, measured 4-5 s and 2 s on both arches
 #                  (the host's pure-Python crypto sealing and opening 5,050
-#                  packets each way, plus 2 s holds); each peer's `timeout`
-#                  (12 s, 6 s) is sized inside this, so a hang fails the
-#                  scenario rather than outliving the fixture's deadline
+#                  packets each way, plus 2 s holds), the hold's set-up
+#                  and release waits (up to 10 s and 5 s), and the wait
+#                  for the pause while the guest's data is held (inside
+#                  the held peer's 25 s `timeout`); the bands sum to 48 s
+#                  (25 + 6 + 2 sleeps + 10 + 5), with the relay's selftest
+#                  (~1 s) and its QMP round trips inside the margin, so a
+#                  hang fails the scenario rather than outliving the
+#                  fixture's deadline
 #   penalty-first  one failed login's key exchange and failure delay, 20
 #                  sequential connections (most refused, ~0.5 s each through
 #                  QEMU's user network) and a 3 s hold
+# tx-backpressure holds the guest's ssh data over QMP (test_net_hold_start).
+HOSTILE_QMP=1
 declare -A HOSTILE_BUDGET=(
     [silent-evict]=21 [kexwait-refuse]=16 [auth-safe]=18 [rank-evict]=11
-    [flood-churn]=20 [tx-backpressure]=20 [penalty-first]=16
+    [flood-churn]=20 [tx-backpressure]=48 [penalty-first]=16
 )
 
 source "$(dirname "$0")/lib/ssh-hostile-lib.sh"
@@ -107,13 +114,10 @@ CAP2_PORT=$HOST_PORT
 CAP10_PORT=$(test_port 1)
 GUEST_PORT2=2223
 # latency=firmware: every scenario here was designed and measured at the
-# firmware's 10 ms pace, and tx-backpressure DEPENDS on it -- its pause comes
-# from the server's parse outrunning AxlTcp's drain (see that section), and
-# with an axl_net_set_latency policy polling every 1 ms the drain keeps up
-# and no pause happens (measured 2026-11-03). Stated, not left to the
-# library's default, so a change of default cannot move it. Under QEMU's user-mode network,
-# which ACKs everything the guest sends, nothing else can fill the queue. The
-# latency policy is test-net-latency-qemu.sh's to pin.
+# firmware's 10 ms pace. Stated, not left to the library's default, so a
+# change of default cannot move it. (tx-backpressure no longer depends on the
+# pace: it holds the guest's data itself -- see that section.) The latency
+# policy is test-net-latency-qemu.sh's to pin.
 HOSTILE_EXTRA_ARGS="${GUEST_PORT2} ${GRACE_SEC} maxstartups=2 sshloglevel=debug latency=firmware"
 HOSTILE_EXTRA_FWD=("$CAP10_PORT" "$GUEST_PORT2")
 
@@ -489,19 +493,24 @@ fi
 # output is backed up, and the peer's reader is not behind its writer -- the
 # writer is blocked by design and the reader drains the replies that reopen
 # the window (ssh-peer.py's module doc, "WHY `flood` NEEDS A THREAD").
-# WHAT MAKES IT PAUSE is the server's own parse rate outrunning AxlTcp's
-# drain into the guest's stack, not the peer: QEMU's user-mode network ACKs
-# every byte the guest sends with a full window whatever the peer does, and
-# the backlog sits in QEMU's host socket (measured, 2026-10-09: default
-# buffers paused 18/18 on x64 and 5/5 on aa64, every B = peak = 131,076).
-# So the peer runs with default buffers. It used `--rcvbuf 4096` until that
-# was measured to cause a ~24 s delivery stall of its own on the HOST
-# loopback leg: a 4 KB receive buffer locks the Linux sender into one
-# 2028-byte segment per 200 ms probe (about 9.7 KB/s) -- a harness artifact,
-# not the server. EIGHT thousand opens, not the five it was: 220 KB of
-# replies only just outran the drain, and on aa64 whether the pause
-# happened at all came to depend on the server's code layout (no pause in
-# five consecutive runs of one build). 350 KB pauses on every run.
+# WHAT MAKES IT PAUSE is a hold on the guest's own data, not the peer.
+# QEMU's user-mode network ACKs every byte the guest sends with a full window
+# whatever the peer does, and the host's socket buffers take megabytes, so a
+# peer that stops reading never stalls the guest's sends. This scenario's
+# pause once came from the server's parse outrunning AxlTcp's drain, which
+# the FIRMWARE paced: its MnpDxe took one received frame (an ACK) per 10 ms.
+# axl-firmware r4 takes up to 64 a tick, the drain keeps up, and no pause
+# happened on either arch. So the test makes the stall itself
+# (test_net_hold_start, lib/net-hold-relay.py): once the peer has
+# authenticated, the guest's TCP data from GUEST_PORT2 is held -- its ACKs
+# still pass, so the peer's requests keep arriving and being parsed -- the
+# replies stop draining, the queue passes TXQ_HIGH, and the server pauses.
+# The hold is released once the pause is logged (or after TXBP_PAUSE_WAIT),
+# and the replies flow. That the relay held frames at all is checked, so a
+# hold that never engaged cannot pass for a server that never paused. The
+# peer runs with default buffers (`--rcvbuf 4096` causes a delivery stall of
+# its own on the host loopback leg, ~9.7 KB/s -- a harness artifact). Eight
+# thousand opens, about 350 KB of replies, well past TXQ_HIGH.
 #
 # THE BOUND. The pause is decided in pump, before each packet is parsed, and
 # each parsed open queues one 44-byte reply, so the queue at the pause is
@@ -521,16 +530,19 @@ TXBP_FRAME=44
 if wants tx-backpressure; then
     TXBP_HEX_RC=0
     # NOT x11-open-hex: an RFC 4254 x11 open carries an originator address
-    # and port, which makes each request 68 bytes on the wire instead of
-    # the 52 this flood was measured with, and the larger request changes
-    # the parse-against-drain race the pause depends on -- measured on
-    # aa64: x11 paused in 2 of 3 runs, "nosuch" in every run. "nosuch"
-    # keeps the 52-byte request; the reply is the same 44-byte
-    # OPEN_FAILURE either way.
+    # and port, 68 bytes on the wire against "nosuch"'s 52, and the reply is
+    # the same 44-byte OPEN_FAILURE either way, so "nosuch" puts more
+    # replies behind the held data per byte the peer writes. (When the
+    # pause still depended on the firmware's drain, x11 paused in 2 of 3
+    # aa64 runs, "nosuch" in every one.)
     TXBP_HEX=$(python3 "$PEER" open-hex --type nosuch) || TXBP_HEX_RC=$?
     TXBP_LOG="$TEST_TMPDIR/ssh-tx-backpressure.log"
     TXBP_CTL="$TEST_TMPDIR/ssh-tx-backpressure-control.log"
-    # One peer: $1 opens, transcript to $2, killed after $3 seconds. Sets
+    TXBP_GO="$TEST_TMPDIR/ssh-tx-backpressure.go"
+    # How long the hold waits for the server's pause line before releasing.
+    TXBP_PAUSE_WAIT=15
+    # One peer: $1 opens, transcript to $2, killed after $3 seconds, its
+    # script prefixed by $4 (an `await:` for the held run). Sets
     # TXBP_PEER_RC and TXBP_PEER_SECS (printed, so the timeouts and this
     # scenario's budget can be checked against what a run took).
     txbp_peer() {
@@ -538,15 +550,55 @@ if wants tx-backpressure; then
         TXBP_PEER_RC=0
         timeout "$3" python3 "$PEER" login 127.0.0.1 "$CAP10_PORT" \
             --user pwuser --password "$PW_OK" \
-            --script "flood:$1:90:$TXBP_HEX,hold:2,expectn:$1:92" \
+            --script "${4:-}flood:$1:90:$TXBP_HEX,hold:2,expectn:$1:92" \
             > "$2" 2>&1 || TXBP_PEER_RC=$?
         TXBP_PEER_SECS=$((SECONDS - t0))
     }
+    # The relay's own selftest: its classifier, framing and hold/release
+    # over real sockets, with no QEMU -- a relay that holds the wrong frames
+    # would otherwise show only as a missing pause.
+    TXBP_RELAY_SELFTEST=$(python3 "$TESTS_DIR/lib/net-hold-relay.py" --selftest 2>&1 || true)
+    TXBP_RELAY_LINE=$(tr '\n' '|' <<< "$TXBP_RELAY_SELFTEST")
+    TXBP_HOLD_RC=0
+    test_net_hold_start "$GUEST_PORT2" || TXBP_HOLD_RC=$?
     test_clean_log
     txbp_l0=$(wc -l < "$TEST_CLEAN_LOG")
-    txbp_peer 8000 "$TXBP_LOG" 12
-    TXBP_RC=$TXBP_PEER_RC
-    TXBP_SECS=$TXBP_PEER_SECS
+    rm -f "$TXBP_GO"
+    txbp_t0=$SECONDS
+    ( txbp_peer 8000 "$TXBP_LOG" 25 "await:$TXBP_GO,"; exit "$TXBP_PEER_RC" ) &
+    txbp_pid=$!
+    BG_PIDS+=("$txbp_pid")
+    # Authenticated with nothing held (the handshake is the guest's data too);
+    # then hold, and let the flood go.
+    TXBP_AUTH_SEEN=0
+    for ((txbp_i = 0; txbp_i < 100; txbp_i++)); do
+        if grep -qx 'peer: authenticated' "$TXBP_LOG" 2>/dev/null; then
+            TXBP_AUTH_SEEN=1
+            break
+        fi
+        sleep 0.1
+    done
+    # No hold before the login is through: it would hold the handshake.
+    # Skipped, the "hold engaged" check below fails and says so.
+    if (( TXBP_AUTH_SEEN )); then
+        test_net_hold
+    fi
+    : > "$TXBP_GO"
+    TXBP_PAUSE_SEEN=0
+    for ((txbp_i = 0; txbp_i < TXBP_PAUSE_WAIT * 10; txbp_i++)); do
+        test_clean_log
+        if awk -v s=$((txbp_l0 + 1)) 'NR >= s && /tx: pausing input, [0-9]+ bytes queued$/ { f = 1 } END { exit !f }' "$TEST_CLEAN_LOG"; then
+            TXBP_PAUSE_SEEN=1
+            break
+        fi
+        sleep 0.1
+    done
+    test_net_release
+    TXBP_RC=0; wait "$txbp_pid" || TXBP_RC=$?
+    TXBP_SECS=$((SECONDS - txbp_t0))
+    TXBP_HOLD_STATUS=$(test_net_hold_status)
+    test_net_hold_stop
+    TXBP_HELD=$(sed -nE 's/^held=([0-9]+) .*/\1/p' <<< "$TXBP_HOLD_STATUS")
     sleep 1
     test_clean_log
     txbp_l1=$(wc -l < "$TEST_CLEAN_LOG")
@@ -598,16 +650,27 @@ if wants tx-backpressure; then
          "largest send ${txbp_maxrun:-none} bytes;" \
          "control '$(tr '\n' '|' < "$TXBP_CTL")' rc=$TXBP_CTL_RC in" \
          "${TXBP_CTL_SECS}s," \
-         "pauses ${#TXBP_CTL_B[@]}; backlog drops ${txbp_backlog:-0}"
+         "pauses ${#TXBP_CTL_B[@]}; backlog drops ${txbp_backlog:-0};" \
+         "hold: ${TXBP_HOLD_STATUS:-none}, pause seen while held ${TXBP_PAUSE_SEEN}"
 
     check "tx-backpressure PRECONDITION: open-hex printed the 22-byte body" \
         test "$TXBP_HEX_RC" = 0 -a "${#TXBP_HEX}" = 44
+    check "tx-backpressure PRECONDITION: the hold relay's selftest passes ('$TXBP_RELAY_LINE')" \
+        grep -qx 'PASS: net-hold-relay selftest: 20 checks' <<< "$TXBP_RELAY_SELFTEST"
+    check "tx-backpressure PRECONDITION: the hold on the guest's data was set up" \
+        test "$TXBP_HOLD_RC" = 0
+    check "tx-backpressure PRECONDITION: the peer authenticated before the hold" \
+        test "$TXBP_AUTH_SEEN" = 1
+    check "tx-backpressure PRECONDITION: the hold engaged -- the relay held the guest's data ('${TXBP_HOLD_STATUS:-no status}')" \
+        test "${TXBP_HELD:-0}" -gt 0
     check "tx-backpressure: a peer that stops reading still gets all 8000 replies, connection up" \
         peer_is "$TXBP_RC" 0 "$TXBP_LOG" 'peer: authenticated' \
             'peer: writing 8000 x 90 seqs=2..8001' 'peer: got 8000 x 92' \
             'peer: wrote 8000 x 90'
     check "tx-backpressure: the server paused its input at least once" \
         test "${#TXBP_B[@]}" -ge 1
+    check "tx-backpressure: the pause came while the guest's data was held" \
+        test "$TXBP_PAUSE_SEEN" = 1
     check "tx-backpressure: every pause came at the mark, within one frame past TXQ_HIGH ($TXBP_HIGH < B <= $((TXBP_HIGH + TXBP_FRAME)))" \
         test "$(txbp_in_band "${TXBP_B[@]}")" = 1
     check "tx-backpressure: every pause ended in exactly one resume" \

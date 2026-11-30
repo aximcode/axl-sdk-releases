@@ -166,32 +166,67 @@ after verifying the file is byte-identical again.
 - A sed that matches nothing leaves the file untouched and the suite
   green — which reads as "no test covers this" when the truth is "no
   defect was introduced". The script refuses a no-op sabotage.
+- A same-size edit to a `.py` whose mtime falls in the same whole second
+  as the source mtime its `.pyc` recorded leaves that bytecode valid: the
+  run executes the PRISTINE module (the sabotage reads as undetected), or
+  the next run after the restore
+  executes the SABOTAGED one. The script drops the module's bytecode after
+  applying and after restoring, and refuses a relative
+  `PYTHONPYCACHEPREFIX` (`test-sabotage-selftest.sh`).
 - `--expect-fail` makes "the suite must notice" the assertion, so a
   sabotage that changes nothing observable FAILS instead of quietly
   looking like a pass.
 
 ### Build gates (all must be green before commit)
 
-`./scripts/verify.sh` runs everything below concurrently and prints
-one table; prefer it over hand-running these individually.
+`./scripts/verify.sh` runs every gate below concurrently and prints one
+table (with `--affected`, also the integration and pytest tests the change
+reaches); prefer it over hand-running these individually.
 
-**MATCH THE GATE TO THE CHANGE — the full set is not the default.**
-**Ask `scripts/which-gates.sh` and run what it names.** It prints the exact
-`--only=` list, derives the covering tests, and greps for consumers of
-strings your diff removed; the table below is what it encodes, kept here to
-be argued with, not to be typed from memory.
+**THE ONE COMMAND: after any change, run `scripts/verify.sh --affected`.**
+Nothing else by default -- not `run-integration.sh`, not a hand-picked
+`ctest -L`. It builds both debug trees, asks `scripts/which-gates.sh` which
+jobs the change reaches (gates, imggates, lint, docs, qloop) and
+`scripts/affected-tests.py` which unit binaries and integration and pytest
+tests it reaches (by image bytes and per-test records), runs them in one
+ctest call per tree (job `tests` for the integration and pytest tests, on the
+pool), then qloop alone when routed, and prints what it did NOT run
+(`docs/AXL-Test-Phase2-Design.md` §4.6; `--print-ctest` previews it, building
+but running nothing). `--affected=@{upstream}` covers every unpushed commit.
+**A refusal is answered, never widened:** exit 2 names the cause. When it
+is the selector's `no image manifest` (its exit 3, quoted in the line), build
+the base content on BOTH arches from a clean tree (`scripts/axl-build.sh
+ARCH=x64 all` and `ARCH=aa64 all`) and rerun; otherwise fix what it names.
+verify's own exit 3 means UNJUDGED, never a refusal. **A full suite is the
+stated exception**, run only when the selector itself selected everything (a
+harness or build-system edit: say so first -- it selects every test, ~410
+bash tests plus the pytest bundles -- and batch such edits so it runs once),
+when cutting a release (`scripts/release-suite.sh`), or when Mike asks. Do
+not re-run a green selection unless something changed since; the selector
+cannot tell you that (it judges against the base, not the last run): only the
+integration and pytest tests come back CACHED, the unit binaries and gates
+run again. `scripts/which-gates.sh` still prints the
+covering tests and the doc gates per file, and greps for consumers of strings
+your diff removed; the table below is what it encodes, kept here to be argued
+with, not to be typed from memory.
 
 `verify.sh` has SEVEN jobs (`x64 aa64 lint gates imggates qloop docs`; the two
 gate jobs were `make` and `makeimg` until 5.0.0, and those names are refused
-with the new one) and takes
-`--only=<csv>`, `--no-docs`, `--apps=<csv>` (one unit binary) and
-`--print-ctest` (the ctest calls it would make; runs nothing). It is a CTest
-front end: ONE ctest call per tree -- x64 (units, lint, gates, imggates, docs)
-and aa64 (units) concurrently -- then `qloop` alone. With the pool service
+with the new one), each the tests the registration labels `verify:<job>`,
+plus an eighth, `tests` -- the integration and pytest tests, which only
+`--affected` selects -- and takes
+`--affected[=REF]`, `--only=<csv>`, `--no-docs`, `--apps=<csv>` (one unit
+binary) and `--print-ctest` (the ctest calls it would make; runs nothing). It is a CTest
+front end: ONE ctest call per tree -- x64 (units, lint, gates, imggates, docs,
+and its share of `tests`) and aa64 (units, its own gates and imggates, and its
+share of `tests`) concurrently -- then `qloop` alone. With the pool service
 answering (`AXL_VERIFY_POOL`, default auto) every unit binary runs on its own
-leased `unit` guest and qloop on one more, so a full verify boots NOTHING;
-without it a full unit job is `unit.one-boot` (every binary in one guest, its
-ratchet and budget). `--apps` runs the named binaries one test each.
+leased `unit` guest and qloop on one more, so a full verify boots NOTHING
+(the x64 unit-mp pass's two binaries lease the 4-vCPU `unit_smp4`, which
+cold-starts from its snapshot, AFTER the budgeted unit runs); without it a full unit job is `unit.one-boot`
+(every binary in one guest, its ratchet and budget) plus, on x64, two more
+booted `-smp 4` guests for the unit-mp pass. `--apps` runs the named binaries
+one test each.
 **219s full** (2026-11-07, pooled: x64 188s and aa64 198s side by side beside
 lint/gates/docs, then `qloop` 19s -- 38-48s booted) -- AxlTestLoop alone on
 x64, the quiet slot that judges the driver idle-budget timing the concurrent
@@ -215,6 +250,11 @@ retry's verdict stands) and reads UNJUDGED only when no attempt judged;
 skip. `release-suite.sh` (CI's dispatched suite too) then re-runs it ALONE and
 certifies only a judged PASS -- still UNJUDGED alone is exit 3 and no stamp,
 because that run IS the release certificate (`docs/RELEASING.md`).
+**`test-consumer-install.sh` is UNJUDGED the same way** when a package install
+hit its wall clock (the mirror did not answer) with nothing failed before it
+(`test/integration/lib/pkg-outage.sh`, pinned by
+`test-pkg-outage-verdict.sh`); a package manager that exited with an error,
+or one killed inside the wall, stays FAIL.
 A sustained slowdown that
 does not preempt (an E-core, a frequency drop) is seen by nothing and can
 still FAIL a timing bound -- `scripts/qloop-verdict.sh`'s header (the one
@@ -227,18 +267,20 @@ gates finish under it; cut the guest before optimising the gates.
 
 | what changed | the gate |
 |---|---|
-| one unit binary's C code | `verify.sh --only=x64,aa64 --apps=AxlTestFoo` — **~20s against 173s**. It does NOT check the ratchet, the wall-clock budget, or most of the cross-arch equality, and says so in its own output |
+| **anything** -- the default | `verify.sh --affected` (above): the units, integration and pytest tests and gates the change reaches, both arches. Each ran unit binary is held to its own floor (`.last-pass-counts`); the TOTAL ratchet and the budget need a whole run. The pytest tests are skip-cached like the bash ones (`test/integration/py/README.md`). Commit harness edits first: a dirty `scripts/` is a harness change and selects everything (`docs/AXL-Test-Selection-Design.md`) |
+| the pytest tests by name, or a narrower look | `run-integration.sh --for=<the paths>` (and `--arch AARCH64`): which-gates.sh names them by CTest name (`ctest=<ARCH>:<name>`); `run-integration.sh --affected` runs only the integration and pytest half on one arch |
+| one unit binary's C code, by name | `verify.sh --only=x64,aa64 --apps=AxlTestFoo` — **~20s against 173s**. It does NOT check the total ratchet, the wall-clock budget, or most of the cross-arch equality, and says so in its own output; each binary is held to its own floor |
 | one or a few source files, for lint only | `verify.sh --only=lint` (or `scripts/lint.sh`). INCREMENTAL: the x64-lint CMake preset re-checks exactly the TUs a change reaches, headers included -- ~2s for one file, ~60s from a cold `build/x64-lint`. There is no file-scoped form any more; it proved less than this does |
-| a tool or harness script | `run-integration.sh --for=<the paths>` — it asks `which-gates.sh --porcelain` which tests name them, prints the list, and REFUSES rather than widening when nothing covers them |
+| a narrower look at a tool or harness script | `run-integration.sh --for=<the paths>` — it asks `which-gates.sh --porcelain` which tests name them, prints the list, and REFUSES rather than widening when nothing covers them |
 | a doc Sphinx BUILDS — the root `README.md`, `src/*/README.md`, or one of the twelve `docs/*.md` its guides include (`AXL-Design.md`, `AXL-SDK-Design.md`, `AXL-Coding-Style.md`, `ROADMAP.md`, `RELEASING.md`, …) | `verify.sh --only=docs` — it is a ZERO-WARNING gate |
 | prose no `.rst` includes (a handoff, `deps/*/README.md`) | **nothing** — ask `which-gates.sh`, which greps `docs/sphinx/` rather than guessing from the path. Read it yourself; that is the review prose gets |
 | `docs/sphinx/**`, the root `README.md`, `src/*/README.md` | `verify.sh --only=docs` |
-| C/C++, internal headers, `include/uefi/*`, `tools/`, `test/unit/`, `sdk/examples/` | `verify.sh --only=x64,aa64,lint,gates,imggates` — Doxygen reads only `include/axl/*.h`, so docs cannot see it |
-| a PUBLIC header (`include/axl/*.h`, `*.hpp`) | `verify.sh` — every job; Doxygen renders it |
-| shell tooling (`axl`, `axl-cc`, `install.sh`) | the covering integration test(s) DIRECTLY — not the suite |
-| before a push | the covering tests, plus `run-integration.sh` ONLY when the change is one the next row names |
-| a change that reaches everything: the build system, the harness, a widely-included header, or any string/symbol `which-gates` finds a consumer for | `run-integration.sh` — cache ON (default), DEFAULT worker count |
-| cutting a release | `scripts/release-suite.sh` (its suite step is `ctest --preset x64-integration` with the cache off, on a CPU budget of `-j nproc+4` slots that each test draws its test-meta `cpu=` from (CTest `PROCESSORS`), no `--test-load`, ordered by measured times kept across CI checkouts (`docs/AXL-CI-Release-Speed-Design.md` §15) -- CI's is `check-test-est.py && ctest --preset x64-ci` -- plus the unit tests, SDK stage and self-tests CI runs) -- or dispatch CI |
+| a narrower look at C/C++, internal headers, `include/uefi/*`, `tools/`, `test/unit/`, `sdk/examples/` (the gate jobs alone) | `verify.sh --only=x64,aa64,lint,gates,imggates` — Doxygen reads only `include/axl/*.h`, so docs cannot see it |
+| a PUBLIC header (`include/axl/*.h`, `*.hpp`) | `verify.sh --affected` -- which-gates routes every job (Doxygen renders it) and the selector the `@sdk` tests; a bare `verify.sh` runs no integration test |
+| a narrower look at shell tooling (`axl`, `axl-cc`, `install.sh`) | the covering integration test(s) DIRECTLY — not the suite |
+| before a push | `verify.sh --affected=@{upstream}` (everything not pushed) |
+| a change that reaches everything: the build system, the harness, a widely-included header, or any string/symbol `which-gates` finds a consumer for | `verify.sh --affected` -- the selection is then everything; say so first. (`run-integration.sh` with the cache ON is the integration half alone) |
+| cutting a release | `scripts/release-suite.sh` (its suite step is `ctest --preset x64-integration` with the cache off, on a CPU budget of `-j nproc*2` slots that each test draws its test-meta `cpu=` from (CTest `PROCESSORS`), no `--test-load`, ordered by measured times kept across CI checkouts (`docs/AXL-CI-Release-Speed-Design.md` §15) -- CI's is `check-test-est.py && ctest --preset x64-ci` -- plus the unit tests, SDK stage and self-tests CI runs) -- or dispatch CI |
 
 **Why the pre-push suite is now conditional, and what makes that safe.** A
 push to `main` runs only CI's CHEAP jobs -- `gcc x64`, `gcc aa64` (a clean
@@ -264,39 +306,53 @@ header and the runner pre-builds that union before deciding, a cached
 not on a feeling that the change is small.
 
 **NEVER run `build-docs.sh` after `verify.sh`.** It runs INSIDE
-`verify.sh` (`scripts/verify.sh:288`, the `docs` job), so calling it
+`verify.sh` (the `docs` job in `scripts/verify.sh`), so calling it
 separately pays for Sphinx TWICE. `verify.sh`'s own header says so, at the
 `--only` rationale near the top.
 
-**Run ONE test by executing it directly** — `./test/integration/test-foo.sh`.
-`run-integration.sh` takes **`--only=a.sh,b.sh`** — an EXPLICIT list, named by
-you; it refuses a name discovery did not find rather than running nothing, and
-a filtered run is announced PARTIAL. (No run-integration.sh run writes the
-release stamp any more -- only `scripts/release-suite.sh` does.) It
-chooses nothing itself, deliberately (§12.5). Its other filters are `--ci`
-(drops `local-only=1`, cache OFF), `--only-local` (the inverse),
-`--shard i/K` and `--no-build`. **It POOLS BY DEFAULT** (2026-11-06): a
-`guest=` test runs on a leased, already-booted guest whenever the user's
-`axlpool` service serves the arch, and the run says so; `--no-pool` boots,
-`--pool` refuses to run without the pool. EVERY CTest preset defaults the same
-way (`AXL_IT_POOL_DEFAULT=auto`, so a caller's own `AXL_IT_POOL` still wins --
-`AXL_IT_POOL=0` boots) -- `x64-ci` and `x64-integration` too since 2026-11-07
-(Mike: the self-hosted runners on this host use the pool), and they lease
-with the TREE's own agent build (`AXL_IT_POOL_AGENT=tree`) so CI exercises
-the commit's agent; a runner with no service boots and says so
-(`docs/AXL-Test-Guest-Pool-Design.md` §6.7).
-**It is a front end over CTest** (since
-2026-11-06, design §10.8 step 6): it chooses and refuses, then makes ONE
-`ctest` call on `build/<arch>-debug` and renders that run's JUnit file
-(`scripts/ctest-report.py`). `--print-ctest` shows the exact argv and
-environment without running anything. With no `-j` its CPU budget is nproc+4
-slots, each test holding its `cpu=` (default 1) of them, with no load gate;
-`-jN` is a budget of exactly N. One run per tree: a second is
-refused by name. The suite is 204 tests (`--list | grep -c`,
-2026-09-26); the ten dearest
-declare ~1,260s between them, led by `test-cpu-spike-qemu.sh` (233s),
-`test-host-toolchain-qemu.sh` (180s) and `test-consumer-install.sh`
-(150s). Running all of it to check a message string is how a 30-second
+**Run ONE test by executing it directly** — `./test/integration/test-foo.sh`;
+a pytest one from `test/integration/py`: `pytest "tools/test_tools.py::test_tool[grep_match]"`,
+a group `pytest tools`, or through CTest `ctest --test-dir build/x64-debug -R grep_match`
+/ `-L module:tools -j4` (the per-test form; `-L bundle:tools` one lease per file).
+`run-integration.sh` is a **thin wrapper** (`docs/AXL-Test-Phase2-Design.md`
+§4.2.1): it names a list, checks it against the tree's own CTest listing,
+makes ONE `ctest` call and renders the JUnit (`scripts/ctest-report.py`). The
+list is the whole `integration` label (every bash test and each pytest file's
+bundle) or one of **`--only=a.sh,b.sh`** -- an EXPLICIT list, bash tests by
+script name and pytest tests by CTest name (`pytest.tools/test_tools.py`,
+`pytest.tools/test_tools.py::test_tool[grep_match]`) -- `--for=<paths>`
+(which-gates.sh's covering tests), `--affected[=REF]` (`affected-tests.py
+--format=ctest`, so a `py/` edit selects the pytest tests) or `--rerun-failed`
+(the tree's `Testing/Temporary/LastTestsFailed.log`, narrowed to integration
+and pytest tests; ctest rewrites that record only when a run fails something).
+A name the tree does not register is refused, and a filtered run is
+announced PARTIAL. (No run-integration.sh run writes the release stamp any
+more -- only `scripts/release-suite.sh` does.) Its modes are `--ci` (CI's own
+line, `check-test-est.py && ctest --preset x64-ci`: its limit, cache off, no
+local-only test; it takes no `--timeout`), `--only-local` (only the
+local-only tests), `--no-cache` and `--no-build`. `--shard` and `--cache`
+were dropped and are refused by name. **It POOLS BY DEFAULT** (2026-11-06),
+and the pool is the REGISTRATION's decision: no flag hands ctest
+`AXL_IT_POOL=auto`, `--pool` `AXL_IT_POOL=1` (the `integration.pool`
+fixture fails when it cannot serve), `--pool=SOCK` that socket, `--no-pool`
+`AXL_IT_POOL=off`; the report prints what `integration.pool` said. EVERY
+CTest preset defaults the same way (`AXL_IT_POOL_DEFAULT=auto`, so a caller's
+own `AXL_IT_POOL` still wins -- `AXL_IT_POOL=0` boots) -- `x64-ci` and
+`x64-integration` too since 2026-11-07 (Mike: the self-hosted runners on this
+host use the pool), and they lease with the TREE's own agent build
+(`AXL_IT_POOL_AGENT=tree`) so CI exercises the commit's agent; a runner with
+no service boots and says so (`docs/AXL-Test-Guest-Pool-Design.md` §6.7).
+`--print-ctest` shows the exact argv and environment without running
+anything (the runner self-test pins every flag set's, the golden matrix);
+`--list` prints the selected CTest names. With no `-j` its CPU budget is
+nproc*2 slots, each test holding its `cpu=` (default 1) of them, with no load
+gate; `-jN` is a budget of exactly N; ctest starts the dearest first (COST).
+One run per tree: a second is
+refused by name. The suite is 409 bash tests and 1 pytest bundle
+(`--list | grep -c '^integration'`, 2026-11-24); the ten dearest
+declare ~1,669s between them, led by `test-service-stage-resume-qemu.sh`
+(190s), `test-release-reproducible.sh` and `test-host-toolchain-qemu.sh`
+(180s each). Running all of it to check a message string is how a 30-second
 edit costs fifteen minutes.
 
 **Do not re-run a suite that was green earlier in the same session when
@@ -329,19 +385,24 @@ check-build-mode).
 | `gate.check-dogfood` | a NEW raw UEFI protocol call bypassing the backend |
 | `gate.check-test-meta` | an integration test with no `# test-meta:` header, a test that still RUNS make (or declares the retired `build-backend=`), or a `builds=` declaration that disagrees with the test's own `scripts/axl-build.sh` line in either direction. `builds=` is what lets the runner build a test's fixtures BEFORE it decides the cache -- without it the cache keys on a fixture the test has not rebuilt yet, and 81 targets across 79 tests were in that position. It reads a relative `scripts/axl-build.sh` (six scripts `cd "$PROJECT_DIR"` first), one behind a command prefix (`flock`, `timeout 300`), and one split across a continuation; it strips comments first, because a build in prose is not a build; and it FAILS on an argument it cannot resolve rather than reporting clean. Getting *that* wrong is how the gate itself went blind twice |
 | `gate.check-test-inputs` | a tree file a test hands its guest OUTSIDE the skip-cache key -- a false hit waiting for an edit. The key reads a test's literal `$PROJECT_DIR/<file>` paths and its `builds=` products itself (`lib/test-cache.sh`, `lib/build-products.sh`); this fails a copy, redirect or tee into `$TEST_STAGING` (or a `--mount`ed dir) of a tree file that is none of those and not recorded (`test_record_input`), and any `--mount` of an in-repo path, unless the line says `# test-input: not-keyed -- <why>`. It asks the key's own readers, fails when they cannot answer or when it finds no staging write at all, and counts what it could not resolve in its clean line (`-v` lists every verdict) |
-| `gate.check-test-est` | a test CI cannot actually run within its own limit: an `est=` over the limit `ctest --preset x64-ci` applies, or CI running the suite some other way -- `release-suite.sh` without `--ci`, or a ctest call to that preset not preceded by this gate (ctest, unlike the runner's `--ci`, refuses nothing at run time). It reads the selection AND the limit from `ctest --show-only=json-v1` (`scripts/check-test-est.py`), so it keeps no copy of either, and fails before any test runs rather than relying on CI to kill the offender — `test-ssh-hostile-qemu.sh` was, at est=250 against 240, after every local run (900s, no per-test limit) had passed it. It never configures CMake: an unconfigured tree is a named failure |
+| `gate.check-test-est` | a test CI cannot actually run within its own limit: an `est=` over the limit `ctest --preset x64-ci` applies, or CI running the suite some other way -- `release-suite.sh` without `--ci`, or a ctest call to that preset not preceded by this gate (ctest, unlike the runner's `--ci`, refuses nothing at run time). It reads the selection AND the limit from `ctest --show-only=json-v1` (`scripts/check-test-est.py`), so it keeps no copy of either, and fails before any test runs rather than relying on CI to kill the offender — `test-ssh-hostile-qemu.sh` was, at est=250 against 240, after every local run (900s, no per-test limit) had passed it. It also reads what CI MEASURED (release-suite.sh's cost store, `~/.cache/axl-ci/ctest-cost-x64-ci.txt`): a measured average over the limit, or over twice its est= (20 s or more), is a WARNING (never a failure: ctest records a cost only on a pass, and a retried pass counts both attempts), which verify names on its gates row (any passing gate's `<name>: WARN -- ` line is, so a gate that warns must print that form) -- an est that understates its test was otherwise invisible (`test-run-qemu-flags.sh` declared 1 s and took 25). No store reads "not measured". It never configures CMake: an unconfigured tree is a named failure |
 | `gate.check-size-gate-paths` | a file the build links into a size-capped image (`size-gate=`, e.g. sshd.efi) that lies outside the test's declared `size-gate-paths=` prefixes -- which-gates routes a change to the size test by those prefixes alone, so an undeclared input would scope the cap out. Derived from the CMake tree's own record (`ninja -t inputs` + `-t deps`, `scripts/size-gate-inputs.sh`), which refuses a tree older than its build definition |
 | `gate.check-nul` | a literal NUL byte in a tracked text file |
+| `gate.check-py-shebang` | a tracked `.py` with a `__main__` entry point that does not start `#!/usr/bin/env python3` or is not committed mode 100755 (a package's `__main__.py` excepted: it runs as `-m`) |
+| `gate.check-exit-trap` | a bare `trap <cmd> EXIT` in any tracked shell (`*.sh` or a bash/sh `#!` line, extensionless entry points too): a child bash forks runs its parent's EXIT trap if a signal lands before it resets its traps, so a set command goes through `axl_trap_exit` (`scripts/axl-trap.sh`). Also a call to `axl_trap_exit`/`axl_trap_cleanup` in a file that sources nothing defining it -- `command not found` installs no trap, and the cleanup silently never runs. A shell lexer, not a grep; a bare site needs `# exit-trap: bare -- <why>`, a POSIX-sh one an entry in the gate's `EXCLUSIONS` |
+| `gate.check-pipefail-sigpipe` | a shell value or a `<` file piped into an early-exit reader -- `echo "$R" \| grep -q PAT`, `printf '%s\n' "$out" \| head -5`, `cat f \| head`, any here-string/heredoc reader feeding one (`tr <<< "$X" \| grep -q`), or any command reading a FILE through `<` feeding one (`tr -d '\r' < log \| grep -q`, which failed test-shell-status-qemu.sh in CI; a loop's `done < f \|` too). grep -q/-l/-m, head and sed `q` / awk `exit` stop reading early; the writer dies of SIGPIPE and under pipefail its 141 is the pipeline's status, so a MATCH reads as a failure and `! ... \| grep -q` reads it as absent (test-http.sh:491 once failed a correct 207 that way). Read the value directly: `grep -q PAT <<< "$R"`, `head -1 <<< "$R" \| grep -q PAT`; read a file by its name (`grep -q PAT FILE`), or `tr < FILE > COPY` first. Every tracked shell file, pipefail or not (it is inherited from whoever sources a file). Shares check-exit-trap's lexer (`scripts/axl_shell_lex.py`); other producers (`cmd \| grep -q`, `grep pat FILE \| head`) are the same trap and NOT checked. A safe site needs `# pipefail-sigpipe: ok -- <why>` |
 | `gate.check-test-registered` | a `test_*` defined in `test/unit/` that nothing calls |
 | `gate.check-cxx-entry` | a mangled C++ firmware entry point |
 | `gate.check-examples` | an `sdk/examples/` source that no longer compiles — they ship in the distro packages, and 20 of 51 were reachable by no build rule at all |
 | `gate.check-json-dialect` | JSON parsed with a non-strict dialect in `src/`/`tools/` without a `/* json-dialect: local-file */` justification (design decision 40) |
+| `gate.check-uefi-manifest` | a UEFI type used in `src/`, `include/axl/`, `tools/` or `sdk/examples/` that `scripts/uefi-manifest.json5` does not generate (nor `axl-uefi-extra.h` provide). Needs no spec HTML. It ran only from the dead `scripts/build.sh` from the CMake port until 2026-11-17 -- silently off |
 | `gate.check-uefi-scope` | UEFI reaching somewhere that promised not to have it: a type or `<uefi/…>` include in the PUBLIC API (held at zero, no allowlist), or shipped `tools/`/`sdk/examples/` code using UEFI without declaring why. Pairs with the `AXL_ALLOW_UEFI` guard in the uefi headers, which stops an application acquiring EDK2 by typing an `#include`; the gate catches what the guard cannot (a direct leaf-header include) |
 | `gate.check-nx-compat` | a produced image missing NX_COMPAT |
 | `gate.check-no-avx` | an UNGATED AVX instruction in a produced image (UEFI boots `CR4.OSXSAVE` clear, so it is `#UD`). Dispatched kernels are allowlisted per SYMBOL with a recorded justification -- not per object, so a second function acquiring VEX by accident still fails |
 | `gate.check-bss-clear` | a crt0 that stopped zeroing .bss |
 | `gate.check-flag-parity` | the build paths (the CMake build and its pack wrap, `axl-cc`, the CMake package `cmake/axl-config.cmake.in` installs -- which must delegate to axl-cc) disagreeing on an ABI/safety flag, a link flag, or an `objcopy -j` section. Both drifted in one afternoon: the stack protector reached 2 of 3, and a renamed relocation section reached 2 of 3 `-j` lists |
 | `gate.check-libc-overlap` | a name BOTH `libaxl.a` and newlib define where AXL's is STRONG. Two strong providers inside `axl-cc`'s `--start-group` resolve by whichever reference happens to be outstanding when each archive is scanned — adding one object once turned an uncaught `throw 42;` into five `multiple definition` errors. The line falls where the RUNTIME DEPENDENCY falls: leaf functions (`memcpy`, `strlen`) are weak so newlib's better version wins; hooks that need AXL's own init/teardown (`__cxa_atexit`, `__stack_chk_fail`, `__stack_chk_guard`) stay strong because newlib's are inert under UEFI. Checks BOTH directions |
+| `gate.check-pack-optin` | the LZMA decoder (`Lzma*`, `axl_pack_unpack`) linked into an image that never called `axl_driver_support_packed()`: probes that call only `axl_driver_load`, only `axl_image_load`, and every public loader must carry the pack DETECTION but no decoder, and two controls that opt in must carry it -- so the gate is shown able to see. A missing probe or an `nm` that cannot run is a FAIL, never "no symbols" |
 | `test-cxx-hosted-qemu.sh` (ctor fixture) | `--gc-sections` eating `.init_array`. Nothing REFERENCES an `.init_array` entry, so without `KEEP()` in the linker scripts it is collected and NO C++ global constructor runs -- silently, for as long as the C++ layer existed |
 | `gate.check-reloc-coverage` | a `DT_RELA` relocation table SPLIT across two sections (the crt0 walks `DT_RELASZ` bytes and reads past the end), or dropped by `objcopy -j`, which takes EXACT section names. A latent aa64 bug for years; `-frtti` was the first workload to trigger it |
 | `test-stack-guard-qemu.sh` | the stack protector silently not applying. `-fstack-protector-strong -mstack-protector-guard=global` is ON by default; the `guard=global` half is load-bearing on x64, where GCC otherwise reads the canary from `%fs:0x28` (glibc TLS) that UEFI never sets up |
@@ -355,6 +416,18 @@ check-build-mode).
   `test-axl.sh`, ratcheted).
 - `test/integration/test-*-qemu.sh` for end-to-end tool/network
   scenarios (opt out of ratchet via `TEST_SKIP_RATCHET=1`).
+- `test/integration/py/<module>/test_*.py` -- pytest (axltest), where every
+  test is headed (`docs/AXL-Pytest-Test-Framework-Design.md`; how-to in
+  `test/integration/py/README.md`). Requirements are markers, a table of
+  `Case` rows is the test, the `guest` fixture leases a pool guest (no pool is
+  a FAIL, never a skip -- except on a GitHub-hosted CI runner, which sets
+  `AXL_PYTEST_HOSTED_RUNNER=1` and skips guest tests until the booted
+  fallback, phase 3). A converted bash script is DELETED in the same change.
+  **run-integration.sh selects them** (phase 2, S8/S9): `--only` by CTest
+  name, `--for` through which-gates.sh's `ctest=` lines, `--affected` by
+  each case's observed images (a `tools/grep.c` change: grep's cases
+  alone). **`verify.sh --affected` runs them too** (S12), beside the units
+  and gates, on both arches.
 - `test/integration/test-*-selftest.sh` check the HARNESS, not the
   library, and are deliberately excluded from discovery. Run them with
   **`scripts/run-selftests.sh`** (~265s wall for ~355s of work over ten
@@ -409,11 +482,13 @@ hang/`#GP`, not a clean `AXL_ERR`. See
   named binary was merely in flight, not that it hung) -- plus the matching
   ratchet "Culprit:" / "Cut short by" line.
 
-## Current State (May 2026)
+## Current State (November 2026)
 
-All migration, cleanup, and style phases done. **10497 unit assertions and 171
-integration tests, 0 failures (2026-08-20)** — `test/integration/.last-pass-count`
-is the authority, this line is a snapshot and dates fast. Native backend only (gcc + ld + objcopy).
+All migration, cleanup, and style phases done. **15125 unit assertions at the
+last passing ratchet (2026-11-14), across 52 unit binaries; 383 integration
+tests discovered (`run-integration.sh --list`, 2026-11-15)** —
+`test/integration/.last-pass-count` is the authority, this line is a snapshot
+and dates fast. Native backend only (gcc + ld + objcopy).
 Test runner has ratchet check (fails if count drops below baseline).
 
 | Module | Directory | Header |
@@ -519,7 +594,7 @@ src/
     native/                    axl-backend-native.c (core backend), axl-backend-native-event.c (events + timers + close-debug ring), axl-backend-native-mp.c (MP services)
   crt0/                        axl-crt0-native.c (UEFI entry point stub, bridges int main → _AxlEntry)
 test/
-  unit/                        9 test binaries (346 tests total)
+  unit/                        52 test binaries (AXL_UNIT_TESTS in test/unit/CMakeLists.txt)
   integration/                 QEMU test runner + HTTP integration tests
     test-axl.sh                QEMU test runner (ratchet: fails if count drops)
     common-test.sh             Shared test helpers
@@ -536,7 +611,7 @@ sdk/
     hello.c
     CMakeLists.txt
 scripts/
-  build.sh                     Library builder (--arch, --release, --clean)
+  axl-build.sh                 Build front end over CMake + Ninja (ARCH=, BUILD=, goals)
   install.sh                   SDK packager (builds library, packages headers+libs)
   axl-common.sh                Shared infra (logging, QEMU discovery)
   generate-uefi-headers.py     Manifest-driven UEFI header generator
@@ -580,7 +655,7 @@ python3 scripts/generate-uefi-headers.py \
 **Adding a new UEFI type:** Add an entry to `uefi-manifest.json5` and
 regenerate. Order in the manifest IS the dependency order. Unknown
 struct member types are automatically replaced with `void *`. The
-`--check` flag (also run in build.sh) warns about types used in source
+`--check` flag (`gate.check-uefi-manifest`, spec-independent) fails on types used in source
 but missing from the manifest.
 
 **Sources:** UEFI Spec 2.11, PI Spec 1.8, ACPI Spec 6.5 (HTML).
@@ -604,12 +679,13 @@ cmake --preset x64-debug && cmake --build --preset x64-debug   # by hand: see "p
 ./stage/bin/axl-cc sdk/examples/hello.c -o hello.efi
 
 # `packaging/install.sh` is the install path for end users — release.yml
-# publishes it plus VERSION, SHA256SUMS and three versioned tarballs.
-# The .deb/.rpm RETIRED with D2 (AXL-Distribution-Design.md §17/§19), and D7
-# deleted scripts/build-packages.sh with them -- there is no package build in
-# the tree. A consumer whose policy mandates one gets it rebuilt from git
-# history (§17.4), not from a script kept warm for a hypothetical. See
-# README.md.
+# publishes it plus VERSION, SHA256SUMS and the versioned tarballs, and (for a
+# release, not a prerelease) a versioned .deb and .rpm installing to
+# /opt/axl-sdk-<v>. D2 retired the packages; the owner REVERSED that on
+# 2026-11-10 (AXL-Distribution-Design.md §17.5): CPack builds them from the
+# same install() rules as the tarballs (.rpm via CPack RPM, .deb via dpkg-deb
+# under CPack External), through scripts/make-release-assets.sh, which owns
+# the published set. See README.md.
 ```
 
 **The build is CMake + Ninja only** (`docs/AXL-Build-System-Design.md`;

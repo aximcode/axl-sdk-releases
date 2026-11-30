@@ -1,10 +1,10 @@
 # shellcheck shell=bash
 # linkdown-lib.sh -- a guest-visible link-DOWN virtio NIC, for the suites that
-# need one (test-netload-qemu.sh, test-sshd-start-nonet-qemu.sh). Sourced after
-# scripts/axl-common.sh (find_qemu). Never run on its own.
+# need one (test-netload-qemu.sh, the sshd start and sweep link-down parts).
+# Sourced after scripts/axl-common.sh (find_qemu). Never run on its own.
 #
 # A link-down virtio NIC was impossible in QEMU until two things were learned
-# (see local/docs/handoff-qemu-linkdown-optionA.md):
+# (the patch and its rationale: scripts/qemu-patches/0002-virtio-net-add-x-link-down-property.patch):
 #
 #   (1) `romfile=` (empty) is LOAD-BEARING, not decoration. QEMU ships an iPXE
 #       UNDI option ROM for virtio-net (1af4:1000). When present OVMF binds the
@@ -25,8 +25,8 @@
 #            continuously (before OVMF binds the NIC) so the NIC is down by the
 #            time VirtioNetDxe reads it; OVMF's MNP background poll also
 #            refreshes MediaPresent live. Through axl_qmp (lib/qmp-lib.sh:
-#            python3 with qemu.qmp).
-#       If NEITHER is available (unpatched QEMU AND no qemu.qmp) a caller
+#            the pool CLI's `qmp`, axlvmpool).
+#       If NEITHER is available (unpatched QEMU AND no pool CLI) a caller
 #       SKIPS, loudly, rather than fail.
 #
 # Use: ld_setup ARCH DIR, then LD_XLD in a link-down NIC's -device string, a

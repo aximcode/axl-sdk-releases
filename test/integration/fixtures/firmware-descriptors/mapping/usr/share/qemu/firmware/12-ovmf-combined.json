@@ -1,0 +1,24 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "mode": "combined",
+        "executable": {
+            "filename": "/fw/combined.fd",
+            "format": "raw"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "x86_64",
+            "machines": [
+                "pc-q35-*"
+            ]
+        }
+    ],
+    "features": [],
+    "tags": []
+}

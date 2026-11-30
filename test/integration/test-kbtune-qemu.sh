@@ -1,7 +1,5 @@
 #!/bin/bash
-# test-meta: arch=both needs=gpu est=40 local-only=1 guest=none
-# guest=none: not converted yet (pool design §6.7 step 8 item 10):
-#   --screenshot and --sendkey, a machine no class gives yet.
+# test-meta: arch=both needs=gpu est=40 local-only=1 guest=gpu_input
 # test-kbtune-qemu.sh — smoke test for the kbtune GOP UI (tools/kbtune.efi).
 #
 # kbtune is a full-screen GOP tool, so there is no text output to scrape; the
@@ -35,7 +33,7 @@ if [[ ! -f "$KBTUNE" ]]; then
     echo "test-kbtune: SKIP"; exit 0
 fi
 
-WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+WORK=$(mktemp -d); axl_trap_exit 'rm -rf "$WORK"'
 NSH="$WORK/kbt.nsh"; printf '@echo -off\nkbtune.efi\n' > "$NSH"
 SHOT="$WORK/kbtune.png"
 

@@ -29,12 +29,12 @@ test_parse_args "$@"
 set +e
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'axl_rm_tree "$WORK"'
 check() {   # check NAME GOT WANT
     if [[ "$2" == "$3" ]]; then
         test_host_pass "$1"
     else
-        test_host_fail "$1"; echo "      got:  $2" | head -12; echo "      want: $3" | head -12
+        test_host_fail "$1"; head -12 <<< "      got:  $2"; head -12 <<< "      want: $3"
     fi
 }
 

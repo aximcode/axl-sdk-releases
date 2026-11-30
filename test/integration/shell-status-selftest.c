@@ -15,6 +15,11 @@
  *   nocwd    one unknown command, run before any current directory exists
  *   break    signal the Shell's break event and return 0 -- run INSIDE a
  *            script, it plays the Ctrl-C that interrupts that script
+ *   ctrlc <rc> [handler|reraise]
+ *            a Ctrl-C landing while an AXL program waits: signal the break,
+ *            then wait as sleep.efi does (the loop observes it), optionally
+ *            under an installed handler -- `reraise` also calls
+ *            axl_signal_reraise() -- and return <rc>
  *
  * Driven by test/integration/test-shell-status-qemu.sh, which stages the
  * files the cases name. UEFI is used directly for what no AXL API does:
@@ -67,6 +72,44 @@ run_fs(
     run(name, line);
 }
 
+static volatile bool g_handled;
+
+static void
+on_interrupt(void)
+{
+    g_handled = true;
+}
+
+/* run(), reporting whether a Ctrl-C ended the line (AxlShellResult's
+   interrupted): INT|<name>|int=<0|1>|<outcome>|0x<status> */
+static void
+run_int(
+    const char *name,
+    const char *line
+    )
+{
+    AxlShellResult r;
+    if (axl_shell_execute_status(line, &r) != AXL_OK) {
+        axl_printf("INT|%s|ERR\n", name);
+        return;
+    }
+    axl_printf("INT|%s|int=%d|%s|0x%llx\n", name, r.interrupted ? 1 : 0,
+               outcome_name(r.outcome), (unsigned long long)r.status);
+}
+
+/* run_int() with "<fs>" in front of @p rest. */
+static void
+run_fs_int(
+    const char *name,
+    const char *fs,
+    const char *rest
+    )
+{
+    char line[256];
+    axl_snprintf(line, sizeof(line), "%s%s", fs, rest);
+    run_int(name, line);
+}
+
 static int
 signal_break(void)
 {
@@ -78,6 +121,51 @@ signal_break(void)
     }
     gBS->SignalEvent(shell->ExecutionBreak);
     return 0;
+}
+
+/* ctrlc mode: the break lands while the program waits (a foreground loop
+   intercepts it, as sleep.efi's does), then the program returns @p rc. */
+static int
+ctrlc(
+    int  rc,
+    bool handler,
+    bool reraise
+    )
+{
+    if (handler || reraise) {
+        axl_signal_install(on_interrupt);
+    }
+    if (signal_break() != 0) {
+        return 1;
+    }
+    AxlStatus w = axl_wait_ms(NULL, 10000);
+    axl_printf("CTRLC|wait=%s|handled=%d\n", w == AXL_CANCELLED ? "cancelled" : "other",
+               g_handled ? 1 : 0);
+    if (reraise) {
+        axl_signal_reraise();
+    }
+    return rc;
+}
+
+/* A break already pending for the CALLER (its own Ctrl-C, not yet seen)
+   is still pending after it runs a line: set aside, then handed back. */
+static void
+parent_break_kept(void)
+{
+    EFI_SHELL_PROTOCOL *shell = NULL;
+    if (axl_protocol_find_guid((const AxlGuid *)&gEfiShellProtocolGuid,
+                               (void **)&shell) != AXL_OK || shell == NULL) {
+        axl_printf("PARENT|ERR\n");
+        return;
+    }
+    gBS->SignalEvent(shell->ExecutionBreak);
+    AxlShellResult r;
+    int rc = axl_shell_execute_status("echo parent-line", &r);
+    bool kept = gBS->CheckEvent(shell->ExecutionBreak) == EFI_SUCCESS;
+    axl_printf("PARENT|kept=%d|int=%d|%s|0x%llx\n", kept ? 1 : 0,
+               rc == AXL_OK && r.interrupted ? 1 : 0,
+               rc == AXL_OK ? outcome_name(r.outcome) : "ERR",
+               rc == AXL_OK ? (unsigned long long)r.status : 0ull);
 }
 
 int
@@ -93,6 +181,14 @@ main(
     const char *mode = argv[1];
     if (axl_strcmp(mode, "break") == 0) {
         return signal_break();
+    }
+    if (axl_strcmp(mode, "ctrlc") == 0) {
+        int64_t rc = 130;
+        if (argc > 2 && axl_str_to_s64(argv[2], 10, &rc, NULL) != 0) {
+            return 2;
+        }
+        return ctrlc((int)rc, argc > 3 && axl_strcmp(argv[3], "handler") == 0,
+                     argc > 3 && axl_strcmp(argv[3], "reraise") == 0);
     }
     if (axl_strcmp(mode, "nocwd") == 0) {
         run("nocwd-unknown", "nosuchcmd");
@@ -133,6 +229,25 @@ main(
     run("alias-exit-define", "alias axlquit exit");
     run("alias-exit", "axlquit 5");
     run("empty", "");
+    /* A Ctrl-C ending a line is the line's (as POSIX system(3)): reported,
+       and this caller goes on -- every case after these runs. bash's rule
+       decides whether the program hands it back: always without a handler;
+       with one only when it calls axl_signal_reraise(), whatever its exit. */
+    axl_snprintf(line, sizeof(line), "%s\\shell-status-selftest.efi ctrlc 130", fs);
+    run_int("int-default", line);
+    axl_snprintf(line, sizeof(line), "%s\\shell-status-selftest.efi ctrlc 0 handler", fs);
+    run_int("int-handler-ok", line);
+    axl_snprintf(line, sizeof(line), "%s\\shell-status-selftest.efi ctrlc 1 handler", fs);
+    run_int("int-handler-fail", line);
+    axl_snprintf(line, sizeof(line), "%s\\shell-status-selftest.efi ctrlc 1 reraise", fs);
+    run_int("int-reraise", line);
+    parent_break_kept();
+    /* The same four, each as a script's first line: the script's second
+       line runs only when the program did not hand the break back. */
+    run_fs_int("nsh-int", fs, "\\sint.nsh");
+    run_fs_int("nsh-handler-ok", fs, "\\shok.nsh");
+    run_fs_int("nsh-handler-fail", fs, "\\shfail.nsh");
+    run_fs_int("nsh-reraise", fs, "\\shre.nsh");
     /* Last: one quoted word "exit 5" is not the exit command. Should the
        Shell disagree it would end here, and the DONE line would be missing. */
     run("exit-in-one-word", "\"exit 5\"");

@@ -4,6 +4,7 @@
 # into over the serial console, real ssh(1) sessions held open on FIFOs, the
 # session transcripts read back as lines, and ssh-peer.py for what ssh(1)
 # cannot send. Sourced after common-test.sh's test_setup. Never run on its own.
+# exit-trap: helpers-from common-test.sh -- sourced after it (see above)
 #
 # Markers are emitted through a Shell variable (`set -v T p4f`, then
 # `echo %T%-<rand>`), so the Shell's own echo of the typed command line --
@@ -16,6 +17,10 @@
 # counts server lines across connections: a scenario counts lines of its OWN
 # session transcripts and Shell lines carrying its OWN random marker, and
 # ends by waiting for its ssh(1) processes to exit.
+
+# The off-network boots' NIC sets, booted and pooled (sshd_boot_nics).
+# shellcheck source=sshd-pool-nics.sh
+source "$(dirname "${BASH_SOURCE[0]}")/sshd-pool-nics.sh"
 
 PEER="$(dirname "$0")/ssh-peer.py"
 
@@ -73,8 +78,9 @@ send() { test_send_stdin "$1"; }
 # (test-sshd-console-qemu.sh proves it), so a suite that reads the server's
 # log lines off the serial console -- its serving line with the console
 # size, a login, a session falling behind -- asks for them there, as an
-# operator can.
-SSHD_LOG_HERE='--log-port 0'
+# operator can. By what the port IS, not its number: on a pool's resident
+# class the agent's held virtio-serial port is port 0, ahead of COM1.
+SSHD_LOG_HERE='--log-port console'
 
 # How many WHOLE lines of the clean serial log are exactly $1.
 guest_lines() {
@@ -89,7 +95,7 @@ wait_guest() {
     local i
     for ((i = 0; i < $3 * 5; i++)); do
         if (( $(guest_lines "$1") >= $2 )); then return 0; fi
-        kill -0 "$TEST_QEMU_PID" 2>/dev/null || return 1
+        test_guest_running || return 1
         sleep 0.2
     done
     return 1
@@ -107,7 +113,7 @@ wait_guest_re() {
     local i
     for ((i = 0; i < $3 * 5; i++)); do
         if (( $(guest_re "$1") >= $2 )); then return 0; fi
-        kill -0 "$TEST_QEMU_PID" 2>/dev/null || return 1
+        test_guest_running || return 1
         sleep 0.2
     done
     return 1
@@ -169,35 +175,110 @@ sshd_build() {
     ssh-keygen -q -t ed25519 -N '' -C 'axl-sshd-test' -f "$TEST_TMPDIR/key" </dev/null
 }
 
+# sshd_pool_forward GUEST_PORT -- the host port the lease forwards to
+# GUEST_PORT (AXL_POOL_FORWARDS: `guest=host` pairs, comma-separated); fails
+# when it forwards none there.
+sshd_pool_forward() {
+    local f
+    local -a fs
+    IFS=, read -r -a fs <<< "${AXL_POOL_FORWARDS:-}"
+    for f in ${fs[@]+"${fs[@]}"}; do
+        [[ "${f%%=*}" == "$1" && "${f#*=}" =~ ^[0-9]+$ ]] && { printf '%s\n' "${f#*=}"; return 0; }
+    done
+    return 1
+}
+
 # Boot to the Shell with the network up, the host typing on serial, and the
-# guest's port 22 forwarded; then `set -v T p4f`. $1: extra startup.nsh lines
-# run after DHCP (may be empty). SSHD_QEMU_EXTRA (an array, may be unset) is
+# guest's port 22 forwarded; then `set -v T p4f`. $1: extra script lines
+# run after DHCP (may be empty). The script is <TestName>.nsh, generated
+# (test_use_nsh_text --keep-up): booted, startup.nsh runs it from fs0:\ and
+# leaves the prompt; on a lease the console is handed to a Shell in the
+# lease's directory and the script typed there (test_enable_stdin) -- either
+# way the lines typed afterwards reach a Shell whose current directory holds
+# the staged files, so they name them relatively, never fs0: (a lease's fs0:
+# is not the test's disk). SSHD_QEMU_EXTRA (an array, may be unset) is
 # appended to the QEMU command line: more devices for the guest.
 #
 # For a suite that boots the network its own way: SSHD_NET (an array) replaces
 # the forwarded NIC, each `@HOSTFWD@` in it becoming the forward of the host
 # port to $GUEST_PORT; SSHD_NO_DHCP=1 leaves the startup without its
 # `ifconfig`, so sshd brings the network up itself.
+#
+# An off-network boot names its NIC set with sshd_boot_nics CLASS
+# (lib/sshd-pool-nics.sh), which sets SSHD_NIC_ARGS and SSHD_POOL_CLASS, and
+# passes SSHD_NET=("${SSHD_NIC_ARGS[@]}"). On a lease that class (one per
+# boot, in axlvmpool.toml) IS the set: see the pooled branch below.
 sshd_boot() {
     HOST_PORT=$(test_port 0)
-    {
+    # Redirected, not piped: test_use_nsh_text sets the harness's record of
+    # the script, which a pipeline's subshell would lose.
+    test_use_nsh_text --keep-up "$(basename "$0" .sh)" < <(
         echo "@echo -off"
-        echo "fs0:"
-        echo "cd \\"
         echo "echo Connecting drivers..."
         echo "connect -r"
-        echo "stall 1000000"
+        echo "sleep.efi 1"
         if [[ "${SSHD_NO_DHCP:-0}" != 1 ]]; then
             echo "echo Configuring network via DHCP..."
             echo "ifconfig -s eth0 dhcp"
-            echo "stall 3000000"
+            # Back once eth0 has its address; SSHD_DHCP_WAIT for a boot
+            # whose link is down (nothing to wait for: the old fixed 3 s).
+            echo "${SSHD_DHCP_WAIT:-netinfo.efi wait}"
         fi
         [[ -n "${1:-}" ]] && printf '%s\n' "$1"
         echo "echo SSHD-BOOTED"
-    } | test_set_startup
+    )
     test_build_image
     test_build_qemu_cmd
-    if [[ -n "${SSHD_NET+x}" ]]; then
+    TEST_POOL_OWN_NICS=0
+    # sshd -v's line when it writes no log while serving (sshd-svc.c
+    # log_port_open). Booted, the one serial port is the console's. Leased,
+    # the same: a resident agent drives the pool's virtio-serial device
+    # itself (VIRTIO_DEVICE_PROTOCOL, BY_DRIVER|EXCLUSIVE; axlvmpool DESIGN
+    # item 93), so no EFI serial port exists for its channel -- it once held
+    # one (a virtconsole SerialIo) and sshd named it as held, which is what
+    # the "or is held by another driver" ending meant. A class with a
+    # virtio-serial device of its own leaves that port to VirtioSerialDxe,
+    # unheld -- and `auto` would then log THERE ("the log goes to serial
+    # port N"), so this line would not match; no sshd test leases such a
+    # class. test-sshd-console-held-qemu.sh holds a port deliberately.
+    SSHD_NOLOG="the log is not written while serving: every serial port carries the console"
+    local pool_class="${SSHD_POOL_CLASS:-}"
+    unset SSHD_POOL_CLASS              # one boot's: never the next one's
+    if _test_pooled && [[ -n "$pool_class" ]]; then
+        # A converted off-network boot, on a lease: its class (axlvmpool.toml,
+        # one per boot) IS this boot's NIC set, so no NIC argument is added,
+        # the machine check compares the rest (TEST_POOL_OWN_NICS), and the
+        # host port of guest port 22 is the lease's own forward. Held to it
+        # here, before anything runs: the lease is that class; SSHD_NET is
+        # the set sshd_boot_nics gave, nothing added; and that set -- as this
+        # run would boot it: this host's E1000, its link-down NICs down --
+        # is the class's on this arch (test-sshd-pool-nics.sh holds it for
+        # the full set; a host without the e1000 driver differs).
+        [[ "${AXL_POOL_CLASS:-}" == "$pool_class" ]] \
+            || _test_unpooled "a lease of class ${AXL_POOL_CLASS:-none} (this boot's class is $pool_class)"
+        [[ "$(printf '%q ' ${SSHD_NET[@]+"${SSHD_NET[@]}"})" \
+           == "$(printf '%q ' ${SSHD_NIC_ARGS[@]+"${SSHD_NIC_ARGS[@]}"})" ]] \
+            || _test_unpooled "QEMU arguments beyond its class's NIC set (SSHD_NET: ${SSHD_NET[*]:-})"
+        # As a run would boot it: its link-down NICs down (the class downs
+        # them, whatever this host's QEMU), E1000 as this host has it. The
+        # one difference a HOST makes -- no e1000 driver here
+        # (lib/e1000-lib.sh) -- is a pool miss: the test boots as before,
+        # saying why. Any other is the test's or the class's: a refusal.
+        local verdict
+        verdict=$(LD_XLD="x-link-down=on," sshd_class_nics_verdict "$pool_class" \
+                      "$TEST_ARCH" "${E1000:-}" "$PROJECT_DIR/axlvmpool.toml" 2>&1) \
+            || _test_unpooled "its class $pool_class could not be compared: $verdict"
+        case "${verdict%%$'\n'*}" in
+            same) ;;
+            host) _test_pool_miss "the class $pool_class has an e1000 this host has no driver for (${WHY_NO_E1000:-no e1000 driver})" ;;
+            *)    _test_unpooled "a NIC set its class $pool_class does not have here: ${verdict#*$'\n'}" ;;
+        esac
+        TEST_POOL_OWN_NICS=1
+        if [[ "${SSHD_NET[*]:-}" == *@HOSTFWD@* ]]; then
+            HOST_PORT=$(sshd_pool_forward "$GUEST_PORT") \
+                || _test_pool_miss "the lease of $pool_class forwards no host port to guest port $GUEST_PORT (AXL_POOL_FORWARDS=${AXL_POOL_FORWARDS:-unset})"
+        fi
+    elif [[ -n "${SSHD_NET+x}" ]]; then
         local a
         for a in ${SSHD_NET[@]+"${SSHD_NET[@]}"}; do
             TEST_QEMU_CMD+=("${a//@HOSTFWD@/,hostfwd=tcp::${HOST_PORT}-:${GUEST_PORT}}")
@@ -215,8 +296,8 @@ sshd_boot() {
     fi
     test_enable_stdin
     test_run_background
-    trap '_sshd_cleanup' EXIT
-    echo "  QEMU PID: $TEST_QEMU_PID, host :$HOST_PORT -> guest :$GUEST_PORT"
+    axl_trap_exit '_sshd_cleanup'
+    echo "  host :$HOST_PORT -> guest :$GUEST_PORT"
     if ! wait_guest "SSHD-BOOTED" 1 120; then
         echo "FAIL: the guest never reached its prompt"
         test_clean_log; tail -30 "$TEST_CLEAN_LOG"
@@ -224,6 +305,34 @@ sshd_boot() {
     fi
     sleep 1
     send 'set -v T p4f\r'
+    # Where the test's files are in the guest, as sshd names a directory
+    # beside its image: TEST_GUEST_CWD without its trailing backslash --
+    # FS0: booted, the lease's share (FS1:\lease-...) pooled, as the Shell
+    # mapped it.
+    SSHD_GUEST_DIR="${TEST_GUEST_CWD%\\}"
+}
+
+# sshd_linkdown_net CLASS NETDEV... -- SSHD_NET (and INJ) for a boot whose
+# NETDEV... NICs are link-DOWN from the start, its NIC set CLASS's
+# (lib/sshd-pool-nics.sh). On a lease the class downs them: nothing is
+# added. Booted, a QMP socket rides along and ld_inject drives set_link off
+# beside x-link-down (lib/linkdown-lib.sh). Status 1: booted, and this
+# host's QEMU can do neither -- the caller SKIPs, balanced. Needs
+# lib/linkdown-lib.sh sourced and ld_setup run.
+sshd_linkdown_net() {
+    local class="$1"
+    shift
+    INJ=""
+    sshd_boot_nics "$class"
+    if _test_pooled; then
+        SSHD_NET=("${SSHD_NIC_ARGS[@]}")
+        return 0
+    fi
+    [[ "$LD_AVAILABLE" -eq 1 ]] || return 1
+    SOCK="$TEST_TMPDIR/ld-qmp.sock"
+    rm -f "$SOCK"
+    SSHD_NET=(-qmp "unix:$SOCK,server,nowait" "${SSHD_NIC_ARGS[@]}")
+    INJ=$(ld_inject "$SOCK" "$@")
 }
 
 # The driver's serving line gives the console size; COLS/ROWS/GEOM from it.
@@ -467,9 +576,15 @@ _sshd_cleanup() {
     test_cleanup
 }
 
-# Power the guest off from its Shell and wait for QEMU to go.
+# Power the guest off from its Shell and wait for QEMU to go; on a lease,
+# end the run instead (the log complete): a typed reset would reboot the
+# leased machine, and its release restores it anyway.
 sshd_poweroff() {
     local i
+    if _test_pooled; then
+        test_guest_stop
+        return 0
+    fi
     send 'reset -s\r'
     for ((i = 0; i < 100; i++)); do
         kill -0 "$TEST_QEMU_PID" 2>/dev/null || break

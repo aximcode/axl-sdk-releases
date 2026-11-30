@@ -308,7 +308,8 @@ axl_9p_server_listen(
  * of the boot). The trade is the documented one: the RST discards any un-ACKed
  * tail of an in-flight reply and clients see a reset rather than a clean FIN.
  * Connections dropped while the server is RUNNING are unaffected — those still
- * get a graceful FIN, unless the close would drop part of a reply not yet
+ * get a graceful FIN (a client refused on arrival, the pool being full, is
+ * reset instead: nothing was sent on it), unless the close would drop part of a reply not yet
  * handed to the firmware, which makes it abortive (see @ref axl_tcp_close).
  */
 void

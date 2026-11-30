@@ -227,13 +227,17 @@ axl_console_vt_enc_set_size(
 );
 
 /**
- * @brief Forget the tracked terminal cursor. NULL-safe.
+ * @brief Forget the tracked terminal cursor and pen. NULL-safe.
  *
  * The encoder follows the far terminal's cursor through every move, clear and run
  * of text, and suppresses a move to where it already is (full-screen apps
- * re-position to blink). Call this when the far end may have been repainted behind
- * the encoder's back — a new session, or a producer reset — so the next position is
- * emitted rather than assumed. Does not touch the screen model.
+ * re-position to blink). It also suppresses an SGR for the pen the terminal already
+ * has: a SIMPLE_TEXT_OUTPUT producer re-sets its attribute around every character,
+ * and an SGR goes out only when the pen changes. Call this when the far end may
+ * have been repainted behind the encoder's back — a new session, or a producer
+ * reset — so the next position and pen are emitted rather than assumed. A sink
+ * that can DROP bytes must call this after a gap, too: the pen the dropped bytes
+ * set is not sent again until it changes. Does not touch the screen model.
  */
 void
 axl_console_vt_enc_reset(

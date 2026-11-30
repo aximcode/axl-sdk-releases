@@ -31,6 +31,16 @@ typedef struct AxlLoop AxlLoop;
 // HTTP Request / Response
 // ---------------------------------------------------------------------------
 
+/// An authenticated identity, as the server's AxlAuthCallback resolves it.
+typedef struct {
+    const char  *username;
+    /// Caller-defined privilege level returned by the auth callback. A
+    /// route gated with AXL_ROUTE_ADMIN admits the request only when
+    /// `role >= AXL_ROUTE_ADMIN` (i.e. >= 2) — the route flag doubles as
+    /// the role threshold. Lower values authenticate but are not admin.
+    size_t      role;
+} AxlAuthInfo;
+
 typedef struct {
     const char  *method;
     const char  *path;
@@ -50,6 +60,12 @@ typedef struct {
     /// It is the server's own number, unrelated to any `X-Request-ID`
     /// header the client sends, and is not sent on the wire.
     uint64_t     request_id;
+    /// Written by the server when the route's auth callback admits this
+    /// request, and by nothing else: read them with axl_http_request_auth,
+    /// and do not write them (middleware that did would forge an identity
+    /// a handler on an open route trusts).
+    AxlAuthInfo  auth;
+    bool         auth_set;   ///< @p auth holds the admitted identity
 } AxlHttpRequest;
 
 typedef struct {
@@ -196,7 +212,8 @@ axl_http_server_new(
  * **Safe to call from the server's own handlers** -- a route, upload or
  * WebSocket handler (DISCONNECT included), middleware, the auth callback --
  * whether the server's own event handling called it or one of your calls did
- * (`axl_ws_conn_close`, `axl_ws_send` and the broadcast can fire DISCONNECT).
+ * (`axl_ws_conn_close` can fire DISCONNECT; a send never does inside its
+ * caller -- see axl_ws_send).
  * The code that called the handler still uses the connection and the server
  * after it returns, so the free is recorded and completed once that code has
  * returned; with a nested loop running inside a handler, once the OUTERMOST
@@ -259,6 +276,14 @@ axl_http_server_get(
 
 /**
  * @brief Set maximum simultaneous connections.
+ *
+ * A client that arrives while every slot is taken is accepted and reset at
+ * once (TCP RST), before anything is read or sent. A graceful close there
+ * would have to wait inline for the FIN exchange -- a just-accepted socket
+ * has no loop to defer its close to -- and stall the server's loop for each
+ * such arrival; the RST loses nothing, since nothing was sent. The same goes
+ * for a client turned away because its TLS setup failed or the server is
+ * being freed.
  *
  * @return AXL_OK on success, AXL_ERR if @p s is NULL or the underlying setter
  *     rejected the value.
@@ -795,8 +820,26 @@ typedef enum {
     AXL_WS_CONNECT    = 0,  ///< connection opened (after the 101 handshake)
     AXL_WS_TEXT       = 1,  ///< a text frame arrived
     AXL_WS_BINARY     = 2,  ///< a binary frame arrived
-    AXL_WS_DISCONNECT = 3   ///< connection closed
+    AXL_WS_DISCONNECT = 3,  ///< connection closed
+    /// a connection that refused an axl_ws_try_send has room again
+    /// (per-connection handlers only; see axl_ws_try_send)
+    AXL_WS_WRITABLE   = 4
 } AxlWsEvent;
+
+/// One connection's outbound budget in FRAMED bytes (payload plus header):
+/// what is queued plus the frame in flight. axl_ws_send and the broadcast
+/// shed their own oldest frames to stay under it; axl_ws_try_send refuses.
+#define AXL_WS_OUT_MAX_BYTES     (512u * 1024u)
+/// One connection's outbound budget in frames, counted the same way.
+#define AXL_WS_OUT_MAX_FRAMES    1024u
+/// The largest header the server puts on a frame: it never masks, so 2, 4 or
+/// 10 bytes (a payload of 64 KB or more takes 10).
+#define AXL_WS_FRAME_HEADER_MAX  10u
+/// The largest PAYLOAD an AXL_WS_WRITABLE promises to fit: half the byte
+/// budget, less the largest header. Size a write to this and a try_send made
+/// from the WRITABLE handler itself is accepted (later, a lossy send or a
+/// pong may have used the room).
+#define AXL_WS_WRITABLE_ROOM     (AXL_WS_OUT_MAX_BYTES / 2u - AXL_WS_FRAME_HEADER_MAX)
 
 /**
  * @brief WebSocket event callback.
@@ -831,8 +874,9 @@ axl_http_server_add_websocket(
  * order without racing. Holding one frame in flight is what keeps the rest
  * DROPPABLE: under sustained back-pressure (a slow client) the queue is
  * bounded and sheds the oldest *unsent* frames — lossy by design, which suits
- * a live feed (a console mirror, a metrics stream); a consumer that needs
- * every byte must apply its own flow control.
+ * a live feed (a metrics stream); a consumer that needs every byte, or must
+ * know when one did not go, sends per client with axl_ws_try_send. This
+ * call never sheds a frame axl_ws_try_send queued.
  *
  * @return AXL_OK on success, AXL_ERR on failure.
  */
@@ -847,15 +891,6 @@ axl_http_server_ws_broadcast(
 // ---------------------------------------------------------------------------
 // Authentication
 // ---------------------------------------------------------------------------
-
-typedef struct {
-    const char  *username;
-    /// Caller-defined privilege level returned by the auth callback. A
-    /// route gated with AXL_ROUTE_ADMIN admits the request only when
-    /// `role >= AXL_ROUTE_ADMIN` (i.e. >= 2) — the route flag doubles as
-    /// the role threshold. Lower values authenticate but are not admin.
-    size_t      role;
-} AxlAuthInfo;
 
 /**
  * @brief Authentication callback.
@@ -895,6 +930,35 @@ axl_http_server_use_auth(
     AxlHttpServer   *s,    ///< server
     AxlAuthCallback cb,    ///< authentication callback
     void            *data  ///< opaque caller data
+);
+
+/**
+ * @brief Read the identity the route's auth callback resolved for this
+ *     request.
+ *
+ * The HTTP counterpart of axl_ws_conn_auth. On an AXL_ROUTE_AUTH / _ADMIN
+ * route the server runs its AxlAuthCallback before the handler and keeps
+ * what the callback filled with the request, so the handler reads it here
+ * instead of authenticating a second time (for HTTP Basic, a second
+ * password-hash derivation). An AxlUploadHandler finds it on every call
+ * for its upload. `username` is the pointer the callback stored -- NULL if
+ * it stored none -- and stays valid for as long as the callback's own
+ * storage does. An upload spans many loop turns, so a callback that
+ * decodes the name into one static buffer has it overwritten by the next
+ * request mid-upload; point into the request's headers or a per-user table.
+ *
+ * There is no identity on an AXL_ROUTE_NO_AUTH route (no callback ran),
+ * nor in middleware, which runs before the check. A request that asked for
+ * 100-continue still runs the callback twice (AxlAuthCallback says why);
+ * the identity here is the second call's.
+ *
+ * @return AXL_OK with @p out filled; AXL_NOT_FOUND when the request has no
+ *     identity, with @p out untouched; AXL_ERR on a NULL argument.
+ */
+int
+axl_http_request_auth(
+    const AxlHttpRequest *req,   ///< the request a handler was given
+    AxlAuthInfo          *out    ///< [out] identity (username / role)
 );
 
 /**
@@ -962,7 +1026,8 @@ typedef struct AxlWsConn AxlWsConn;
  * axl_http_server_add_websocket_ex.
  *
  * @p event is AXL_WS_CONNECT (stash session state now), AXL_WS_TEXT /
- * AXL_WS_BINARY (a frame), or AXL_WS_DISCONNECT (tear session state down).
+ * AXL_WS_BINARY (a frame), AXL_WS_WRITABLE (room again after a refused
+ * axl_ws_try_send), or AXL_WS_DISCONNECT (tear session state down).
  * @p conn is valid for the duration of the call, and for any later
  * axl_ws_* call while the connection is open — but NOT after this handler
  * returns from AXL_WS_DISCONNECT. @p data is the per-endpoint opaque from
@@ -971,8 +1036,9 @@ typedef struct AxlWsConn AxlWsConn;
  * AXL_WS_CONNECT fires AFTER the 101 handshake response has been sent, so
  * an `axl_ws_send` from it (a greeting / banner) is valid. Returning
  * AXL_ERR from AXL_WS_CONNECT rejects the connection — it is closed with no
- * further events (no DISCONNECT). For AXL_WS_TEXT / _BINARY the return is
- * currently ignored; call axl_ws_conn_close to drop a connection mid-stream.
+ * further events (no DISCONNECT). For AXL_WS_TEXT / _BINARY / _WRITABLE the
+ * return is currently ignored; call axl_ws_conn_close to drop a connection
+ * mid-stream.
  *
  * CONNECT and DISCONNECT are paired: every CONNECT the handler does not
  * reject (returns AXL_OK from) is followed by exactly one DISCONNECT -- even
@@ -989,8 +1055,8 @@ typedef struct AxlWsConn AxlWsConn;
  */
 typedef int (*AxlWsConnHandler)(
     AxlWsConn  *conn,       ///< the client this event is for
-    AxlWsEvent  event,      ///< AXL_WS_CONNECT / _TEXT / _BINARY / _DISCONNECT
-    const void *frame,      ///< frame data (NULL for CONNECT/DISCONNECT)
+    AxlWsEvent  event,      ///< AXL_WS_CONNECT / _TEXT / _BINARY / _WRITABLE / _DISCONNECT
+    const void *frame,      ///< frame data (NULL for CONNECT/WRITABLE/DISCONNECT)
     size_t      frame_size, ///< frame data size
     void       *data        ///< per-endpoint opaque (from registration)
 ) AXL_CB_NOEXCEPT;
@@ -1034,18 +1100,76 @@ axl_http_server_add_websocket_ex(
  * Like axl_http_server_ws_broadcast, frames are queued on the connection's
  * outbound FIFO and handed down one at a time, so back-to-back sends are
  * delivered in order; the queue is bounded and drops oldest-unsent under
- * sustained back-pressure. A single
- * frame whose framed size exceeds the per-connection outbound budget (512 KB)
- * is REJECTED with AXL_ERR rather than admitted — chunk a larger payload into
- * multiple sends yourself (one oversized frame could otherwise wedge the
- * single-threaded server draining it through the transport).
+ * sustained back-pressure -- only frames this call or the broadcast queued,
+ * never one axl_ws_try_send did (use that one when a gap must be seen). A
+ * single frame whose framed size exceeds the per-connection outbound budget
+ * (#AXL_WS_OUT_MAX_BYTES, 512 KB) is REJECTED with AXL_ERR rather than
+ * admitted — chunk a larger payload into multiple sends yourself (one
+ * oversized frame could otherwise wedge the single-threaded server draining
+ * it through the transport).
+ *
+ * A send never tears the connection down inside its caller. When the
+ * transport refuses the frame, the call returns AXL_ERR and the connection's
+ * teardown -- its AXL_WS_DISCONNECT included -- runs afterwards: from the
+ * server's loop, or at the connection's next event, or when the app closes
+ * it (axl_ws_conn_close), whichever comes first; until then nothing more is
+ * sent or delivered on it. So whatever a send returns, the caller's
+ * per-connection state is still there when it returns; the same holds for
+ * axl_ws_try_send and the broadcast (which reports per server: it returns
+ * AXL_OK when one connection's send failed). Inside AXL_WS_CONNECT the
+ * teardown runs once CONNECT returns, as a close asked for there always has.
  *
  * @return AXL_OK on success; AXL_ERR on NULL @p conn / @p data, a bad
- *     @p opcode, a closed / non-WebSocket connection, a frame larger than the
- *     outbound budget, or a send failure.
+ *     @p opcode, a closed / non-WebSocket connection (one whose close is
+ *     pending included, and one whose AXL_WS_DISCONNECT is running: a send
+ *     from that handler is refused, and a broadcast from it skips the
+ *     connection), a frame larger than the outbound budget, or a send
+ *     failure.
  */
 int
 axl_ws_send(
+    AxlWsConn  *conn,    ///< target client
+    size_t      opcode,  ///< AXL_WS_TEXT or AXL_WS_BINARY
+    const void *data,    ///< frame payload
+    size_t      size     ///< payload size in bytes
+);
+
+/**
+ * @brief Send a frame to one WebSocket client, or refuse it whole.
+ *
+ * The lossless counterpart of axl_ws_send, for a consumer that recovers a
+ * slow client itself (stops sending to it, then repaints it from its own
+ * state) and so needs a refusal it can see rather than a gap it cannot. The
+ * frame is queued only if it fits the connection's outbound budget NOW --
+ * #AXL_WS_OUT_MAX_BYTES (512 KB) of framed bytes and #AXL_WS_OUT_MAX_FRAMES
+ * (1024) frames, counting what is queued and the frame in flight. Nothing
+ * is ever dropped to make room for it, and a frame this call queued is
+ * never dropped afterwards: the shedding that axl_ws_send and
+ * axl_http_server_ws_broadcast do on the same connection sheds only their
+ * own frames.
+ *
+ * A refusal ARMS the connection: once its queue has drained to half the
+ * budget or less (both bytes and frames), its AxlWsConnHandler is called
+ * once with AXL_WS_WRITABLE (@p frame NULL, @p frame_size 0) -- from the
+ * loop, never from inside this call. Further refusals before then do not
+ * add calls. WRITABLE promises room for half the byte budget (256 KB) of
+ * framed bytes, so a payload of up to #AXL_WS_WRITABLE_ROOM (that, less the
+ * largest header, #AXL_WS_FRAME_HEADER_MAX) then fits; a larger one may be
+ * refused again, which re-arms. Lossy frames count against the same
+ * budget: a lossy sender (axl_ws_send, or a broadcast to the connection's
+ * path) that refills the queue faster than it drains holds the WRITABLE off
+ * for as long as it does. A connection that closes while armed gets its
+ * DISCONNECT and no WRITABLE. Same calling rules as axl_ws_send -- which,
+ * since it needs an AxlWsConn, means an axl_http_server_add_websocket_ex
+ * endpoint.
+ *
+ * @return AXL_OK: the frame is queued whole, and nothing was dropped for it.
+ *     AXL_BUSY: it does not fit now; nothing was queued and nothing dropped.
+ *     AXL_ERR: as axl_ws_send -- including a frame larger than the whole
+ *     budget, which could never fit.
+ */
+int
+axl_ws_try_send(
     AxlWsConn  *conn,    ///< target client
     size_t      opcode,  ///< AXL_WS_TEXT or AXL_WS_BINARY
     const void *data,    ///< frame payload
@@ -1116,9 +1240,12 @@ axl_ws_conn_user_data(
  * wedge a resident driver-tick loop, so the TCP teardown conveys the close
  * instead (a FIN, or a reset if a frame is still in flight). Use for a
  * logout / idle timeout. @p conn is invalid after the disconnect handler
- * returns.
+ * returns. A connection whose close is pending because a send to it failed
+ * (see axl_ws_send) is closed here, now -- the app need not wait for the
+ * loop to do it.
  *
- * @return AXL_OK on success; AXL_ERR on a NULL / closed connection.
+ * @return AXL_OK on success; AXL_ERR on a NULL / closed connection, or one
+ *     whose close is already pending inside its own AXL_WS_CONNECT.
  */
 int
 axl_ws_conn_close(

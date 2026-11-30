@@ -44,22 +44,22 @@ RESP=$(http_get "/client-test?url=http://10.0.2.2:${HOST_SERVER_PORT}/hello")
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "client-test proxy returns 200" || fail "client-test proxy (got $CODE)"
-echo "$BODY" | grep -q '"client_status":200' && pass "AxlHttpGet got 200 from host" || fail "AxlHttpGet wrong status (body: $BODY)"
-echo "$BODY" | grep -q 'hello from host' && pass "AxlHttpGet got correct body" || fail "AxlHttpGet wrong body (body: $BODY)"
+grep -q '"client_status":200' <<< "$BODY" && pass "AxlHttpGet got 200 from host" || fail "AxlHttpGet wrong status (body: $BODY)"
+grep -q 'hello from host' <<< "$BODY" && pass "AxlHttpGet got correct body" || fail "AxlHttpGet wrong body (body: $BODY)"
 
 # Client GET — redirect (UEFI fetches /redirect which 302s to /hello)
 RESP=$(http_get "/client-test?url=http://10.0.2.2:${HOST_SERVER_PORT}/redirect")
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "client-test redirect returns 200" || fail "client-test redirect (got $CODE)"
-echo "$BODY" | grep -q '"client_status":200' && pass "AxlHttpGet follows redirect" || fail "AxlHttpGet redirect failed (body: $BODY)"
+grep -q '"client_status":200' <<< "$BODY" && pass "AxlHttpGet follows redirect" || fail "AxlHttpGet redirect failed (body: $BODY)"
 
 # Client GET — 404
 RESP=$(http_get "/client-test?url=http://10.0.2.2:${HOST_SERVER_PORT}/nonexistent")
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "client-test 404 proxy returns 200" || fail "client-test 404 proxy (got $CODE)"
-echo "$BODY" | grep -q '"client_status":404' && pass "AxlHttpGet sees 404 from host" || fail "AxlHttpGet didn't see 404 (body: $BODY)"
+grep -q '"client_status":404' <<< "$BODY" && pass "AxlHttpGet sees 404 from host" || fail "AxlHttpGet didn't see 404 (body: $BODY)"
 
 # Client GET — Transfer-Encoding: chunked. Host emits two body chunks
 # (0xb + 0x9 = 0x14 = 20 bytes total) plus terminator. Decoded body must
@@ -68,9 +68,9 @@ RESP=$(http_get "/client-test?url=http://10.0.2.2:${HOST_SERVER_PORT}/chunked")
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "client-test chunked proxy returns 200" || fail "client-test chunked proxy (got $CODE)"
-echo "$BODY" | grep -q '"client_status":200' && pass "AxlHttpGet got 200 from chunked host" || fail "AxlHttpGet wrong status from chunked (body: $BODY)"
-echo "$BODY" | grep -q '"client_body_size":20' && pass "AxlHttpGet decoded chunked body size=20" || fail "AxlHttpGet chunked body size (body: $BODY)"
-echo "$BODY" | grep -q '"client_body":"hello-chunk-second!!"' && pass "AxlHttpGet decoded chunked body bytes" || fail "AxlHttpGet chunked body bytes (body: $BODY)"
+grep -q '"client_status":200' <<< "$BODY" && pass "AxlHttpGet got 200 from chunked host" || fail "AxlHttpGet wrong status from chunked (body: $BODY)"
+grep -q '"client_body_size":20' <<< "$BODY" && pass "AxlHttpGet decoded chunked body size=20" || fail "AxlHttpGet chunked body size (body: $BODY)"
+grep -q '"client_body":"hello-chunk-second!!"' <<< "$BODY" && pass "AxlHttpGet decoded chunked body bytes" || fail "AxlHttpGet chunked body bytes (body: $BODY)"
 
 # Client GET — chunked with chunk extensions (`b;name=foo`) and a
 # trailer header (`X-Trace`). Real servers emit these in production.
@@ -78,8 +78,8 @@ RESP=$(http_get "/client-test?url=http://10.0.2.2:${HOST_SERVER_PORT}/chunked-ex
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "client-test chunked-ext proxy returns 200" || fail "client-test chunked-ext proxy (got $CODE)"
-echo "$BODY" | grep -q '"client_body_size":20' && pass "AxlHttpGet ignores chunk extensions" || fail "AxlHttpGet chunked-ext body size (body: $BODY)"
-echo "$BODY" | grep -q '"client_body":"hello-chunk-second!!"' && pass "AxlHttpGet decoded chunked-ext body bytes" || fail "AxlHttpGet chunked-ext body bytes (body: $BODY)"
+grep -q '"client_body_size":20' <<< "$BODY" && pass "AxlHttpGet ignores chunk extensions" || fail "AxlHttpGet chunked-ext body size (body: $BODY)"
+grep -q '"client_body":"hello-chunk-second!!"' <<< "$BODY" && pass "AxlHttpGet decoded chunked-ext body bytes" || fail "AxlHttpGet chunked-ext body bytes (body: $BODY)"
 
 # Client GET — both Content-Length and Transfer-Encoding: chunked.
 # RFC 7230 §3.3.3: chunked wins, the bogus Content-Length is ignored.
@@ -87,8 +87,8 @@ RESP=$(http_get "/client-test?url=http://10.0.2.2:${HOST_SERVER_PORT}/chunked-wi
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "client-test chunked+CL proxy returns 200" || fail "client-test chunked+CL proxy (got $CODE)"
-echo "$BODY" | grep -q '"client_body_size":20' && pass "AxlHttpGet prefers chunked over Content-Length" || fail "AxlHttpGet chunked+CL body size (body: $BODY)"
-echo "$BODY" | grep -q '"client_body":"hello-chunk-second!!"' && pass "AxlHttpGet decoded chunked+CL body bytes" || fail "AxlHttpGet chunked+CL body bytes (body: $BODY)"
+grep -q '"client_body_size":20' <<< "$BODY" && pass "AxlHttpGet prefers chunked over Content-Length" || fail "AxlHttpGet chunked+CL body size (body: $BODY)"
+grep -q '"client_body":"hello-chunk-second!!"' <<< "$BODY" && pass "AxlHttpGet decoded chunked+CL body bytes" || fail "AxlHttpGet chunked+CL body bytes (body: $BODY)"
 
 # A RESPONSE is read with a user agent's rules (RFC 9112), by both clients
 # -- the async core (axl_http_get) and the sync streaming path: an obs-fold
@@ -282,17 +282,17 @@ CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "streaming-put cb: handler returns 200" \
                        || fail "streaming-put cb status (got $CODE)"
-echo "$BODY" | grep -q '"rc":0' \
+grep -q '"rc":0' <<< "$BODY" \
     && pass "streaming-put cb: rc 0 (request succeeded)" \
     || fail "streaming-put cb rc (body: $BODY)"
-echo "$BODY" | grep -q '"server_status":201' \
+grep -q '"server_status":201' <<< "$BODY" \
     && pass "streaming-put cb: server returned 201" \
     || fail "streaming-put cb server_status (body: $BODY)"
 HOST_RESP=$(curl -s "http://127.0.0.1:${HOST_SERVER_PORT}/last-upload")
-echo "$HOST_RESP" | grep -q '"len": 2048' \
+grep -q '"len": 2048' <<< "$HOST_RESP" \
     && pass "streaming-put cb: host received 2048 bytes" \
     || fail "streaming-put cb host len (resp: $HOST_RESP)"
-echo "$HOST_RESP" | grep -q "\"head_hex\": \"${EXPECT_HEAD_HEX}\"" \
+grep -q "\"head_hex\": \"${EXPECT_HEAD_HEX}\"" <<< "$HOST_RESP" \
     && pass "streaming-put cb: head bytes match producer pattern" \
     || fail "streaming-put cb head hex (resp: $HOST_RESP)"
 
@@ -302,17 +302,17 @@ echo "$HOST_RESP" | grep -q "\"head_hex\": \"${EXPECT_HEAD_HEX}\"" \
 EXPECT_TAIL_HEX_4096="f8f9fafbfcfdfeff"
 RESP=$(http_get "/streaming-put-test?url=${SP_HOST_URL}&size=4096&mode=chunked")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"rc":0' && echo "$BODY" | grep -q '"server_status":201' \
+grep -q '"rc":0' <<< "$BODY" && grep -q '"server_status":201' <<< "$BODY" \
     && pass "streaming-put chunked: rc 0 + server 201" \
     || fail "streaming-put chunked outcome (body: $BODY)"
 HOST_RESP=$(curl -s "http://127.0.0.1:${HOST_SERVER_PORT}/last-upload")
-echo "$HOST_RESP" | grep -q '"len": 4096' \
+grep -q '"len": 4096' <<< "$HOST_RESP" \
     && pass "streaming-put chunked: host reassembled 4096 bytes" \
     || fail "streaming-put chunked host len (resp: $HOST_RESP)"
-echo "$HOST_RESP" | grep -q "\"head_hex\": \"${EXPECT_HEAD_HEX}\"" \
+grep -q "\"head_hex\": \"${EXPECT_HEAD_HEX}\"" <<< "$HOST_RESP" \
     && pass "streaming-put chunked: head bytes match" \
     || fail "streaming-put chunked head hex (resp: $HOST_RESP)"
-echo "$HOST_RESP" | grep -q "\"tail_hex\": \"${EXPECT_TAIL_HEX_4096}\"" \
+grep -q "\"tail_hex\": \"${EXPECT_TAIL_HEX_4096}\"" <<< "$HOST_RESP" \
     && pass "streaming-put chunked: tail bytes match (cross-chunk reassembly)" \
     || fail "streaming-put chunked tail hex (resp: $HOST_RESP)"
 
@@ -321,7 +321,7 @@ echo "$HOST_RESP" | grep -q "\"tail_hex\": \"${EXPECT_TAIL_HEX_4096}\"" \
 # than total_size bytes when not using chunked transfer.
 RESP=$(http_get "/streaming-put-test?url=${SP_HOST_URL}&size=2048&mode=overshoot")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"rc":0' \
+grep -q '"rc":0' <<< "$BODY" \
     && fail "streaming-put overshoot: SDK accepted >Content-Length bytes (body: $BODY)" \
     || pass "streaming-put overshoot: SDK rejects producer overshoot"
 
@@ -331,7 +331,7 @@ echo "$BODY" | grep -q '"rc":0' \
 # contract guarantee.
 RESP=$(http_get "/streaming-put-test?url=${SP_HOST_URL}&size=4096&mode=err")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"rc":0' \
+grep -q '"rc":0' <<< "$BODY" \
     && fail "streaming-put err: producer error masked as success (body: $BODY)" \
     || pass "streaming-put err: producer error surfaces as rc != 0"
 
@@ -339,14 +339,14 @@ echo "$BODY" | grep -q '"rc":0' \
 # the handler writes first; SDK streams it via axl_fopen + axl_read.
 RESP=$(http_get "/streaming-put-test?url=${SP_HOST_URL}&size=8192&mode=file")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"rc":0' && echo "$BODY" | grep -q '"server_status":201' \
+grep -q '"rc":0' <<< "$BODY" && grep -q '"server_status":201' <<< "$BODY" \
     && pass "streaming-put file: rc 0 + server 201" \
     || fail "streaming-put file outcome (body: $BODY)"
 HOST_RESP=$(curl -s "http://127.0.0.1:${HOST_SERVER_PORT}/last-upload")
-echo "$HOST_RESP" | grep -q '"len": 8192' \
+grep -q '"len": 8192' <<< "$HOST_RESP" \
     && pass "streaming-put file: host received 8192 bytes" \
     || fail "streaming-put file host len (resp: $HOST_RESP)"
-echo "$HOST_RESP" | grep -q "\"head_hex\": \"${EXPECT_HEAD_HEX}\"" \
+grep -q "\"head_hex\": \"${EXPECT_HEAD_HEX}\"" <<< "$HOST_RESP" \
     && pass "streaming-put file: head bytes match pattern from disk" \
     || fail "streaming-put file head hex (resp: $HOST_RESP)"
 

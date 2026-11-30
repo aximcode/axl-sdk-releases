@@ -1,9 +1,5 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=60 local-only=0 guest=none
-# guest=none: written for a filter-dump on net0 and the X64 debugcon, which
-#   a pooled guest did not have; both are served pooled now
-#   (test_add_net_dump, the pooled X64 debugcon), and this has not been
-#   converted yet -- tcp-send-cancel is the model.
+# test-meta: arch=both needs= est=60 local-only=0 guest=standard
 # test-tcp-close-armed-qemu.sh -- closing with a FULLY-ARMED send whose last
 # Transmit has not completed.
 #
@@ -46,24 +42,9 @@ TEST_BUILD_DIR="$(test_build_dir)"
 
 test_add_efi "$TEST_BUILD_DIR/AxlTestNet.efi"
 
-cat << 'NSHEOF' | test_set_startup
-@echo -off
-fs0:
-cd \
-
-echo Connecting drivers...
-connect -r
-stall 1000000
-
-echo Configuring network via DHCP...
-ifconfig -s eth0 dhcp
-stall 3000000
-
-AxlTestNet.efi serve-tcp-close-armed graceful
-AxlTestNet.efi serve-tcp-close-armed abortive
-stall 1000000
-reset -s
-NSHEOF
+# Its commands are in test-tcp-close-armed-qemu.nsh (booted, test_use_nsh
+# appends the reset -s that powers the guest off).
+test_use_nsh
 
 test_build_image
 
@@ -78,11 +59,11 @@ rm -f "$PCAP" "$TEST_TMPDIR"/armed-*
 test_capture_firmware_debug
 test_build_qemu_cmd
 test_add_port_forward "$HOST_PORT_G" 8080 "$HOST_PORT_A" 8081
-TEST_QEMU_CMD+=(-object "filter-dump,id=axl_dump0,netdev=net0,file=$PCAP")
+test_add_net_dump "$PCAP"
 test_run_background
 
 CLIENT_PID=0
-trap 'test_cleanup; [[ $CLIENT_PID -gt 0 ]] && kill $CLIENT_PID 2>/dev/null || true' EXIT
+axl_trap_exit 'test_cleanup; [[ $CLIENT_PID -gt 0 ]] && kill $CLIENT_PID 2>/dev/null || true'
 
 echo "  QEMU PID: $TEST_QEMU_PID, ports: $HOST_PORT_G -> 8080, $HOST_PORT_A -> 8081"
 

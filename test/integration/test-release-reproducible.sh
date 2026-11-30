@@ -30,6 +30,8 @@
 #
 # Usage: ./test/integration/test-release-reproducible.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,19 +62,46 @@ TMPC="$(mktemp -d -p /dev/shm axl-repro.XXXXXXXX 2>/dev/null || mktemp -d -t axl
 C_FS="$(stat -f -c %T "$TMPC" 2>/dev/null || echo unknown)"
 echo "builder C stages on $C_FS ($TMPC)"
 MOUNTS=()
+# Set before the trap: cleanup reads it, and under set -u a signal landing
+# before the assignment would abort the cleanup at its first umount.
+SUDO=""
+[[ "$(id -u)" -eq 0 ]] || SUDO="sudo -n"
+# A builder still inside a filesystem (the shell was signalled mid-build)
+# makes umount fail "busy": a lazy umount detaches it anyway, and the loop
+# device lets go of the image (its space comes back) once that builder exits.
+# A mount that will not go even lazily keeps $WORK, and says so: removing it
+# would unlink an image a loop device holds for good.
 cleanup() {
-    local m
-    for m in "${MOUNTS[@]}"; do $SUDO umount "$m" 2>/dev/null; done
-    rm -rf "$WORK" "$TMPC"
+    local m held=()
+    for m in "${MOUNTS[@]}"; do
+        $SUDO umount "$m" 2>/dev/null || $SUDO umount -l "$m" 2>/dev/null
+        mountpoint -q "$m" && held+=("$m")
+    done
+    if (( ${#held[@]} )); then
+        echo "  NOTE: still mounted: ${held[*]} -- $WORK left; sudo umount them, then remove it" >&2
+        axl_rm_tree "$TMPC"
+        return
+    fi
+    axl_rm_tree "$WORK" "$TMPC"
 }
-trap cleanup EXIT
+# axl_trap_cleanup, not axl_trap_exit: the cleanup unmounts through sudo, one
+# mount at a time, and a second signal (a runner's TERM, then another) that
+# lands mid-cleanup killed the shell after the first umount -- the other
+# filesystem stayed mounted and its 512 MB image stayed in /tmp. A signal's
+# handler runs the cleanup with INT/TERM/HUP ignored; on a normal exit a
+# signal during it starts the cleanup over, which is safe (it can run twice).
+axl_trap_cleanup cleanup INT TERM HUP
 V="$(cat "$PROJECT_DIR/VERSION")"
 EPOCH="$(git -C "$PROJECT_DIR" log -1 --format=%ct)"
+# Every maker call gets THIS epoch. The maker would otherwise read `git log -1`
+# itself, at its own moment: a commit landing while the test runs (the suite
+# is long, the tree is shared) gave one build the old commit's time and the
+# next the new one's -- a "not reproducible" verdict about the clock, not the
+# build. The maker's own git default is test-release-assets-commit-time.sh's.
+export SOURCE_DATE_EPOCH="$EPOCH"
 
 # TWO FRESH ext4 FILESYSTEMS, each with its own hash seed. Root, or
 # passwordless sudo, mounts them; the build runs as this user inside.
-SUDO=""
-[[ "$(id -u)" -eq 0 ]] || SUDO="sudo -n"
 EXT4=0
 # NOT in a $(...): the mount must be recorded in THIS shell for the EXIT
 # trap to unmount it (a first draft lost both mounts that way).

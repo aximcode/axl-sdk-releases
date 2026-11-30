@@ -68,43 +68,58 @@ enabling work before the work it enables, in both halves.
    SoftBMC defects found while revising it (a password timing oracle in its
    web login, and no guessing throttle -- which AxlSsh now has for SSH, Task P
    2026-09-18, while SoftBMC's web login still has none).
-6. **THEN the AxlTcp close path** — scheduled here, after AxlSsh, by Mike on
-   2026-09-06. It is a pre-existing defect (introduced `94a603b5`,
-   2026-07-19), not an AxlSsh one, and doing it inside AxlSsh means changing a
-   guarantee three subsystems were built around while a fourth is still being
-   written. `axl_tcp_close`'s abortive branch busy-polls
-   inline for up to a second (`AXL_TCP_ABORT_WAIT_US`), so a server tearing
-   down N connections from its own callbacks blocks its loop for N seconds.
-   **STILL TRUE, and deliberately not fixed there.** Two attempts failed and
-   both are worth knowing:
-   - changing which teardown mode AxlSsh *asked for* was a no-op — the
-     downgrade guard had already made those closes abortive;
-   - making abortive connection closes go async (`6c2f5995`) broke
-     AxlHttpServer and Axl9pServer, which free listener-first and rely on the
-     listener's sweep to finalize their children's deferred closes. Reverted
-     in `38585974`, with the reasoning recorded at the branch.
+6. ~~**THEN the AxlTcp close path**~~ — **DONE 2026-11-16, RE-SCOPED** by
+   Mike that day after a design investigation showed the premise was wrong.
+   The abortive close's 1 s busy-poll (`AXL_TCP_ABORT_WAIT_US`) was not the
+   observed stall: EDK2 signals an abortive Close()'s token INSIDE Close()
+   (SockClose -> TcpOnAppAbort -> TcpSetState(CLOSED)), so the wait exited
+   after one Poll -- measured: 208 of 208 abortive closes across the
+   rebind, 9P-server and SSH-admission tests, both arches. The real stall
+   was a GRACEFUL close from inside an accept callback: a just-accepted
+   child has no loop until its first receive, so it cannot defer and waits
+   inline for the FIN exchange (500 ms per connect-and-hold peer, up to 3 s
+   for one that never ACKs). What shipped:
+   - **d1** (`37542cec`): AxlHttpServer's and Axl9pServer's six accept-time
+     rejection sites reset instead (owner: a plain RST, no 503).
+     `test-server-reject-stall-qemu.sh` (heartbeat gap 0.58-0.60 s -> one
+     tick) and `test-service-reset-rebind-qemu.sh` -- the gate this entry
+     asked for: a driver-mode service frees with RESET from a loop callback
+     with live keep-alive clients and rebinds; 6c2f5995's deferral fails it.
+   - **d2** (the commit after `37542cec`): the abortive close no longer
+     waits at all -- Close(abort), then finalize (lwIP `tcp_abort`, Linux
+     `SO_LINGER{0}`). The leak guard in
+     finalize_close_ctx now reads "token still owed after the release": a
+     firmware that breaks the spec costs an abandoned, logged context, not a
+     use-after-free (`test-tcp-abort-unsignalled-qemu.sh`, via the
+     `abort-unsignalled` test point).
 
-   The constant's own comment has the answer: a RST "signals almost
-   immediately; this only bounds a **wedged firmware**". It is a backstop, not
-   the expected cost, and the interim fix for a server that can stall on N of
-   them is to bound N — `MAX_CONNS` plus a handshake grace, both already at
-   the SSH layer.
+   The free order did NOT change: listener first, in all three servers.
+   **The "connections first, as AxlSsh does" note this entry used to carry
+   was wrong** -- AxlSsh frees its listener first too, for a security
+   reason (`axl-ssh-server.c`'s free, P3 review LOW-3) -- and reversing the
+   order is not needed: the abortive connection close stays synchronous,
+   which is what the listener-first order relies on.
 
-   **What the real fix needs**, when it is picked up: HTTP and 9P in scope,
-   not just AxlSsh; the four `test-http-rebind-{load,churn,storm,multi}-qemu.sh`
-   tests plus `test-9p-server-qemu.sh` as the gate, because they are what
-   encode the port-release guarantee; and a way to reach the failing path,
-   which needs a running loop — every existing rebind test frees AFTER the
-   loop stops, which is exactly why none of them caught the broken version.
-   `test-service-reload-qemu.sh` is the closest existing shape and still
-   misses it (it reloads on a timer with no client connected). Options worth
-   weighing: reverse the free order in HTTP and 9P (connections first, as
-   AxlSsh does) so the listener sweep works; give the deferred abortive close
-   a bounded deadline so it cannot leak; or shorten the backstop, which the
-   constant's comment suggests is safe and which no test would notice either
-   way — that last one is a trap, not a fix.
-7. **`axl_malloc` wraps on a huge size** — found by E2b's review and NOT
-   fixed: `align_up()` rounds to a size_t boundary and wraps to 0 above
+   - **d3** (follow-up, same stall class, FIXED 2026-11-17): a failed FIRST
+     `axl_tcp_recv_async` on an accepted child (plain HTTP, and 9P's -- the
+     same path existed there; the TLS handshake's arm already reset) reached
+     a GRACEFUL `reset_connection` / `s9p_reap` on a child with no loop, so
+     it waited inline the same way. (The note here said "allocation failure
+     only"; `axl_tcp_recv_async` allocates nothing -- it fails on a loop out
+     of sources, an event that cannot be created, or a closed socket.) Now
+     ONE rule in each server's teardown (`do_reset_connection`,
+     `s9p_reap_impl`): a connection that never armed a receive
+     (`recv_ever_armed`, set at the first successful arm) is reset whatever
+     the caller asked. The two HTTP TLS-setup failure sites now go through
+     `reset_connection` and rely on it; the slot-less sites (no free slot,
+     shutting down, 9P's buffer allocation) keep their direct RESET.
+     `test-server-reject-stall-qemu.sh`'s `*-recvfail` runs, via the
+     `recv-arm-fail` test point.
+7. ~~**`axl_malloc` wraps on a huge size**~~ — **FIXED 2026-11-16**
+   (`d02bad55`): every request over `PTRDIFF_MAX` is refused, in
+   `axl_malloc` and in `axl_backend_alloc` (every firmware pool request), as
+   glibc refuses it; the arena, the page allocators and `axl_string` took
+   the same bound. Found by E2b's review: `align_up()` rounds to a size_t boundary and wraps to 0 above
    `SIZE_MAX - 7`, so `axl_malloc(SIZE_MAX)` returns a **header-sized
    buffer** and reports success. Every caller that sizes an allocation from
    attacker-influenced input shares this. `axl-pk-ed25519.c` guards itself at
@@ -588,6 +603,7 @@ Library / SDK foundations:
   the Open backlog
 - [AXL-EFI-Encapsulation-Plan.md](AXL-EFI-Encapsulation-Plan.md) — public-API UEFI-type hygiene / portability
 - [AXL-Loop-Reentrancy-Plan.md](AXL-Loop-Reentrancy-Plan.md) — remediate blocking-on-a-running-loop (re-entrancy guard, deferred HTTP responses, async-first services, `axl_yield` split)
+- [AXL-Kernel-Design.md](../experiments/axl-kernel/AXL-Kernel-Design.md) — `axl-kernel` POC: Linux-shaped processes as cooperative stackful coroutines over AxlLoop. **PAUSED 2026-04-24**; status under "axl-kernel" in Active sub-projects
 - [AXL-vs-EDK2-Scope.md](AXL-vs-EDK2-Scope.md) — what we replace vs deliberately omit; audience-facing gap list
 - [AXL-Porting-Guide.md](AXL-Porting-Guide.md) · [RELEASING.md](RELEASING.md)
 
@@ -632,8 +648,31 @@ Subsystems:
   [AXL-PieceTree-Design.md](AXL-PieceTree-Design.md) · [AXL-RBTree-Design.md](AXL-RBTree-Design.md) · [AXL-Config-Design.md](AXL-Config-Design.md)
 - Networking: [2026-07-19-axl-9p-design.md](superpowers/specs/2026-07-19-axl-9p-design.md) — Axl9p 9P2000.L client + server + `fsN:` mount bridge
 - Hardware fixtures / test: [AXL-Hardware-Fixture-Design.md](AXL-Hardware-Fixture-Design.md) · [HW-Testing-Workflow.md](HW-Testing-Workflow.md)
+- Test-guest pool: [AXL-Test-Guest-Pool-Design.md](AXL-Test-Guest-Pool-Design.md)
+  — **SHIPPED 2026-11-09**: resident, snapshot-restored guests leased per
+  test, first as the Python service `test/pool/axlpool`. **Cut over
+  2026-11-27 (P7)** to its successor, the Rust `axlvmpool` (sibling repo
+  `qemu-pool`), after the P6 parity sign-off: the harness's default socket
+  and CLI are axlvmpool's, the Python service is deleted, and what axl-sdk
+  still runs itself is the small client library `test/pool/poolclient`. Hardened 2026-11-14/15: no guest is killed under the pool
+  lock and a dying guest's RAM is still counted (§6.13); a guest's run state
+  decides restore vs replace, and every per-lease record names its holder
+  (`axl.holder`, §6.16). Alongside it: the QEMU carry patch
+  `scripts/qemu-patches/0003-e1000-keep-frame-queued-on-full-rx-ring.patch`
+  holds at most 64 frames and drops the OLDEST at the bound, counted in
+  `x-rx-hold-drops` (`DEBUGGING.md`, *Locally carried QEMU patches*); every
+  harness EXIT trap goes through `axl_trap_exit` (`scripts/axl-trap.sh`),
+  kept so by `gate.check-exit-trap`; and a booted `--background` guest that
+  forwards no port is handed over in ~0.2 s instead of a flat 2 s.
 - CI / release cost: [AXL-CI-Release-Speed-Design.md](AXL-CI-Release-Speed-Design.md)
-  — **ACCEPTED 2026-08-13, not yet implemented.** A release costs 75 billable
+- Local test selection by image bytes: [AXL-Test-Selection-Design.md](AXL-Test-Selection-Design.md)
+- The test runner as one Python package (verify, run-integration, selection, report): [AXL-Test-Runner-Port-Design.md](AXL-Test-Runner-Port-Design.md) (proposed 2026-11-30)
+  — **BUILT 2026-11-17**; since phase 2 of the pytest migration (2026-11-24,
+  [AXL-Test-Phase2-Design.md](AXL-Test-Phase2-Design.md)) `scripts/verify.sh
+  --affected` is the one command: the units, integration and pytest tests and
+  gates a change reaches, both arches. The pytest framework:
+  [AXL-Pytest-Test-Framework-Design.md](AXL-Pytest-Test-Framework-Design.md).
+- The case for the selection (2026-08-13): a release costs 75 billable
   minutes and ~60 minutes of waiting, 46 of them in ONE serial job: CI's QEMU
   runner picks `nproc-2` workers and a hosted runner has 2 cores, so the
   `--shard`/`est=` machinery already in `run-integration.sh` goes unused. Plan:
@@ -2060,7 +2099,33 @@ extra failing connection there would be REFUSED at accept and fail with a
 it was testing. The new file exempts the one address every forwarded
 connection arrives from, so penalties never enter into it.
 
+### axl-kernel — Linux-shaped processes over a cooperative scheduler — [AXL-Kernel-Design.md](../experiments/axl-kernel/AXL-Kernel-Design.md)  *(POC PAUSED 2026-04-24; resume NOT scheduled)*
+One primitive, *process = stackful coroutine*, replaces the Init/Poll/Cleanup
+module pattern with blocking, sequential code (`spawn`/`wait`/`read`/`write`),
+while the scheduler's idle path stays a real `gBS->WaitForEvent` (the CPU
+halts, it does not spin). Lives in `experiments/axl-kernel/`; resume context
+is at the bottom of its [README](../experiments/axl-kernel/README.md). Its
+five integration tests (`test-kernel-poc.sh`, `test-axlk-*.sh`) are in the
+suite on x64.
+- [x] K1+K2 context switch, scheduler, spawn/exit/wait (~30 ns/switch on KVM); K3 fd table + TCP syscalls on AxlLoop; K5 aa64 context switch; K6 go/no-go PASSED (SoftBMC HwInfo port), plus BootConfig (NVRAM) and ReqLog (RAM ring) ports
+- [ ] **K4 `axl_poll` + signals, pipes, timers** — `axl_poll` is the owner's
+      stated reason to resume (2026-11-16): the programming model, one process
+      waiting on several fds at once. Design notes in the design doc's K4
+      section (a PCB holds one in-flight syscall; TCP syscalls are completion-
+      shaped, so readiness needs a posted receive per socket; epoll shape over
+      AxlLoop's persistent sources; wake latency stays the timer tick)
+- [ ] Spin off `aximcode/axl-kernel` as a peer repo (the POC's standing recommendation)
+- [ ] K5 libc-shape API; K7 control-plane API; K8 `axl` host CLI; K9 bringup applet; K10 AP offload pool
+- Known limits: fixed 16-slot PCB/stack pool, kernel-global fd table, GET-only HTTP ports
+
 ### Persistent-guest test runner — *(proposed 2026-08-21; NOT started)*
+**The speed half was built after all, in another shape:** the test-guest pool
+([AXL-Test-Guest-Pool-Design.md](AXL-Test-Guest-Pool-Design.md), SHIPPED
+2026-11-09) leases each test a snapshot-restored guest of its machine class,
+which removes the boot without the shared-state and one-shape limits measured
+below. The COVERAGE play this section proposes -- asserting after a sequence
+of apps in one guest -- is still not started.
+
 **This does NOT want SSH**, and that separation is deliberate: the harness needs
 a command channel, not an authenticated remote shell. `run-qemu.sh` already has
 every piece (`--background`, `--serial-socket`, `--serial-log`, `--mount`), so
@@ -2335,8 +2400,24 @@ never by path.
 
 ## Open backlog
 
-- [ ] **Upstream EDK2 defect: TerminalDxe's non-UTF-8 terminals print a
-  character's LOW BYTE (2026-10-10).** A VT100-family serial terminal (VT100,
+- [ ] **Upstream EDK2 defect: TerminalDxe's serial stream leaves a scrolled
+  multi-row input line's words behind (2026-11-26).** Typed at the bottom of
+  a 160x42 console, a 504-character `echo` -- an input line four rows long,
+  which scrolls the screen as it is typed -- leaves the serial terminal with
+  one row holding the input's END followed by words from its middle
+  (`... w098 w099 w068 w069 ...`), and everything below it one row off; the
+  GOP screen and `sshd`'s client both show the line wrapped cleanly
+  (console-visual `info/echo-long`, x64 and aa64, axl-firmware
+  edk2-stable202611-r3; gallery images kept by that run). The Shell's line
+  editor redraws through ConOut, which both consoles share, so the
+  divergence is in TerminalDxe's VT stream, not the Shell. Not reduced to a
+  patch yet: a reproducer is that step with its `cls` removed. AXL's own
+  encoder is not involved (sshd agrees with the GOP).
+- [x] **Upstream EDK2 defect: TerminalDxe's non-UTF-8 terminals print a
+  character's LOW BYTE (2026-10-10).** **FIXED in axl-firmware
+  edk2-stable202611-r3** by its patch 0008 (`0008-terminal-widechar.patch`),
+  which tests the whole CHAR16 before the cast; its reproducer prints `?`
+  for each such character on both arches. Stock EDK2 is still affected. A VT100-family serial terminal (VT100,
   VT100+, PC-ANSI, TTY-Term, Linux, XtermR6, VT400, SCO) is sent, for a
   non-ASCII UCS-2 character, its low byte whenever that byte is printable
   ASCII, and `?` only otherwise: `TerminalConOut.c` truncates first
@@ -2344,7 +2425,8 @@ never by path.
   in 202408) and then tests the TRUNCATED byte with `TerminalIsValidAscii()`
   (line 235) -- the CHAR16 parameter never sees 0x4E2D. So U+4E2D goes out as
   `-`, U+65E5 (0xE5) as `?`. Seen on aa64 (ArmVirtQemu's serial console is
-  VT100) by the console-visual `wide` case, which now uses U+65E5 U+6587 so
+  VT100 upstream; axl-firmware's is VT-UTF8 from edk2-stable202611-r3) by
+  the console-visual `wide` case, which now uses U+65E5 U+6587 so
   its oracle shows `?` as `sshd` does; a real user of such a terminal sees
   wrong ASCII where the firmware means a CJK character. Not ours to fix
   here: report upstream (the fix is to test `*WString` before the cast).
@@ -2425,9 +2507,10 @@ never by path.
     0.993-0.995 and as low as 0.22), so the
     calibration work does NOT supersede the two items left open with it: a
     CPUID 0x15/0x16 (bare metal) or 0x40000010 (hypervisor) fast path that
-    reads the frequency instead of measuring it, and re-validating a
-    published frequency -- one disturbed first calibration still sets the
-    clock for the whole boot.
+    reads the frequency instead of measuring it -- **DONE 2026-11-11**
+    (`8d9d65ad`: x64 takes the frequency where the platform states it) --
+    and re-validating a published frequency -- still open: one disturbed
+    first calibration still sets the clock for the whole boot.
   - **`task-pool-mp`'s root cause** is still unknown: it failed once in CI
     ("slot reclaim: cycle=19 workers=2 expected=3"), did not reproduce in
     21 runs, and its grep now names the cause next time.
@@ -2465,15 +2548,18 @@ never by path.
   0.34 s after, against 2 and 6 before. Re-measure with enough samples to
   tell a shift from noise before calling it either way.
 
-- [ ] **AxlHttp, pre-existing, found during P4b's AxlTcp work.** Pipelined
-  keep-alive GETs get only the FIRST response (RFC 9112 §9.3.2 requires
+- [ ] **AxlHttp, pre-existing, found during P4b's AxlTcp work.** ~~Pipelined
+  keep-alive GETs get only the FIRST response~~ (**FIXED 2026-10-24**,
+  `58e676e3`: pipelined bytes are kept and parsed as the next request) --
+  pipelined keep-alive GETs got only the FIRST response (RFC 9112 §9.3.2 requires
   every one, in order). A 16 KB pacing chunk with a multi-client WebSocket
   broadcast stalls 1.6-2.6 s, cause unknown (the shipped 8 KB chunk does
   not). `EFI_SIMPLE_NETWORK_RECEIVE_FILTERS.MCastFilter` carries a spec typo
   that needs a manifest override.
 
-- [ ] **`run-integration.sh` (2026-09-29).** `--shard i/K` is 0-based and
-  accepts `i = K`, which runs an empty shard and exits 1 -- reject it.
+- [x] **`run-integration.sh` (2026-09-29).** `--shard i/K` is 0-based and
+  accepted `i = K`, which ran an empty shard and exited 1 -- **refused since
+  2026-11-16**, with a K of 0 and a non-number, exit 2 and one line.
   (Its cache keying on no host helper script -- `ssh-peer.py`,
   `ssh-hostile.py` -- is FIXED 2026-11-09: the key hashes the whole harness
   by glob, `_tc_harness_files` in `test/integration/lib/test-cache.sh`.)
@@ -2571,7 +2657,11 @@ never by path.
     - the same knocks on x64 with virtio-net, and on x64 without KVM;
     - one-off guest timestamps around `axl_tcp_close` in the refusal branch.
 
-- [ ] **Cut a release without spending 15 minutes of a human's attention.**
+- [x] **Cut a release without spending 15 minutes of a human's attention.**
+  **SETTLED 2026-10-21** (`AXL-CI-Release-Speed-Design.md` §14): the suite
+  runs on `workflow_dispatch` only, cheap jobs stay on push, and the release
+  gate takes a green dispatched suite or a local `release-suite.sh` run plus
+  the cheap push CI. The analysis below is kept as the record of why.
   Two releases were cut on 2026-09-02 and each one blocked Mike for most of
   its duration. Measured, so the next attempt optimises the right thing:
 

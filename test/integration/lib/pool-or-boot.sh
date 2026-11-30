@@ -4,7 +4,8 @@
 #
 # A pool failure -- the wrapper's (no slot, the service gone), or one the
 # command's own harness met on the guest -- is marked AXLPOOL-MISS:
-# (POOL_MISS_MARKER, test/pool/axlpool/service.py), and nothing else is: a
+# (the pool's contract: axlvmpool's lease, scripts/axl-common.sh's no-client
+# command, a pooled test's _test_pool_miss), and nothing else is: a
 # 77 WITHOUT the marker is the command's own SKIP. A miss is never the
 # command's verdict, and never a quiet SKIP either (that would drop the
 # coverage whenever the pool hiccupped): it is said, its log kept, and the
@@ -39,6 +40,15 @@ if ! declare -F fwd_run > /dev/null; then
     source "$(dirname "${BASH_SOURCE[0]}")/fwd-signal.sh" || {
         echo "pool-or-boot: cannot load fwd-signal.sh beside it" >&2
         exit 2   # fatal sourced too: without it a TERM would orphan the client
+    }
+fi
+
+# axl_pool_cli_cmd: the pool's command line, AXL_POOL_CLI honoured.
+if ! declare -F axl_pool_cli_cmd > /dev/null; then
+    # shellcheck source=../../../scripts/axl-common.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/axl-common.sh" || {
+        echo "pool-or-boot: cannot load scripts/axl-common.sh" >&2
+        exit 2
     }
 fi
 
@@ -78,8 +88,11 @@ pool_attempt() {
     # process appends to LOG by path (AXL_TEST_TIMING_LOG, lib/run-one.sh)
     # must not be overwritten by the writer holding the log's offset.
     : > "$log"
-    local -a run=(_pool_in_dir "$tree/test/pool" ${tmo[@]+"${tmo[@]}"} python3 -m axlpool run
-        --socket "$sock" --tree "$tree" --class "$class" --arch "$arch" ${agent[@]+"${agent[@]}"} -- "$@")
+    local -a AXL_POOL_CMD=()
+    local AXL_POOL_CMD_DIR=""
+    axl_pool_cli_cmd -C "$tree" lease --socket "$sock" --tree "$tree" --class "$class" --arch "$arch" \
+        ${agent[@]+"${agent[@]}"} -- "$@" || return 2
+    local -a run=(_pool_in_dir "$AXL_POOL_CMD_DIR" ${tmo[@]+"${tmo[@]}"} "${AXL_POOL_CMD[@]}")
     # In the BACKGROUND (lib/fwd-signal.sh), so a TERM to this shell reaches
     # the client now rather than after it -- which is why the tee is a
     # `tail --pid` beside it and no longer a pipeline: a pipeline's PID is

@@ -10,6 +10,20 @@
  * file/line tracking, and leak reporting.
  *
  * Do NOT free axl_malloc'd memory with FreePool (it has a header).
+ *
+ * **Event notifies.** axl_malloc() and axl_free() are safe to call from
+ * an event notify at `TPL_CALLBACK` or `TPL_NOTIFY`, including one that
+ * interrupts a foreground allocation: the allocator's bookkeeping is
+ * updated with interrupts masked. Above `TPL_NOTIFY`, where the firmware
+ * pool may not be called, axl_malloc() returns NULL and axl_free() leaves
+ * the block allocated -- and the page functions likewise fail or leave the
+ * pages allocated; the refusals are logged by the next call made at
+ * `TPL_CALLBACK` or below, or by axl_mem_dump_leaks() and the teardown
+ * report if nothing else logs first. The allocator logs nothing above
+ * `TPL_CALLBACK`, because a log record reaches every sink and handler,
+ * and a file sink or a consumer's handler may not run there. Not for AP
+ * code: an AP may not call Boot Services, so AP tasks
+ * allocate from an AxlArena instead.
  */
 
 #ifndef AXL_MEM_H
@@ -34,8 +48,11 @@ extern "C" {
 /**
  * @brief Allocate @a size bytes of uninitialized memory.
  * @param size number of bytes to allocate
- * @return pointer to allocated memory, or NULL on failure.
- *     Free with axl_free().
+ * @return pointer to allocated memory, or NULL on failure -- including
+ *     a call made above `TPL_NOTIFY`, which is refused (see the file
+ *     description), and a @a size over `PTRDIFF_MAX`, which is refused
+ *     (as glibc refuses it) rather than wrapped into a small block. Free
+ *     with axl_free().
  */
 #define axl_malloc(size)        axl_malloc_impl((size), __FILE__, __LINE__)
 
@@ -65,6 +82,11 @@ extern "C" {
 /**
  * @brief Free memory allocated by axl_malloc, axl_calloc, axl_realloc,
  *     axl_strdup, or axl_memdup. NULL-safe.
+ *
+ * Called above `TPL_NOTIFY`, the free is refused and the block stays
+ * allocated (see the file description); in DEBUG builds its contents
+ * have already been overwritten, so do not read it back.
+ *
  * @param ptr pointer to free, or NULL
  */
 #define axl_free(ptr)           axl_free_impl(ptr)
@@ -184,7 +206,9 @@ _axl_auto_free_func(void *p)
  * memory. Suitable for DMA buffers, RAM disks, and other uses
  * requiring physical address alignment.
  *
- * @return AXL_OK on success, AXL_ERR on error.
+ * Refused above `TPL_NOTIFY` like axl_malloc() (see the file description).
+ *
+ * @return AXL_OK on success, AXL_ERR on error or when refused.
  */
 int
 axl_alloc_pages(
@@ -214,7 +238,8 @@ axl_alloc_pages(
  * where the caller asked.
  *
  * @return AXL_OK on success, AXL_ERR if @a count is 0, @a phys_addr is 0 or
- *     unaligned, or the firmware could not give out that exact range.
+ *     unaligned, the firmware could not give out that exact range, or the
+ *     call was made above `TPL_NOTIFY` and refused.
  *     **A failure is ordinary**, not exceptional: the pages after yours may
  *     simply belong to something else, and a caller that can fall back
  *     should.
@@ -229,6 +254,9 @@ axl_alloc_pages_at(
 
 /**
  * @brief Free page-aligned memory allocated by axl_alloc_pages.
+ *
+ * Called above `TPL_NOTIFY`, the free is refused and the pages stay
+ * allocated (see the file description).
  */
 void
 axl_free_pages(
@@ -268,6 +296,28 @@ void axl_mem_get_stats(
  * for diagnostics.
  */
 void axl_mem_dump_leaks(void);
+
+/**
+ * @brief Leave out the teardown memory verdict when it is clean (debug builds).
+ *
+ * At teardown a DEBUG image reports its heap: `mem: no leaks detected`, or
+ * a `=== AxlMem leak report: N allocations, M bytes ===` block listing
+ * every allocation still live. A program incidental to a script -- a wait
+ * such as the `sleep` tool between a test's steps -- would put its own
+ * clean verdict into a log that a harness reads as the PROGRAM UNDER
+ * TEST's, and so vouch for a program that printed none (or push a count
+ * of verdicts past what a test expects).
+ *
+ * With @a quiet true, a clean verdict is not printed. A leak report always
+ * is: quiet never hides a leak. Call it early in `main`; the last call
+ * before teardown wins, so a path that ends before the call (an argument
+ * parse error, `--help`) still prints its verdict. A release build prints
+ * no verdict either way, and ignores this; so does a resident driver,
+ * which has no teardown verdict to leave out (@ref axl_mem_dump_leaks).
+ */
+void axl_mem_set_verdict_quiet(
+    bool quiet  ///< true: print nothing when nothing leaked
+);
 
 /**
  * @brief Validate a heap pointer's fence-post guards (debug builds).

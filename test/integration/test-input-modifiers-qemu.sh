@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs=socat,qemu.qmp est=18 local-only=1 guest=none
+# test-meta: arch=x64 needs=socat,axlvmpool est=18 local-only=1 guest=none
 # guest=none: it injects held modifiers and pointer events over QMP into a
 #   --background guest with its own input devices: a machine no class gives.
 # test-input-modifiers-qemu.sh — prove that a HELD keyboard modifier is
@@ -59,6 +59,8 @@
 #
 # Requires: socat, a staged SDK at out/ (from scripts/install.sh).
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 ARCH="X64"
@@ -96,7 +98,7 @@ cleanup() {
     [[ -n "${QEMU_PID:-}"   ]] && kill -9 "$QEMU_PID" 2>/dev/null || true
     rm -rf "$TMP"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 # --- Firmware selection --------------------------------------------------
 # STOCK OVMF DELIVERS NO usb-mouse POINTER EVENTS. Against it every
@@ -241,7 +243,7 @@ echo "PTR-READY seen; injecting events"
 # persists across sessions (it lives in QEMU's device model, not the session).
 # shellcheck source=lib/qmp-lib.sh
 source "$(dirname "$0")/lib/qmp-lib.sh"
-axl_qmp_available || { echo "ERROR: python3 >= 3.11 with qemu.qmp is required (axl_qmp)" >&2; exit 1; }
+axl_qmp_available || { echo "ERROR: the pool CLI is required for QMP (axlvmpool qmp, axl_qmp)" >&2; exit 1; }
 qmp() { axl_qmp --timeout 2 "$QMP" input-send-event "$1" >/dev/null 2>&1; }
 key()   { qmp "{\"events\":[{\"type\":\"key\",\"data\":{\"down\":$2,\"key\":{\"type\":\"qcode\",\"data\":\"$1\"}}}]}"; }
 btn()   { qmp "{\"events\":[{\"type\":\"btn\",\"data\":{\"down\":$2,\"button\":\"$1\"}}]}"; }

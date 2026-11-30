@@ -9,6 +9,8 @@
     fallback runs work synchronously (same API).
 **/
 
+#include "../backend/axl-backend.h"
+#include "axl-task-internal.h"
 #include <axl/axl-async.h>
 #include <axl/axl-loop.h>
 #include <axl/axl-mem.h>
@@ -43,6 +45,15 @@ struct AxlAsync {
     size_t         pending_count;
     uint32_t       next_handle;
     AxlSourceId    idle_source_id;
+    /* Reentrancy (axl_async_free from a done_cb). A done_cb runs inside a
+       dispatch that still holds the queue -- the task pool's poll (idle
+       source, drain) or its single-core submit -- so freeing it there would
+       pull the queue and the pool out from under that dispatch. */
+    uint32_t       cb_depth;        /* done_cbs running now (nested: >1) */
+    bool           free_requested;  /* axl_async_free was called: from a
+                                       done_cb (finished when the outermost
+                                       dispatch returns) or draining now. Either
+                                       way the queue takes no more work. */
 };
 
 // ---------------------------------------------------------------------------
@@ -70,7 +81,9 @@ async_complete_wrapper(
     AxlAsync  *async = slot->async;
 
     if (!slot->cancelled && slot->done_cb != NULL) {
+        async->cb_depth++;
         slot->done_cb(arena, slot->data);
+        async->cb_depth--;
     }
 
     slot->active = false;
@@ -79,6 +92,94 @@ async_complete_wrapper(
     } else {
         axl_warning("async complete with pending_count already 0");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Internal: teardown
+// ---------------------------------------------------------------------------
+
+/* When the drain warns (axl_async_set_drain_warn_us: a test lowers it). */
+static uint64_t mDrainWarnUs = AXL_AP_ANSWER_TIMEOUT_US;
+
+uint64_t
+axl_async_set_drain_warn_us(
+    uint64_t us
+    )
+{
+    uint64_t prev = mDrainWarnUs;
+
+    mDrainWarnUs = us;
+    return prev;
+}
+
+/* Drain and free @async. The drain waits for every submitted work item to
+   finish and runs its done_cb here, on the BSP: one poll reaps only what has
+   ALREADY finished, and work still running on an AP would otherwise lose its
+   done_cb -- and, not yet started, read its AsyncSlot after the free. The
+   wait is unbounded (a done_cb is never dropped), but one that outlasts
+   mDrainWarnUs (AXL_AP_ANSWER_TIMEOUT_US) says so, once. Once the pool's
+   before-ExitBootServices hook has run (a failed ExitBootServices being
+   retried, say) the pool is single-core and its poll returns 0, so the wait
+   ends there too, abandoning any DONE slot it had not reaped.
+
+   The queue is marked dying FIRST: a done_cb the drain runs may submit (a
+   chain's next item), and an accepted submit would re-arm the idle source
+   with this queue as its data after the removal below -- run on freed
+   memory at the loop's next dispatch. Refused instead; and any source still
+   registered after the drain is removed again before the free. */
+static void
+async_destroy(
+    AxlAsync *async
+    )
+{
+    uint64_t  start;
+    uint64_t  now;
+    bool      warned = false;
+
+    async->free_requested = true;
+    if (async->idle_source_id != 0) {
+        axl_loop_remove_source(async->loop, async->idle_source_id);
+        async->idle_source_id = 0;
+    }
+
+    start = axl_backend_get_monotonic_us();
+    while (async->pending_count > 0
+           && !axl_task_pool_is_single_core(async->pool)) {
+        if (axl_task_pool_poll(async->pool) != 0) {
+            continue;
+        }
+        /* 0: the clock is unusable -- never asked again (on x64 an unusable
+           counter re-runs its calibration on every read). A later read
+           below start (a 0 from a clock that failed since) is no time
+           passed, not an underflow to ~2^64. */
+        now = (!warned && start != 0) ? axl_backend_get_monotonic_us() : 0;
+        if (now > start && now - start >= mDrainWarnUs) {
+            axl_warning("axl_async_free: %zu work item(s) still running on an AP"
+                        " after %llu ms; waiting for them (a done callback is"
+                        " never dropped)", async->pending_count,
+                        (unsigned long long)(mDrainWarnUs / 1000u));
+            warned = true;
+        }
+        axl_backend_cpu_pause();
+    }
+
+    if (async->idle_source_id != 0) {
+        axl_loop_remove_source(async->loop, async->idle_source_id);
+        async->idle_source_id = 0;
+    }
+    axl_free(async->slots);
+    axl_task_pool_free(async->pool);
+    axl_free(async);
+}
+
+/* After a dispatch that may have run done_cbs: is a free one of them asked
+   for due -- no done_cb still on the stack? The dispatch then destroys. */
+static bool
+async_free_due(
+    const AxlAsync *async
+    )
+{
+    return async->free_requested && async->cb_depth == 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -91,6 +192,14 @@ async_idle_poll(void *data)
     AxlAsync *async = (AxlAsync *)data;
 
     axl_task_pool_poll(async->pool);
+
+    if (async_free_due(async)) {
+        /* A done_cb freed the queue: this source goes with it, by its own
+           return rather than a removal from inside its callback. */
+        async->idle_source_id = 0;
+        async_destroy(async);
+        return AXL_SOURCE_REMOVE;
+    }
 
     if (async->pending_count == 0) {
         async->idle_source_id = 0;
@@ -162,17 +271,14 @@ axl_async_free(
     if (async == NULL) {
         return;
     }
-
-    if (async->idle_source_id != 0) {
-        axl_loop_remove_source(async->loop, async->idle_source_id);
+    if (async->cb_depth > 0) {
+        /* From a done_cb: its dispatch -- the idle poll, a single-core
+           submit, or this queue's own drain -- still holds the queue, and
+           finishes the free when it returns (the drain: it is freeing). */
+        async->free_requested = true;
+        return;
     }
-
-    /* Drain remaining completions */
-    axl_task_pool_poll(async->pool);
-
-    axl_free(async->slots);
-    axl_task_pool_free(async->pool);
-    axl_free(async);
+    async_destroy(async);
 }
 
 AxlAsyncHandle
@@ -188,8 +294,8 @@ axl_async_submit(
     AxlTaskId  tid;
     size_t     i;
 
-    if (async == NULL || work_fn == NULL) {
-        return AXL_ASYNC_INVALID;
+    if (async == NULL || work_fn == NULL || async->free_requested) {
+        return AXL_ASYNC_INVALID;   /* a queue being freed takes no more work */
     }
 
     /* Find free slot */
@@ -230,6 +336,16 @@ axl_async_submit(
         slot->active = false;
         async->pending_count--;
         return AXL_ASYNC_INVALID;
+    }
+
+    /* Single-core: the done_cb ran inside the submit, and may have freed the
+       queue. */
+    if (async->free_requested) {
+        AxlAsyncHandle handle = slot->handle;
+        if (async_free_due(async)) {
+            async_destroy(async);   /* the queue is gone: see the header */
+        }
+        return handle;
     }
 
     slot->task_id = tid;

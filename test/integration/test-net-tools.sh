@@ -35,7 +35,7 @@ test_add_efi "$TOOLS_DIR/netinfo.efi"
 # has a target the guest can reach via the QEMU slirp gateway 10.0.2.2.
 python3 "$(dirname "$0")/host-server.py" "$HOST_PORT" &
 HOST_SERVER_PID=$!
-trap 'test_cleanup; [[ $HOST_SERVER_PID -gt 0 ]] && kill $HOST_SERVER_PID 2>/dev/null || true' EXIT
+axl_trap_exit 'test_cleanup; [[ $HOST_SERVER_PID -gt 0 ]] && kill $HOST_SERVER_PID 2>/dev/null || true'
 sleep 1
 echo "  Host HTTP server PID: $HOST_SERVER_PID, port: $HOST_PORT"
 
@@ -78,7 +78,7 @@ check_section() {
     # the section right after the start marker.
     local extracted
     extracted=$(sed -n "/$start_marker/,/^=== TEST-/p" "$TEST_CLEAN_LOG")
-    if echo "$extracted" | grep -qE -- "$pattern"; then
+    if grep -qE -- "$pattern" <<< "$extracted"; then
         echo "  PASS: $desc"
         PASS=$((PASS + 1))
     else
@@ -86,6 +86,29 @@ check_section() {
         FAIL=$((FAIL + 1))
     fi
 }
+
+# netinfo wait: the readiness wait that replaces a blind stall after
+# `ifconfig -s eth0 dhcp` -- it returns once the NIC has its address (slirp
+# leases 10.0.2.15), and the fetch cases below, which need the network, are
+# its proof that it really was up. --nic 0 names the same NIC and prints ITS
+# address. A NIC that does not exist is said at once, status 1.
+exact_line() {   # exact_line LINE DESC -- LINE appears exactly once
+    if [[ "$(grep -acxF -- "$1" "$TEST_CLEAN_LOG")" == 1 ]]; then
+        echo "  PASS: $2"; PASS=$((PASS + 1))
+    else
+        echo "  FAIL: $2 (want exactly one line '$1')"; FAIL=$((FAIL + 1))
+    fi
+}
+exact_line "WAIT-RC=0x0"                     "netinfo wait: status 0"
+exact_line "netinfo wait: no NIC 9"          "netinfo wait --nic 9: no such NIC, said"
+exact_line "NONIC-RC=0x1"                    "netinfo wait --nic 9: status 1"
+exact_line "NIC0-RC=0x0"                     "netinfo wait --nic 0: status 0"
+check_n() { [[ "$(grep -acxF -- "$1" "$TEST_CLEAN_LOG")" == "$2" ]]; }
+if check_n "netinfo wait: address 10.0.2.15" 2; then
+    echo "  PASS: netinfo wait --nic 0: the named NIC's address (two address lines in all)"; PASS=$((PASS + 1))
+else
+    echo "  FAIL: netinfo wait --nic 0: want 'netinfo wait: address 10.0.2.15' twice in all"; FAIL=$((FAIL + 1))
+fi
 
 # netinfo list: prints an interface table with MAC + LINK columns.
 # We don't assert IPv4 — netinfo doesn't run DHCP itself; the EDK

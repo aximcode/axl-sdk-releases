@@ -23,7 +23,7 @@ set +e
 
 INSTALLER="$PROJECT_DIR/packaging/install.sh"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'axl_rm_tree "$WORK"'
 source "$(dirname "$0")/release-fixture.sh"
 
 run_installer() {  # run_installer <log> <args...>

@@ -1,0 +1,131 @@
+# The outcome of the required-driver check for each stand-in firmware image:
+# axlvmpool's golden test of the check (DESIGN.md section 11, item 101),
+# shared with axl-sdk. This directory is canonical. The undecodable-section
+# images (erased-tail.fd, tiano.fd, guided-*.fd, lzma-*.fd, compression-none.fd,
+# both-beside-tiano.fd, depth-first.fd, first-undecodable.fd) are written by
+# make_volumes.py here (stdlib only, deterministic: `make_volumes.py <dir>`
+# reproduces them byte for byte).
+#
+# Format: one image a line, `<file> <outcome>`: the file, a single space, and
+# the rest of the line is the outcome. `#` starts a comment line, and blank
+# lines are ignored.
+#   <file>     an image in this directory
+#   <outcome>  one of:
+#     NONE            every required driver is found: the image qualifies
+#     <missing>       the required drivers not found, comma-separated in this
+#                     order, when every part of the image was read
+#     CANNOT <kind>   a required driver is not found and part of the image
+#                     could not be read, so its absence is not known
+#
+# The rule, in this order:
+#   1. No FFS2/FFS3 firmware volume anywhere in the image:
+#      CANNOT no firmware volume.
+#   2. Every required driver found: NONE, whatever else could not be read.
+#   3. Some section could not be decoded: CANNOT <kind>, the kind of the
+#      FIRST such section met in walk order. Never <missing>.
+#   4. Otherwise: <missing>.
+# Walk order is depth first: a volume's files in order, a file's sections in
+# order, and a section's contents (a nested volume, a decoded stream) before
+# the next section.
+#
+# The kinds, exactly:
+#   a Tiano-compressed section
+#       a COMPRESSION section whose compression type (the byte after its
+#       32-bit uncompressed length) is not 0
+#   a GUID-defined section with codec <GUID> that needs processing
+#       a GUID-defined section with PROCESSING_REQUIRED (attribute bit 0x01)
+#       set and a codec other than LZMA; <GUID> in registry format,
+#       upper-case, 8-4-4-4-12
+#   an LZMA section that does not decode
+#       a GUID-defined section of the LZMA codec
+#       (EE4E5898-3914-4259-9D6E-DC7BD79403CF) whose data, EDK2's 13-byte
+#       .lzma header (5 property bytes, an 8-byte uncompressed size) then
+#       the stream, fails to decode: a bad header, a dictionary needing more
+#       than 256 MiB of decoder memory, corrupt data, or a stream that ends
+#       before it is complete. With PROCESSING_REQUIRED clear it is said all
+#       the same, and its data is then walked as it is.
+#   an LZMA section past the decode budget
+#       one that decodes to more than 64 MiB (67108864 bytes; exactly that is
+#       read), or to more than is left of the walk's 128 MiB (134217728
+#       bytes) for the whole image. The section is refused whole, its first
+#       bytes unread too. What counts against the 128 MiB is every LZMA
+#       section's output, as far as it was decoded: a section that breaks
+#       or is refused spends what it decoded (a refused one 64 MiB plus a
+#       byte, or what was left plus a byte).
+# What is read, and so never CANNOT: a COMPRESSION section of type 0 (its
+# stream stored as it is), and a GUID-defined section of any codec with
+# PROCESSING_REQUIRED clear (its data walked as it is).
+#
+# A malformed structure (a size smaller than its header, a file or section
+# running past its volume or stream, a header pointing past its end, a step
+# that does not move forward) is also a part not read: never <missing>
+# unless every part was read, and never NONE unless every driver was found.
+# Its reason is each implementation's own and is not pinned here.
+# Only the outcome is shared. How each side prints a passed-over image is its
+# own.
+#
+# The required drivers, by FFS file name (GUID):
+#   VirtioFsDxe   7BD9DDF7-8B83-488E-AEC9-24C78610289C  (a lease's share)
+#   VirtioGpuDxe  D6099B94-CD97-4CC5-8714-7F6312701A8A  (--gpu classes)
+# A file counts wherever it is: in the image's firmware volumes (FFS2/FFS3),
+# in volumes nested in FV-image sections, inside uncompressed COMPRESSION
+# sections, GUID-defined sections that need no processing, and LZMA
+# GUID-defined sections, as OVMF and AAVMF pack their DXE volume. A file
+# counts only when its whole body is inside its volume; its State byte is
+# not looked at.
+#
+# The 128 MiB budget for a whole image has no image here (three 64 MiB
+# sections to decode); axlvmpool holds it, and a broken section's spending,
+# with unit tests. The 64 MiB limit is lzma-at-limit.fd and
+# lzma-past-budget.fd.
+#
+# The images, each a few hundred bytes but the two 10 KB LZMA-limit ones:
+#   both.fd                  one plain volume holding both drivers
+#   both-lzma.fd             laid out as OVMF: an outer volume, an LZMA
+#                            section, the DXE volume with the DXE core, the
+#                            UEFI Shell, then both
+#   no-virtiofs.fd           as both-lzma.fd, without VirtioFsDxe
+#   no-gpu.fd                as both-lzma.fd, without VirtioGpuDxe
+#   neither.fd               as both-lzma.fd, with neither
+#   not-a-volume.fd          text
+#   tiano.fd                 as both-lzma.fd, the DXE volume in a COMPRESSION
+#                            section of type 1 instead (stored as it is, not
+#                            Tiano-compressed: a walker ignoring the type
+#                            finds both drivers, wrongly)
+#   guided-unknown.fd        as both-lzma.fd, the DXE volume in a
+#                            GUID-defined section of EDK2's Brotli codec,
+#                            3D532050-5CDA-4FD0-879E-0F7F630D5AFB,
+#                            processing required (stored as it is)
+#   lzma-broken.fd           as both-lzma.fd, the LZMA stream cut to half
+#   lzma-at-limit.fd         as both-lzma.fd, the LZMA section decoding to
+#                            the DXE volume then raw bytes, 67108864 in all
+#   lzma-past-budget.fd      the same, 67108865 bytes in all
+#   compression-none.fd      as tiano.fd, but of type 0
+#   guided-no-processing.fd  as guided-unknown.fd, processing not required
+#   both-beside-tiano.fd     a file with a type-1 COMPRESSION section first,
+#                            then both-lzma.fd's DXE volume: qualifies
+#   depth-first.fd           one file: an LZMA section holding a Brotli
+#                            section that needs processing, then tiano.fd's
+#                            type-1 section holding the drivers
+#   first-undecodable.fd     lzma-broken.fd's file, then tiano.fd's: the
+#                            first met is said
+both.fd NONE
+both-lzma.fd NONE
+no-virtiofs.fd VirtioFsDxe
+no-gpu.fd VirtioGpuDxe
+# Its files end in exactly 24 erased bytes, an all-0xFF header whose attribute
+# byte has LARGE_FILE set: erased space is tested before LARGE_FILE, so the
+# files end there and the image is read whole (not CANNOT).
+erased-tail.fd VirtioGpuDxe
+neither.fd VirtioFsDxe,VirtioGpuDxe
+not-a-volume.fd CANNOT no firmware volume
+tiano.fd CANNOT a Tiano-compressed section
+guided-unknown.fd CANNOT a GUID-defined section with codec 3D532050-5CDA-4FD0-879E-0F7F630D5AFB that needs processing
+lzma-broken.fd CANNOT an LZMA section that does not decode
+lzma-at-limit.fd NONE
+lzma-past-budget.fd CANNOT an LZMA section past the decode budget
+compression-none.fd NONE
+guided-no-processing.fd NONE
+both-beside-tiano.fd NONE
+depth-first.fd CANNOT a GUID-defined section with codec 3D532050-5CDA-4FD0-879E-0F7F630D5AFB that needs processing
+first-undecodable.fd CANNOT an LZMA section that does not decode

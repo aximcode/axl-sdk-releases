@@ -153,13 +153,13 @@ test_liveness_probe "${TLS_URL}/api/version" "after plain 2nd-server GET"
 
 # --- C. wss connect + clean close must not wedge the loop + liveness -----
 R=$(ws_exercise "/ws-console" close)
-echo "$R" | grep -q HANDSHAKE_OK && test_host_pass "wss /ws-console connect + clean close" \
+grep -q HANDSHAKE_OK <<< "$R" && test_host_pass "wss /ws-console connect + clean close" \
                                  || test_host_fail "wss /ws-console (got '$R')"
 test_liveness_probe "${TLS_URL}/api/version" "after WS connect/close (e90b87e4 wedge)"
 
 # --- D. wss broadcast burst over TLS must not desync the stream + liveness
 R=$(ws_exercise "/ws-burst" burst)
-echo "$R" | grep -q HANDSHAKE_OK && test_host_pass "wss /ws-burst connect + broadcast burst" \
+grep -q HANDSHAKE_OK <<< "$R" && test_host_pass "wss /ws-burst connect + broadcast burst" \
                                  || test_host_fail "wss /ws-burst (got '$R')"
 test_liveness_probe "${TLS_URL}/api/version" "after WS broadcast burst (4563aabf desync)"
 # And the plain server still answers after all the TLS/WS churn.

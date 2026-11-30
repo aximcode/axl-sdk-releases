@@ -854,11 +854,12 @@ test_ed25519_refusals(void)
    recording because the reasoning behind it was the confident kind. It
    asserted that msg_len == SIZE_MAX - 64 was "safe to run" since
    n == SIZE_MAX exactly does not wrap and the allocator would refuse
-   it. The allocator does not refuse it: axl_malloc's align_up() rounds
-   to a size_t boundary and itself wraps to 0 above SIZE_MAX - 7, so
-   axl_malloc(SIZE_MAX) returns a HEADER-SIZED buffer and reports
+   it. The allocator did not refuse it then: axl_malloc's align_up()
+   rounded to a size_t boundary and wrapped to 0 above SIZE_MAX - 7, so
+   axl_malloc(SIZE_MAX) returned a HEADER-SIZED buffer and reported
    success -- after which the copy corrupted the heap and the binary
-   stopped printing, taking the run from 50s to 122s. The guard is now
+   stopped printing, taking the run from 50s to 122s. (Since 2026-11-16
+   axl_malloc refuses anything over PTRDIFF_MAX.) The guard here is
    SIZE_MAX/2, well below anything either layer can mishandle.
 
    Every value below is refused BEFORE any allocation, so nothing here

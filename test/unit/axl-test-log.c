@@ -9,6 +9,7 @@
 #include <axl/axl-stream.h>
 #include <axl/axl-fs.h>
 #include <axl/axl-mem.h>
+#include "../../src/service/axl-service-internal.h"  /* _axl_service_log_append */
 
 AXL_LOG_DOMAIN("test");
 
@@ -823,6 +824,172 @@ test_axl_log_level_env(void)
 }
 
 // ---------------------------------------------------------------------------
+// Ring handlers: two rings in one image, a full table, real time
+// ---------------------------------------------------------------------------
+
+static void
+noop_handler(
+    int                level,
+    const char        *domain,
+    const char        *message,
+    const AxlRealtime *stamp,
+    void              *data
+    ) AXL_CB_NOEXCEPT
+{
+    (void)level; (void)domain; (void)message; (void)stamp; (void)data;
+}
+
+/* Freeing one of two attached rings leaves the OTHER receiving records.
+   free_first picks which ring is freed. */
+static void
+ring_pair_free_one(
+    bool free_first
+    )
+{
+    const char  *tag = free_first ? "ring pair (free first)" : "ring pair (free second)";
+    AxlLogRing  *a   = axl_log_ring_new(8, 64);
+    AxlLogRing  *b   = axl_log_ring_new(8, 64);
+    AxlLogEntry  e;
+    char         what[96];
+
+    axl_snprintf(what, sizeof(what), "%s: allocated", tag);
+    test_check(a != NULL && b != NULL, what);
+    if (a == NULL || b == NULL) {
+        axl_log_ring_free(a);
+        axl_log_ring_free(b);
+        return;
+    }
+    axl_snprintf(what, sizeof(what), "%s: both attach", tag);
+    test_check(axl_log_ring_attach(a) == AXL_OK && axl_log_ring_attach(b) == AXL_OK, what);
+
+    AxlLogRing *gone = free_first ? a : b;
+    AxlLogRing *kept = free_first ? b : a;
+    axl_log_ring_free(gone);
+    axl_log(AXL_LOG_INFO, "ring", "after");
+
+    axl_snprintf(what, sizeof(what), "%s: kept ring has exactly the new record", tag);
+    test_check(axl_log_ring_count(kept) == 1, what);
+    axl_snprintf(what, sizeof(what), "%s: kept ring's record is 'after'", tag);
+    test_check(axl_log_ring_get(kept, 0, &e) && axl_strcmp(e.message, "after") == 0, what);
+    axl_log_ring_free(kept);
+}
+
+static void
+test_ring_two_rings_free_first(void)
+{
+    ring_pair_free_one(true);
+}
+
+static void
+test_ring_two_rings_free_second(void)
+{
+    ring_pair_free_one(false);
+}
+
+/* A full handler table: attach says so, and the ring receives nothing. */
+static void
+test_ring_attach_full_table(void)
+{
+    AxlLogRing *ring  = axl_log_ring_new(8, 64);
+    int         tags[16];
+    size_t      added = 0;
+
+    test_check(ring != NULL, "ring full table: allocated");
+    if (ring == NULL) {
+        return;
+    }
+    while (added < 16 && axl_log_add_handler(noop_handler, &tags[added]) == AXL_OK) {
+        added++;
+    }
+    test_check(added > 0 && added < 16, "ring full table: table filled");
+    test_check(axl_log_ring_attach(ring) == AXL_ERR, "ring full table: attach returns AXL_ERR");
+    axl_log(AXL_LOG_INFO, "ring", "unseen");
+    test_check(axl_log_ring_count(ring) == 0, "ring full table: nothing reached the ring");
+    for (size_t i = 0; i < added; i++) {
+        axl_log_remove_handler(noop_handler);
+    }
+    axl_log_ring_free(ring);
+}
+
+static void
+test_ring_attach_null(void)
+{
+    test_check(axl_log_ring_attach(NULL) == AXL_ERR, "ring attach NULL: AXL_ERR");
+}
+
+/* Each entry keeps the record's real time, the same value on every read. */
+static void
+test_ring_realtime(void)
+{
+    AxlLogRing  *ring = axl_log_ring_new(8, 64);
+    AxlLogEntry  e1;
+    AxlLogEntry  e2;
+
+    test_check(ring != NULL, "ring realtime: allocated");
+    if (ring == NULL) {
+        return;
+    }
+    test_check(axl_log_ring_attach(ring) == AXL_OK, "ring realtime: attached");
+    axl_log(AXL_LOG_INFO, "ring", "stamped");
+    bool got1 = axl_log_ring_get(ring, 0, &e1);
+    test_check(got1 && e1.has_realtime, "ring realtime: entry has a real time");
+    test_check(got1 && e1.realtime.year >= 2020
+               && e1.realtime.month >= 1 && e1.realtime.month <= 12,
+               "ring realtime: plausible date");
+    bool got2 = axl_log_ring_get(ring, 0, &e2);
+    test_check(got2 && e2.realtime.second == e1.realtime.second
+               && e2.realtime.nanosecond == e1.realtime.nanosecond
+               && e2.realtime.day == e1.realtime.day,
+               "ring realtime: the same value on a second read");
+    axl_log_ring_free(ring);
+}
+
+/* A running service's log (src/service), its append: whole lines, the oldest dropped on a line start,
+   never more than the buffer. Exact bytes and lengths. */
+static void
+test_service_log_append(void)
+{
+    char   b[17];   /* cap 16, one guard byte */
+    size_t n;
+
+    axl_memset(b, '#', sizeof(b));
+    n = _axl_service_log_append(b, 16, 0, "a\n", 2);
+    test_check(n == 2 && axl_memcmp(b, "a\n", 2) == 0 && b[2] == '#',
+               "log append: into an empty buffer");
+
+    axl_memset(b, '#', sizeof(b));
+    axl_memcpy(b, "aaaa\nbbbb\n", 10);
+    n = _axl_service_log_append(b, 16, 10, "ccccc\n", 6);
+    test_check(n == 16 && axl_memcmp(b, "aaaa\nbbbb\nccccc\n", 16) == 0 && b[16] == '#',
+               "log append: a line that fits exactly drops nothing");
+
+    axl_memset(b, '#', sizeof(b));
+    axl_memcpy(b, "aaaa\nbbbb\ncccc\n", 15);
+    n = _axl_service_log_append(b, 16, 15, "dd\n", 3);
+    test_check(n == 8 && axl_memcmp(b, "cccc\ndd\n", 8) == 0 && b[16] == '#',
+               "log append: full, the older half goes, whole lines, newest kept");
+
+    axl_memset(b, '#', sizeof(b));
+    axl_memcpy(b, "xxxxxxxxxxxxxx\n", 15);
+    n = _axl_service_log_append(b, 16, 15, "y\n", 2);
+    test_check(n == 2 && axl_memcmp(b, "y\n", 2) == 0 && b[16] == '#',
+               "log append: no line start past the half, so everything older goes");
+
+    axl_memset(b, '#', sizeof(b));
+    axl_memcpy(b, "aa\n", 3);
+    n = _axl_service_log_append(b, 16, 3, "zzzzzzzzzzzzzzzzz\n", 18);
+    test_check(n == 3 && axl_memcmp(b, "aa\n", 3) == 0 && b[16] == '#',
+               "log append: a line longer than the buffer is not kept");
+
+    /* One append is one line: `gen` counts appends, so a message carrying
+       its own line breaks must not become two lines in the text. */
+    axl_memset(b, '#', sizeof(b));
+    n = _axl_service_log_append(b, 16, 0, "a\nb\r\nc\n", 7);
+    test_check(n == 7 && axl_memcmp(b, "a b  c\n", 7) == 0 && b[7] == '#',
+               "log append: a line's own breaks become spaces");
+}
+
+// ---------------------------------------------------------------------------
 // Entry Point
 // ---------------------------------------------------------------------------
 
@@ -840,6 +1007,12 @@ test_log_main(int argc, char **argv)
     test_ring_buffer();
     test_ring_overflow();
     test_ring_clear();
+    test_ring_two_rings_free_first();
+    test_ring_two_rings_free_second();
+    test_ring_attach_full_table();
+    test_ring_attach_null();
+    test_ring_realtime();
+    test_service_log_append();
     test_file_handler();
     test_serial_sink_contract();
     test_add_handler_overflow();

@@ -64,7 +64,7 @@ ECHO_PID=0
 python3 "$(dirname "$0")/tcp-echo-server.py" "$ECHO_HOST_PORT" &
 ECHO_PID=$!
 
-trap 'test_cleanup; [[ $ECHO_PID -gt 0 ]] && kill $ECHO_PID 2>/dev/null || true' EXIT
+axl_trap_exit 'test_cleanup; [[ $ECHO_PID -gt 0 ]] && kill $ECHO_PID 2>/dev/null || true'
 
 sleep 1
 echo "  TCP echo server PID: $ECHO_PID, port: $ECHO_HOST_PORT"

@@ -1,0 +1,30 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "mode": "split",
+        "executable": {
+            "filename": "/data/axlvmpool/firmware/edk2-stable202602/aarch64/code.fd",
+            "format": "raw"
+        },
+        "nvram-template": {
+            "filename": "/data/axlvmpool/firmware/edk2-stable202602/aarch64/vars.fd",
+            "format": "raw"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "aarch64",
+            "machines": [
+                "virt-*"
+            ]
+        }
+    ],
+    "features": [
+        "verbose-static"
+    ],
+    "tags": []
+}

@@ -308,7 +308,12 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
         if [[ -z "${AXL_TEST_CACHE:-}" ]]; then
             AXL_TEST_CACHE="$(mktemp -d)" || exit 1
             export AXL_TEST_CACHE
-            trap 'rm -rf "$AXL_TEST_CACHE"' EXIT
+            # axl_trap_exit (axl-trap.sh), not a bare trap: the walk below
+            # forks. Sourced only on this path, which runs build-products.sh as
+            # a command; sourced as a library it needs nothing from there.
+            # shellcheck source=../../../scripts/axl-trap.sh
+            source "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/axl-trap.sh" || exit 1
+            axl_trap_exit 'rm -rf "$AXL_TEST_CACHE"'
         fi
         declare -A _bp_all=()
         for _bp_t in "$@"; do

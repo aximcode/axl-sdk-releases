@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""classes-cases.py -- axlpool.classes: the classes file, on the host.
+"""classes-cases.py -- poolclient.classes: the classes file, on the host.
 
 Usage: classes-cases.py
 
@@ -16,10 +16,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration" / "lib"))
-from axlpool.classes import ClassError, ClassSet, load, loads  # noqa: E402
+from poolclient.classes import ClassError, ClassSet, load, loads  # noqa: E402
 from checks import Cases  # noqa: E402
 
-AGENT = Path("/agents/agent.efi")
 
 
 def refused(text: str) -> str:
@@ -41,20 +40,33 @@ def main() -> int:
     # ROM -- on X64, virtio-net on AARCH64), or the e1000/iPXE paths (the SNP
     # 15-frame limit test-http-throughput guards) go untested wherever the
     # pool serves. run-qemu.sh's own default is virtio-net.
-    for arch, args in (("X64", ("--bridges", "--nic-model", "e1000")), ("AARCH64", ("--bridges",))):
-        spec = repo.spec("standard", arch, AGENT)
+    for arch, args in (("X64", ("--bridges", "--no-ps2", "--nic-model", "e1000")),
+                       ("AARCH64", ("--bridges", "--no-ps2"))):
         c.check(f"the repo's classes.toml: `standard` resolves on {arch}, on the booted guest's NIC",
-                (spec.arch, spec.agent, spec.extra_args, spec.agent_latency),
-                (arch, AGENT, args, "always"))
+                (repo.machine_args("standard", arch), repo.get("standard").agent_latency),
+                (args, "window"))
     c.check("...and `unit` inherits it (X64 e1000)",
-            "e1000" in repo.spec("unit", "X64", AGENT).extra_args, True)
+            "e1000" in repo.machine_args("unit", "X64"), True)
+    c.check("the repo's `mount` class: plain's machine, with a mount of its own",
+            (repo.machine_args("mount", "X64"), repo.get("mount").mount, repo.get("plain").mount),
+            (("--no-ps2",), True, False))
 
     here = Path(__file__).resolve().parents[2]
     c.check("load(): the classes file's tree is where it sits (<tree>/test/pool/classes.toml)",
-            (repo.tree, repo.spec("standard", "X64", AGENT).tree), (here, here))
+            repo.tree, here)
     c.check("loads(): the tree is given",
-            loads("[class.a]\n", "t.toml", tree=Path("/trees/b")).spec("a", "X64", AGENT).tree,
+            loads("[class.a]\n", "t.toml", tree=Path("/trees/b")).tree,
             Path("/trees/b"))
+    # A FILE IN THE TREE: ${TREE} names the checkout the machine is made from
+    # (an EEPROM image the machine loads), in an arch's args too.
+    t = loads('[class.a]\nargs = ["mem-path=${TREE}/d/x.bin,size=1"]\n'
+              '[class.a.arch.X64]\nargs = ["${TREE}/y"]\n', "t.toml", tree=Path("/trees/b"))
+    c.check("${TREE} becomes the class file's tree, in args and an arch's args",
+            t.machine_args("a", "X64"), ("mem-path=/trees/b/d/x.bin,size=1", "/trees/b/y"))
+    c.check("...and the repo's spd_eeprom names the canned DDR4 blob in this tree",
+            [a for a in repo.machine_args("spd_eeprom", "X64") if "mem-path=" in a],
+            [f"memory-backend-file,id=spd_50,mem-path={here}/test/data/spd-ddr4-micron-8gb.bin,"
+             "size=4096,share=off,readonly=on"])
     s: ClassSet = loads('''
 [defaults]
 slots = 2
@@ -75,24 +87,52 @@ arches = ["X64"]
 args = ["--cpu", "Haswell"]
 keep = "lease"
 slots = 1
+
+[class.mnt]
+extends = "base"
+mount = true
+
+[class.mnt_child]
+extends = "mnt"
+
+[class.mnt_off]
+extends = "mnt"
+mount = false
+
+[class.tpm_child]
+extends = "mnt"
+tpm = true
 ''', "t.toml")
     c.check("a class's args, then its arch's",
-            (s.spec("base", "X64", AGENT).extra_args, s.spec("base", "AARCH64", AGENT).extra_args),
+            (s.machine_args("base", "X64"), s.machine_args("base", "AARCH64")),
             (("--bridges",), ("--bridges", "--cpu", "max")))
     c.check("extends appends to the parent's args",
-            s.spec("haswell", "X64", AGENT).extra_args, ("--bridges", "--cpu", "Haswell"))
+            s.machine_args("haswell", "X64"), ("--bridges", "--cpu", "Haswell"))
     h = s.get("haswell")
     b = s.get("base")
     c.check("defaults fill what a class leaves out; a class's own values win",
             ((b.slots, b.keep, b.reset), (h.slots, h.keep, h.reset)),
             ((2, "idle", "snapshot"), (1, "lease", "snapshot")))
-    c.check("names, sorted", s.names(), ["base", "haswell", "typing"])
-    c.check("machine_args: the run-qemu.sh options of a class on an arch (what spec() boots)",
+    c.check("names, sorted", s.names(), ["base", "haswell", "mnt", "mnt_child", "mnt_off", "tpm_child", "typing"])
+    # A class whose guests boot with the pool's swtpm-backed TPM 2.0
+    # (axlvmpool's `tpm = true`, DESIGN §11 item 53): no machine option either,
+    # inherited, a class's own value replacing its parent's.
+    c.check("tpm: defaults to false, a class's own value wins; not a machine option",
+            (b.tpm, s.get("mnt").tpm, s.get("tpm_child").tpm, s.machine_args("tpm_child", "X64")),
+            (False, False, True, ("--bridges",)))
+    # A class with a mount of its own (axlvmpool's `mount = true`, DESIGN §11
+    # item 51): no machine option, so its args are its parent's; inherited,
+    # a class's own value replacing its parent's.
+    c.check("mount: defaults to false, inherited, a class's own value wins; not a machine option",
+            (b.mount, s.get("mnt").mount, s.get("mnt_child").mount, s.get("mnt_off").mount,
+             s.machine_args("mnt", "X64")),
+            (False, True, True, False, ("--bridges",)))
+    c.check("machine_args: the run-qemu.sh options of a class on an arch (what a lease boots)",
             (s.machine_args("haswell", "X64"), s.machine_args("base", "AARCH64")),
             (("--bridges", "--cpu", "Haswell"), ("--bridges", "--cpu", "max")))
-    c.check("agent_latency: defaults to always, inherited, set per class",
-            (s.spec("base", "X64", AGENT).agent_latency, s.spec("typing", "X64", AGENT).agent_latency),
-            ("always", "firmware"))
+    c.check("agent_latency: defaults to window, inherited, set per class",
+            (s.get("base").agent_latency, s.get("typing").agent_latency),
+            ("window", "firmware"))
 
     # The guest RAM a class's machine takes, which the pool's memory cap
     # counts (pool.py mem_cap_mb): run-qemu.sh's default 512M unless its
@@ -117,17 +157,34 @@ args = ["--mem", "768M"]
 [class.mixed.arch.AARCH64]
 args = ["--mem", "1G"]
 ''', "m.toml")
-    c.check("ram_mb: run-qemu.sh's 512 by default; --mem in M or G; the last wins",
-            [m.spec(n, "X64", AGENT).ram_mb for n in ("plain", "big", "huge", "gig", "mixed")]
-            + [m.spec("mixed", "AARCH64", AGENT).ram_mb],
-            [512, 768, 2048, 1024, 768, 1024])
+    # (The guest RAM a --mem gives is the pool's to account for, axlvmpool's
+    # now: the loader checks only that each value is one run-qemu.sh takes.)
+    c.check("--mem in M or G loads; the last of several is what run-qemu.sh gets",
+            [m.machine_args(n, "X64")[-1:] for n in ("plain", "big", "huge", "gig")]
+            + [m.machine_args("mixed", "AARCH64")[-2:]],
+            [(), ("768M",), ("2G",), ("1G",), ("--mem", "1G")])
 
     for name, text, want in (
-        ("an unknown class", None, "t.toml: no class `nope` (known: base, haswell, typing)"),
+        ("an unknown class", None,
+         "t.toml: no class `nope` (known: base, haswell, mnt, mnt_child, mnt_off, tpm_child, typing)"),
         ("an arch the class excludes", None,
          "t.toml: class `haswell` is not for AARCH64 (arches: X64)"),
         ("an unknown key", '[class.a]\nargz = ["--bridges"]\n',
-         "t.toml: class `a`: unknown key `argz` (known: agent_latency, args, arch, arches, extends, keep, reset, slots)"),
+         "t.toml: class `a`: unknown key `argz` (known: agent_latency, args, arch, arches, extends, keep, mount, reset, slots, tpm)"),
+        ("a tpm that is not a boolean", '[class.a]\ntpm = 1\n',
+         "t.toml: class `a`: tpm must be true or false -- got `1`"),
+        ("a class whose args ask run-qemu.sh for a TPM", '[class.a]\nargs = ["--tpm"]\n',
+         "t.toml: class `a`: args name --tpm: a class's TPM is the pool's (tpm = true), never run-qemu.sh's"),
+        ("...or for its state", '[class.a]\ntpm = true\nargs = ["--tpm-state", "/x"]\n',
+         "t.toml: class `a`: args name --tpm-state: a class's TPM is the pool's (tpm = true), never run-qemu.sh's"),
+        ("a tpm class that names its own -tpmdev", '[class.a]\ntpm = true\nargs = ["--qemu-arg", "-tpmdev"]\n',
+         "t.toml: class `a`: tpm = true gives the guest the pool's TPM: its own `-tpmdev` would be a second one (drop it from args)"),
+        ("a mount that is not a boolean", '[class.a]\nmount = "yes"\n',
+         "t.toml: class `a`: mount must be true or false -- got `yes`"),
+        ("a mount on a class that is not reset between leases", '[class.a]\nmount = true\nreset = "reuse"\n',
+         "t.toml: class `a`: mount needs a reset that ends what the last lease left running "
+         "(snapshot or reset): with reset = \"reuse\" a program it left could write into the "
+         "next lease's mount"),
         ("a bad agent_latency", '[class.a]\nagent_latency = "fast"\n',
          "t.toml: class `a`: agent_latency must be one of always, window, firmware -- got `fast` "
          "(firmware for a class whose tests type on a USB keyboard: a 1 ms tick loses keys)"),
@@ -170,13 +227,23 @@ args = ["--mem", "1G"]
          "t.toml: class `a`: args: an arg may not contain a newline -- got 'a\\nb'"),
         ("a newline inside an arch's arg", '[class.a.arch.X64]\nargs = ["x\\ny"]\n',
          "t.toml: class `a`: arch.X64.args: an arg may not contain a newline -- got 'x\\ny'"),
+        ("a token other than ${TREE}", '[class.a]\nargs = ["${HOME}/x"]\n',
+         "t.toml: class `a`: args: the only token an arg may hold is ${TREE} -- got '${HOME}/x'"),
+        ("${TREE} in a tree with a comma", None,
+         "t.toml: class `a`: args: ${TREE} cannot name a tree with a comma in its path (/trees/a,b)"),
         ("not TOML at all", '[class.a\n',
          "t.toml: not valid TOML: Expected ']' at the end of a table declaration (at line 1, column 9)"),
     ):
-        if text is None:
+        if text is None and "comma" in name:
             try:
-                s.spec("nope" if "unknown class" in name else "haswell",
-                       "X64" if "unknown class" in name else "AARCH64", AGENT)
+                loads('[class.a]\nargs = ["${TREE}/x"]\n', "t.toml", tree=Path("/trees/a,b"))
+                got = "loaded"
+            except ClassError as e:
+                got = str(e)
+        elif text is None:
+            try:
+                s.machine_args("nope" if "unknown class" in name else "haswell",
+                               "X64" if "unknown class" in name else "AARCH64")
                 got = "resolved"
             except ClassError as e:
                 got = str(e)

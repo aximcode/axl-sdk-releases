@@ -48,7 +48,7 @@ cleanup() {
     rm -rf "$WORK"
     return 0
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
@@ -182,6 +182,24 @@ wait "$sl" 2>/dev/null
 kids=()
 real=$(report "$WORK/sleep.out")
 check "CONTROL: a sleeping process reads 0 ms run delay" "${real%% *}" "0"
+
+# run_delay_window_max_ms: the LARGEST one thread's growth, for a check
+# against one wall-clock interval -- under run_delay_window_ns's per-thread
+# rules. Fixed readings (tid delay_ns), so each figure is exact.
+b4=$'11 1000000000\n12 1000000000\n13 1000000000\n14 1000000000'
+a4=$'11 1300000000\n12 1300000000\n13 1300000000\n14 1300000000'
+check "max: four threads +300 ms each read 300 ms, not the sum" \
+    "$(run_delay_window_max_ms "$b4" "$a4")" "300"
+check "max: CONTROL -- the same window SUMMED reads 1200 ms" \
+    "$(run_delay_window_ms "$b4" "$a4")" "1200"
+check "max: a thread born inside the window counts from 0 (700 ms)" \
+    "$(run_delay_window_max_ms $'11 5000000\n' $'11 6000000\n99 700000000')" "700"
+check "max: a reused tid (counter went down) counts from 0 (40 ms)" \
+    "$(run_delay_window_max_ms $'11 900000000\n12 0' $'11 40000000\n12 10000000')" "40"
+check "max: a thread that exited, however large its counter, adds nothing (10 ms)" \
+    "$(run_delay_window_max_ms $'11 0\n12 9000000000' $'11 10000000')" "10"
+check "max: readings that share no thread are not measured (exit 1, nothing)" \
+    "$(run_delay_window_max_ms $'11 1' $'12 2'; echo "rc=$?")" "rc=1"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

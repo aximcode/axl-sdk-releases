@@ -70,7 +70,7 @@ fetch() {
 # silently mid-test.
 extract_field() {
     local body="$1" key="$2" v
-    v=$(echo "$body" | grep -oE "\"${key}\":[0-9]+" | head -1 | cut -d: -f2 || true)
+    v=$(grep -oE "\"${key}\":[0-9]+" <<< "$body" | sed -n 1p | cut -d: -f2 || true)
     echo "${v:-0}"
 }
 

@@ -98,7 +98,7 @@ if [[ ! -f "$DRIVER" || ! -f "$RESTORE_DRIVER" || ! -f "$WIDE_DRIVER" \
 fi
 
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 
 # Run one screenshot scenario and score it: run-qemu detects the driver's PE
@@ -138,7 +138,7 @@ run_scenario() {
             test_host_pass "[$label] no firmware fatals (ASSERT/DeadLoop/Bad Signature)"
         else
             test_host_fail "[$label] firmware fatals present:"
-            echo "$fatals" | head | sed 's/^/    /'
+            head <<< "$fatals" | sed 's/^/    /'
         fi
     else
         test_host_fail "[$label] run-qemu captured a debug log"

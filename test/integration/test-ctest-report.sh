@@ -12,10 +12,14 @@
 #                    registration and run-one.sh --retry: pass, fail, a
 #                    timeout, a 77 skip, a fail-then-pass flake
 #   prep-failed.xml  the prep fixture failing, its dependents Not Run
+#   pytest.xml       real pytest sessions with the axltest plugin, per node
+#                    and bundled (make-pytest-fixtures.sh)
 #
 # Exact output, line for line (CLAUDE.md: substrings lie).
 #
 # Usage: ./test/integration/test-ctest-report.sh
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -uo pipefail
 
@@ -25,7 +29,7 @@ R="$PROJECT_DIR/scripts/ctest-report.py"
 FX="$SCRIPT_DIR/fixtures/ctest-report"
 
 WORK="$(mktemp -d -t axl-ctreport.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 PASS=0
 FAIL=0
@@ -66,6 +70,65 @@ check "the failed fixture is named with its output, and its dependents read NOT 
 
 integration: 0 passed, 2 failed (X64)"
 check "...and exits 1" "$rc" "1"
+
+echo "=== runner: what the pool check said is said once, before the tests ==="
+# run-integration.sh keeps no pool decision of its own (docs/AXL-Test-Phase2-
+# Design.md §4.2.1): the registration's integration.pool fixture says which
+# pool the run has and why, and a run that PASSED it must still say so.
+pool_case() {   # pool_case OUTPUT -> stubs.xml with an integration.pool fixture that printed OUTPUT
+    sed -e '/<testcase name="integration.prep"/i\
+\t<testcase name="integration.pool" classname="integration.pool" time="0.1" status="run">\
+\t\t<properties>\
+\t\t\t<property name="cmake_labels" value="prep"/>\
+\t\t</properties>\
+\t\t<system-out>'"$1"'\
+</system-out>\
+\t</testcase>' "$FX/stubs.xml"
+}
+pool_case 'pool: none (no service at /x/y.sock) -- guest= tests boot' > "$WORK/pool-none.xml"
+check "a said reason is printed as it was said" \
+    "$(python3 "$R" runner --junit "$WORK/pool-none.xml" --arch X64 | head -2)" \
+"integration: pool: none (no service at /x/y.sock) -- guest= tests boot
+  test-cr-fail.sh FAIL 3s (after retry)"
+# lib/pool-check.sh's line names the service neutrally (`pool: service <id>
+# on <socket>`), whichever pool CLI answered; an older bare status line is
+# still named as the pool's.
+pool_case 'pool: service stub on stub.sock, agents: AARCH64 X64' > "$WORK/pool-ok.xml"
+check "a passing check's status line is the pool's, as said" \
+    "$(python3 "$R" runner --junit "$WORK/pool-ok.xml" --arch X64 | head -1)" \
+    "integration: pool: service stub on stub.sock, agents: AARCH64 X64"
+# The class keys (lib/pool-keys.sh, the integration.pool-keys fixture): what
+# it said follows the pool's line -- above all a "no class keys" reason, for
+# a run whose pooled tests are then all uncached.
+sed -e '/<testcase name="integration.prep"/i\
+\t<testcase name="integration.pool-keys" classname="integration.pool-keys" time="0.1" status="run">\
+\t\t<properties>\
+\t\t\t<property name="cmake_labels" value="prep"/>\
+\t\t</properties>\
+\t\t<system-out>pool: no class keys (X64, exit 1: axlpool class-keys: refused: bad-tree: x) -- pooled tests are not cached this run\
+</system-out>\
+\t</testcase>' "$WORK/pool-ok.xml" > "$WORK/pool-keys.xml"
+check "what the class-keys fixture said is printed, after the pool's line" \
+    "$(python3 "$R" runner --junit "$WORK/pool-keys.xml" --arch X64 | head -2)" \
+"integration: pool: service stub on stub.sock, agents: AARCH64 X64
+integration: pool: no class keys (X64, exit 1: axlpool class-keys: refused: bad-tree: x) -- pooled tests are not cached this run"
+# The guest= tests whose class the pool does not serve, booted
+# (integration.pool-unserved): said after the pool's lines.
+sed -e '/<testcase name="integration.prep"/i\
+\t<testcase name="integration.pool-unserved" classname="integration.pool-unserved" time="0.0" status="run">\
+\t\t<properties>\
+\t\t\t<property name="cmake_labels" value="prep"/>\
+\t\t</properties>\
+\t\t<system-out>pool: classes this pool does not serve, so booted: test-x-qemu (sshd_x)\
+</system-out>\
+\t</testcase>' "$WORK/pool-keys.xml" > "$WORK/pool-unserved.xml"
+check "what pool-unserved said is printed, after the class keys" \
+    "$(python3 "$R" runner --junit "$WORK/pool-unserved.xml" --arch X64 | head -3)" \
+"integration: pool: service stub on stub.sock, agents: AARCH64 X64
+integration: pool: no class keys (X64, exit 1: axlpool class-keys: refused: bad-tree: x) -- pooled tests are not cached this run
+integration: pool: classes this pool does not serve, so booted: test-x-qemu (sshd_x)"
+check "control: no pool fixture, no pool line" \
+    "$(python3 "$R" runner --junit "$FX/stubs.xml" --arch X64 | grep -c 'pool')" "0"
 
 echo "=== runner: ctest's verdict and the test's own line must agree ==="
 # A passing ctest status with a FAIL line (or a line missing altogether) is a
@@ -139,7 +202,7 @@ out=$(python3 "$R" runner --junit "$WORK/unjudged-only.xml" --arch X64); rc=$?
 check "nothing failed but something UNJUDGED: the headline says so" "$(tail -3 <<<"$out")" \
 "integration: 2 passed, 0 failed, 1 UNJUDGED (X64)
     unjudged: test-cr-skip.sh
-integration: NOT GREEN: UNJUDGED -- test-cr-skip.sh could not judge its timing bounds (the host starved its guest of CPU). Not a pass; re-run it on a quiet box."
+integration: NOT GREEN: UNJUDGED -- test-cr-skip.sh ran but reached no verdict (its UNJUDGED line says why: CPU starvation, or a package mirror that did not answer). Not a pass; re-run it once that has cleared."
 check "...and the runner exits 3" "$rc" "3"
 # An UNJUDGED line under a PASSING ctest status is a disagreement, like any.
 sed -e 's|<system-out>  test-cr-pass.sh PASS 0s|<system-out>  test-cr-pass.sh UNJUDGED 0s|' \
@@ -186,7 +249,75 @@ check "a requested test ctest never ran reads NOT RUN and counts as failed" "$ou
 "  test-cr-gone.sh NOT RUN (ctest never ran it -- not registered?)
 integration: 3 passed, 3 failed, 1 SKIPPED (X64)"
 
+echo "=== runner: pytest tests, by their CTest names (docs/AXL-Test-Phase2-Design.md §4.2.3) ==="
+# pytest.xml: real pytest sessions with the axltest plugin, registered as
+# AxlPytest.cmake registers them -- six per-node tests and two bundles
+# (fixtures/ctest-report/make-pytest-fixtures.sh). The plugin prints one
+# `  <ctest-name> WORD <n>s` line per CTest test; the name is the CTest name
+# itself, brackets and `::` included.
+PE="    --- pytest.test_cr.py::test_fail failure (last 25 lines) ---
+    | >   def test_fail(): assert False, \"boom\"
+    |                      ^^^^^^^^^^^^^^^^^^^^
+    | E   AssertionError: boom
+    | E   assert False
+    |
+    | test_cr.py:6: AssertionError
+    --- end pytest.test_cr.py::test_fail ---"
+out=$(python3 "$R" runner --junit "$FX/pytest.xml" --arch X64); rc=$?
+check "each pytest test's own line, a bundle's and a node's apart, a failure's excerpt under it" "$out" \
+"  pytest.test_cr.py FAIL 0s (1 of 6 failed: test_fail)
+$PE
+  pytest.test_cr.py::test_fail FAIL 0s (after retry)
+$PE
+  pytest.test_cr.py::test_flaky PASS 0s (retry; attempt 1 failed)
+  pytest.test_cr.py::test_pass PASS 0s
+  pytest.test_cr.py::test_skip SKIP 0s (SKIP: no widget here)
+  pytest.test_cr.py::test_tool[grep_match] PASS 0s
+  pytest.test_cr.py::test_unjudged UNJUDGED 0s (after retry; UNJUDGED: 1 timing bound missed while starved)
+  pytest.test_ok.py PASS 0s (1 passed, 1 skipped)
+
+integration: 5 passed, 2 failed, 1 SKIPPED, 1 UNJUDGED (X64)
+    skipped: pytest.test_cr.py::test_skip
+    unjudged: pytest.test_cr.py::test_unjudged"
+check "...and exits 1" "$rc" "1"
+sed -e 's|  pytest.test_cr.py::test_pass PASS 0s|  pytest.test_cr.py::test_pass CACHED 0s (inputs identical to its last green run: run-1/pytest.test_cr.py::test_pass.log)|' \
+    "$FX/pytest.xml" > "$WORK/py-cached.xml"
+out=$(python3 "$R" runner --junit "$WORK/py-cached.xml" --arch X64 | grep -E 'test_pass|^integration:')
+check "a pytest CACHED line is shown and counted as passed" "$out" \
+"  pytest.test_cr.py::test_pass CACHED 0s (inputs identical to its last green run: run-1/pytest.test_cr.py::test_pass.log)
+integration: 5 passed, 2 failed, 1 SKIPPED, 1 UNJUDGED (X64)"
+sed -e 's|  pytest.test_cr.py::test_pass PASS 0s|  pytest.test_cr.py::test_pass FAIL 0s|' \
+    "$FX/pytest.xml" > "$WORK/py-disagree.xml"
+out=$(python3 "$R" runner --junit "$WORK/py-disagree.xml" --arch X64 | grep 'test_pass')
+check "a pytest FAIL line under ctest's pass is a disagreement: FAIL, saying both" "$out" \
+"  pytest.test_cr.py::test_pass FAIL (ctest: passed; the test's own line: pytest.test_cr.py::test_pass FAIL 0s)"
+# A bundle's name is a prefix of each node's: neither may stand for the other.
+sed -e 's|  pytest.test_cr.py FAIL 0s (1 of 6 failed: test_fail)|  pytest.test_cr.py::test_fail FAIL 0s|' \
+    "$FX/pytest.xml" > "$WORK/py-prefix.xml"
+out=$(python3 "$R" runner --junit "$WORK/py-prefix.xml" --arch X64 | grep '^  pytest.test_cr.py ')
+check "a node's line in a bundle's output is not the bundle's line" "$out" \
+"  pytest.test_cr.py FAIL (ctest: failed; the test printed no result line)"
+sed -e 's|  pytest.test_cr.py::test_pass PASS 0s|  pytest.test_cr.py::test_pass_more PASS 0s|' \
+    "$FX/pytest.xml" > "$WORK/py-longer.xml"
+out=$(python3 "$R" runner --junit "$WORK/py-longer.xml" --arch X64 | grep 'test_pass')
+check "a longer name's line is not this test's" "$out" \
+"  pytest.test_cr.py::test_pass FAIL (ctest: passed; the test printed no result line)"
+for v in "pytest.test_cr.py::test_pass|PASS|0" "pytest.test_cr.py::test_tool[grep_match]|PASS|0" \
+         "pytest.test_cr.py::test_unjudged|UNJUDGED|1" "pytest.test_cr.py::test_skip|SKIP|1" \
+         "pytest.test_cr.py|FAIL|1" "pytest.test_ok.py|PASS|0" "pytest.test_gone.py|MISSING|1"; do
+    IFS='|' read -r t want wrc <<<"$v"
+    out=$(python3 "$R" verdict --junit "$FX/pytest.xml" --test "$t"); rc=$?
+    check "verdict $t -> $want, exit $wrc" "$out|$rc" "$want|$wrc"
+done
+out=$(python3 "$R" unjudged --junit "$FX/pytest.xml"); rc=$?
+check "unjudged names a pytest test by its CTest name" "$out|$rc" "pytest.test_cr.py::test_unjudged|0"
+printf '%s\n' pytest.test_cr.py::test_pass 'pytest.test_cr.py::test_gone' > "$WORK/py-expect"
+out=$(python3 "$R" runner --junit "$FX/pytest.xml" --arch X64 --expect "$WORK/py-expect" | grep 'test_gone')
+check "a requested pytest test ctest never ran reads NOT RUN" "$out" \
+"  pytest.test_cr.py::test_gone NOT RUN (ctest never ran it -- not registered?)"
+
 echo "=== verify: the table, from the three runs' JUnit files ==="
+
 # verify-*.xml come from real ctest runs of stand-in tests
 # (fixtures/ctest-report/make-verify-fixtures.sh): the one-boot unit run (a
 # full verify), the unit binaries and their ratchet (--apps), the gates (one
@@ -196,6 +327,48 @@ echo "qloop-verdict: AxlTestLoop alone on x64 (quiet slot): 173 passed, 0 failed
 vr() {   # vr ARGS... -> output, then "rc=N"
     python3 "$R" verify --logs /logs/here --known-apps 2 "$@" 2>&1; echo "rc=$?"
 }
+# THE tests JOB (docs/AXL-Test-Phase2-Design.md §4.6, S12): the integration
+# and pytest tests `verify.sh --affected` runs in each tree, judged as the
+# runner judges them (each test's own line, ctest's status the cross-check):
+# a failure names each test (an aa64 one as such), an UNJUDGED one is the
+# verdict's exit 3, a green row counts them.
+FX2="$(dirname "$0")/fixtures/ctest-report"
+keep() {   # keep FILE NAME... -> FILE with only the testcases NAME... (and its fixtures)
+    python3 - "$@" <<'PY'
+import sys, xml.etree.ElementTree as ET
+src, names = sys.argv[1], set(sys.argv[2:])
+tree = ET.parse(src)
+for suite in tree.getroot().iter("testsuite"):
+    for tc in list(suite.findall("testcase")):
+        if tc.get("name", "").startswith(("integration.", "pytest.")) and tc.get("name") not in names:
+            suite.remove(tc)
+tree.write(sys.stdout, encoding="unicode")
+PY
+}
+trow() { grep -E '^tests ' <<< "$1" | sed -E 's/^(tests +[^ ]+ +)[0-9]+s /\1Ns /'; }
+out=$(vr --jobs tests --x64 "$FX2/stubs.xml" --aa64 "$FX2/pytest.xml")
+check "tests: a failure in either tree is named, aa64's as one, and the run FAILED" \
+    "$(trow "$out")|$(tail -2 <<< "$out" | paste -sd'|')" \
+    "tests    1       Ns FAILED: test-cr-fail.sh test-cr-hang.sh aa64:pytest.test_cr.py aa64:pytest.test_cr.py::test_fail|SOMETHING FAILED|rc=1"
+keep "$FX2/pytest.xml" pytest.test_cr.py::test_pass pytest.test_cr.py::test_unjudged pytest.test_ok.py > "$WORK/t-unj.xml"
+keep "$FX2/stubs.xml" integration.test-cr-pass integration.test-cr-skip > "$WORK/t-green.xml"
+out=$(vr --jobs tests --x64 "$WORK/t-green.xml" --aa64 "$WORK/t-unj.xml")
+check "tests: an UNJUDGED test is neither green nor red -- exit 3, named" \
+    "$(trow "$out")|$(tail -2 <<< "$out" | paste -sd'|')" \
+    "tests    UNJ      Ns 4 passed, 1 skipped, 1 UNJUDGED: aa64:pytest.test_cr.py::test_unjudged|NOT GREEN: UNJUDGED -- tests: aa64:pytest.test_cr.py::test_unjudged ran but reached no verdict (its UNJUDGED line says why). Re-run it once that has cleared.|rc=3"
+out=$(vr --jobs tests --x64 "$WORK/t-green.xml")
+check "tests: green counts what passed and skipped" "$(trow "$out")|$(tail -1 <<< "$out")" \
+    "tests    0        Ns 2 passed, 1 skipped|rc=0"
+printf '%s\n' integration.test-cr-pass integration.test-cr-skip integration.test-cr-gone > "$WORK/t-expect.txt"
+out=$(vr --jobs tests --x64 "$WORK/t-green.xml" --expect-x64 "$WORK/t-expect.txt")
+check "tests: a selected test ctest never ran is NOT RUN, not one fewer green" "$(trow "$out")|$(tail -1 <<< "$out")" \
+    "tests    1        Ns FAILED: test-cr-gone.sh (ctest never ran it)|rc=1"
+out=$(vr --jobs tests,qloop --x64 "$WORK/t-green.xml" --aa64 "$WORK/t-unj.xml" --qloop "$FX/verify-qloop-unjudged.xml" --qloop-verdict "$V")
+check "tests and qloop both UNJUDGED: the verdict names both" "$(tail -2 <<< "$out" | sed -n 1p)" \
+    "NOT GREEN: UNJUDGED -- tests: aa64:pytest.test_cr.py::test_unjudged ran but reached no verdict (its UNJUDGED line says why). Re-run it once that has cleared; qloop: $(sed 's/^qloop-verdict: //' "$V"). Re-run --only=qloop on a quiet box."
+out=$(vr --jobs tests --x64 "$FX/verify-x64.xml")
+check "tests: a run that held none of them is not a pass" "$(trow "$out")|$(tail -1 <<< "$out")" \
+    "tests    1        Ns FAILED: no integration or pytest test ran|rc=1"
 ALL=(--jobs x64,aa64,lint,gates,imggates,qloop,docs --x64 "$FX/verify-x64.xml" --aa64 "$FX/verify-aa64.xml")
 out=$(vr "${ALL[@]}" --qloop "$FX/verify-qloop-judged.xml" --qloop-verdict "$V")
 check "every job green: the table, the cross-arch line, ALL GREEN" "$out" \
@@ -210,6 +383,14 @@ docs     0        0s 0 warnings/errors
 cross-arch: both 14908  OK
 ALL GREEN
 rc=0"
+# A gate that passes can still WARN (check-test-est's est drift): the row names
+# it, or no one reads it -- verify shows a passing gate's output nowhere else.
+sed 's/>check-a: clean$/>check-a: clean\ncheck-a: WARN -- 1 test(s) take over twice their est=/' \
+    "$FX/verify-x64.xml" > "$WORK/verify-x64-warn.xml"
+out=$(vr --jobs gates --x64 "$WORK/verify-x64-warn.xml" --aa64 "$FX/verify-aa64.xml")
+check "a passing gate's WARN line is named on the gates row, still green" \
+    "$(grep '^gates' <<< "$out")|$(tail -1 <<< "$out")" \
+    "gates    0        0s 2 gate(s) clean; WARN from gate.check-a (its log has why)|rc=0"
 out=$(vr --jobs x64,aa64,gates --x64 "$FX/verify-x64-failed.xml" --aa64 "$FX/verify-aa64.xml")
 check "a failure names the failed tests, keeps the logs, says SOMETHING FAILED" "$out" \
 "JOB      RC     TIME DETAIL
@@ -233,14 +414,23 @@ check "a one-boot run that passed but left no Results line is a FAIL, not green"
 "x64      1        0s FAILED: unit.one-boot printed no Results line (its output cut short by --test-output-size?)
 rc=1"
 out=$(vr --jobs x64,aa64 --apps AxlTestB --x64 "$FX/verify-x64-apps.xml" --aa64 "$FX/verify-aa64-apps.xml")
-check "--apps: the subset, compared; the ratchet and the budget NOT applied, and said so" "$out" \
+check "--apps: the subset, compared, each binary held to its own floor; the total ratchet and the budget NOT applied, and said so" "$out" \
 "JOB      RC     TIME DETAIL
-x64      0        0s 1 of 1 --apps unit binaries passed (the ratchet and the wall-clock budget do not judge a subset)
-aa64     0        0s 1 of 1 --apps unit binaries passed (the ratchet and the wall-clock budget do not judge a subset)
+x64      0        0s 1 of 1 --apps unit binaries passed (1 of 1 binaries run held their own floors; the total ratchet and the wall-clock budget do not judge a subset)
+aa64     0        0s 1 of 1 --apps unit binaries passed (1 of 1 binaries run held their own floors; the total ratchet and the wall-clock budget do not judge a subset)
 cross-arch: both 5  OK (--apps subset only: AxlTestB -- NOT the full suite)
-apps: PARTIAL -- x64/aa64 ran ONLY AxlTestB, not all 2 unit binaries. The ratchet and the wall-clock budget were NOT applied, and .last-pass-count was NOT written.
-ALL GREEN (partial run -- NOT RUN: lint gates imggates qloop docs; the unit binaries other than AxlTestB; the ratchet and the wall-clock budget (.last-pass-count NOT written))
+apps: PARTIAL -- x64/aa64 ran ONLY AxlTestB, not all 2 unit binaries. The total ratchet and the wall-clock budget were NOT applied, and no baseline was written; each row says what the per-binary floors (.last-pass-counts) judged.
+ALL GREEN (partial run -- NOT RUN: lint gates imggates qloop docs; the unit binaries other than AxlTestB; the total ratchet and the wall-clock budget (no baseline written))
 rc=0"
+out=$(vr --jobs x64,aa64 --apps AxlTestB --x64 "$FX/verify-x64-apps-belowfloor.xml" --aa64 "$FX/verify-aa64-apps.xml" | grep -E '^(x64 |rc=)')
+check "--apps with a binary below its own floor: the row fails and quotes the floor" "$out" \
+"x64      1        0s FAILED: unit.ratchet -- FAIL: unit-ratchet: AxlTestB: 5 < floor 6
+rc=1"
+out=$(vr --jobs x64,aa64 --apps AxlTestB --x64 "$FX/verify-x64-apps-nofloors.xml" --aa64 "$FX/verify-aa64-apps-nofloors.xml" | grep -E '^(x64|aa64|apps:) ')
+check "--apps with NO floors file: the rows say no binary was judged, and nothing claims a floor held" "$out" \
+"x64      0        0s 1 of 1 --apps unit binaries passed (no floors file (/t/.last-pass-counts) -- no binary judged; the total ratchet and the wall-clock budget do not judge a subset)
+aa64     0        0s 1 of 1 --apps unit binaries passed (no floors file (/t/.last-pass-counts) -- no binary judged; the total ratchet and the wall-clock budget do not judge a subset)
+apps: PARTIAL -- x64/aa64 ran ONLY AxlTestB, not all 2 unit binaries. The total ratchet and the wall-clock budget were NOT applied, and no baseline was written; each row says what the per-binary floors (.last-pass-counts) judged."
 out=$(vr --jobs x64,aa64 --x64 "$FX/verify-x64-pooled.xml" --aa64 "$FX/verify-aa64-pooled.xml")
 check "a full POOLED run: the ratchet AND its budget verdict, judged or not, in the row" "$out" \
 "JOB      RC     TIME DETAIL
@@ -259,7 +449,7 @@ check "...a ratchet that printed NO budget line: unjudged, said -- never silentl
 rc=0"
 out=$(vr --jobs x64,aa64 --apps AxlTestA,AxlTestB --x64 "$FX/verify-x64-apps-whole.xml" --aa64 "$FX/verify-aa64-pooled.xml" | tail -2 | head -1)
 check "...--apps naming every binary: the --apps note covers the budget, said ONCE" \
-    "$(grep -c 'the x64 unit budget' <<< "$out") $(grep -c 'the ratchet and the wall-clock budget' <<< "$out")" "0 1"
+    "$(grep -c 'the x64 unit budget' <<< "$out") $(grep -c 'the total ratchet and the wall-clock budget' <<< "$out")" "0 1"
 out=$(vr --jobs x64,aa64 --x64 "$FX/verify-x64-pooled-over.xml" --aa64 "$FX/verify-aa64-pooled.xml" | grep -E '^x64|^rc=')
 check "...OVER budget: the failed ratchet's row quotes its FAIL line" "$out" \
 "x64      1        0s FAILED: unit.ratchet -- FAIL: unit budget: 120.0 s of pooled guest time across 2 binaries is over the 110 s budget
@@ -269,6 +459,25 @@ check "...a full pooled run whose ratchet judged no whole run is a FAIL, not '2 
 "x64      1        0s FAILED: the ratchet did not judge a whole run -- PARTIAL: 1 of 2 unit binaries left a count this run (the others did not run, or failed before reporting); the ratchet judges only a whole run
 SOMETHING FAILED
 rc=1"
+# The unit-mp pass rides on the x64 row: green, a note after the unit detail;
+# red, the row fails naming it -- a test the row cannot see cannot fail it.
+out=$(vr --jobs x64,aa64 --x64 "$FX/verify-x64-pooled-mp.xml" --aa64 "$FX/verify-aa64-pooled.xml" | grep -E '^x64|^cross-arch|^rc=')
+check "the unit-mp pass, green: its binaries and its balance on the x64 row" "$out" \
+"x64      0        0s unit ratchet: 10 assertions across 2 binaries (baseline 10; 0 red); unit budget: 61.2 s of pooled guest time across 2 binaries (budget 110 s); unit-mp: 2 binaries passed on 4 vCPUs (2 of 2 binaries count the same on one vCPU and four)
+cross-arch: both 10  OK
+rc=0"
+out=$(vr --jobs x64,aa64 --x64 "$FX/verify-x64-pooled-mp-failed.xml" --aa64 "$FX/verify-aa64-pooled.xml" | grep -E '^x64|^rc=')
+check "...a unit-mp binary RED: the row fails and names it" "$out" \
+"x64      1        0s FAILED: unit-mp: AxlTestTask
+rc=1"
+out=$(vr --jobs x64,aa64 --x64 "$FX/verify-x64-pooled-mp-unbalanced.xml" --aa64 "$FX/verify-aa64-pooled.xml" | grep -E '^x64|^rc=')
+check "...the counts diverging between one vCPU and four: the balance fails the row" "$out" \
+"x64      1        0s FAILED: unit-mp: balance
+rc=1"
+out=$(vr --jobs x64 --x64 "$FX/verify-x64-mp-uncompared.xml" | grep -E '^x64|^rc=')
+check "...beside a one-boot run: passed, the balance NOT judged, and said" "$out" \
+"x64      0        0s 14824 passed, 0 failed, 12 group(s) SKIPPED (84 assertions) (X64) in 105.504s; unit-mp: 2 binaries passed on 4 vCPUs (count balance not judged (SKIP: no binary had a one-vCPU count to compare with this run))
+rc=0"
 out=$(vr --jobs x64,aa64 --apps AxlTestB --x64 "$FX/verify-x64-apps.xml" --aa64 "$FX/verify-aa64-apps-diverged.xml" | grep -E '^cross-arch|^rc=')
 check "--apps: a per-binary divergence names the binary" "$out" \
 "cross-arch: MISMATCH x64=5 aa64=4 (AxlTestB: x64 5, aa64 4)
@@ -321,10 +530,61 @@ out=$(vr --jobs gates --x64 "$FX/verify-x64.xml" | grep -E '^ALL GREEN')
 check "a partial run names what it did NOT run" "$out" \
 "ALL GREEN (partial run -- NOT RUN: x64 aa64 lint imggates qloop docs)"
 
+echo "=== verify: a setup fixture that failed is the cause, not 'FAILED: <every name>' ==="
+# Observed 2026-11-14: a stale stage failed integration.prep, and the table read
+# `FAILED: unit.AxlTestMem unit.AxlTestString ...` (all 50, 0 s) per arch, every
+# image gate FAILED, and `cross-arch: MISMATCH x64=? aa64=?` -- the cause was
+# only in the ctest log. The rows that were never run say WHY, quoting the
+# fixture's first `***` line; the cross-arch line says it could not compare.
+out=$(vr --jobs x64,aa64,lint,gates,imggates,docs \
+         --x64 "$FX/verify-x64-prep-failed.xml" --aa64 "$FX/verify-aa64-prep-failed.xml" \
+         --ctest-rc x64=8 --ctest-rc aa64=8)
+check "a failed prep: each job it blocked reads NOT RUN with the prep's cause; what ran is judged as before" "$out" \
+"JOB      RC     TIME DETAIL
+x64      1        0s NOT RUN: prep failed -- STAGED SDK IS STALE — run: ./scripts/install.sh --arch all --cpp (3 tests not run)
+aa64     1        0s NOT RUN: prep failed -- STAGED SDK IS STALE — run: ./scripts/install.sh --arch all --cpp (3 tests not run)
+lint     0        0s lint: clean (clang-tidy over the x64-lint preset)
+gates    0        0s 1 gate(s) clean
+imggates 1        0s NOT RUN: prep failed -- STAGED SDK IS STALE — run: ./scripts/install.sh --arch all --cpp (2 tests not run)
+docs     0        0s 0 warnings/errors
+cross-arch: not compared -- prep failed on x64 and aa64, so no unit test ran
+logs: /logs/here
+SOMETHING FAILED
+rc=1"
+out=$(vr --jobs x64 --x64 "$FX/verify-x64-prep-failed-mp.xml" | grep -E '^x64|^rc=')
+check "...the unit-mp pass behind the same prep: counted with the units it was withheld with" "$out" \
+"x64      1        0s NOT RUN: prep failed -- STAGED SDK IS STALE — run: ./scripts/install.sh --arch all --cpp (5 tests not run)
+rc=1"
+out=$(vr --jobs x64,aa64 --x64 "$FX/verify-x64-oneboot-prep-failed.xml" \
+         --aa64 "$FX/verify-aa64-oneboot-prep-failed.xml" | grep -E '^x64|^aa64|^cross-arch|^rc=')
+check "...ANY cause: the one-boot run behind a failed build, and a prep with no *** line (its last line)" "$out" \
+"x64      1        0s NOT RUN: prep failed -- pre-build FAILED — see /logs/_prebuild.log (1 test not run)
+aa64     1        0s NOT RUN: prep failed -- suite-prep.sh: line 9: syntax error (1 test not run)
+cross-arch: not compared -- prep failed on x64 and aa64, so no unit test ran
+rc=1"
+out=$(vr --jobs x64,aa64 --x64 "$FX/verify-x64-prep-failed.xml" --aa64 "$FX/verify-aa64.xml" | grep -E '^cross-arch|^rc=')
+check "...ONE arch blocked: the cross-arch line names that one" "$out" \
+"cross-arch: not compared -- prep failed on x64, so no unit test ran
+rc=1"
+# A job over both trees: withheld in one, a gate that RAN and FAILED in the
+# other -- the failure must not hide behind the NOT RUN cause.
+out=$(vr --jobs imggates --x64 "$FX/verify-x64-prep-failed.xml" --aa64 "$FX/verify-aa64-imggate-failed.xml" | grep -E '^imggates|^rc=')
+check "...one tree withheld, the other's gate FAILED: both named, the failure with its tree" "$out" \
+"imggates 1        0s NOT RUN: prep failed -- STAGED SDK IS STALE — run: ./scripts/install.sh --arch all --cpp (1 test not run); also FAILED: aa64:check-img
+rc=1"
+out=$(vr --jobs imggates --x64 "$FX/verify-x64-prep-failed.xml" --aa64 "$FX/verify-aa64-prep-failed-build.xml" | grep -E '^imggates|^rc=')
+check "...both trees withheld for DIFFERENT causes: each named, aa64's marked as aa64's" "$out" \
+"imggates 1        0s NOT RUN: prep failed -- STAGED SDK IS STALE — run: ./scripts/install.sh --arch all --cpp; aa64:prep failed -- pre-build FAILED — see /logs/_prebuild.log (2 tests not run)
+rc=1"
+out=$(vr --jobs qloop --qloop "$FX/verify-qloop-pool-failed.xml" --qloop-verdict "$V" | grep -E '^qloop|^rc=')
+check "...not only the prep: a failed pool check names itself as the quiet slot's cause" "$out" \
+"qloop    1        0s NOT RUN: integration.pool failed -- pool: unavailable (axlpool: no pool service) -- AXL_IT_POOL=1 asked for one (1 test not run)
+rc=1"
+
 echo "=== refusals ==="
 o=$(python3 "$R" verify --jobs make --x64 "$FX/verify-x64.xml" 2>&1); rc=$?
 check "an unknown job (make, before 5.0.0's rename) is exit 2, not a green partial run" "$rc $o" \
-    "2 ctest-report: unknown job(s) make (known: x64 aa64 lint gates imggates qloop docs)"
+    "2 ctest-report: unknown job(s) make (known: x64 aa64 lint gates imggates qloop docs tests)"
 python3 "$R" runner --junit "$WORK/no-such.xml" --arch X64 > "$WORK/o" 2>&1; rc=$?
 check "an unreadable JUnit file is exit 2, named" "$rc $(grep -c 'cannot read' "$WORK/o")" "2 1"
 printf '<testsuite name="(empty)" tests="0"></testsuite>\n' > "$WORK/empty.xml"

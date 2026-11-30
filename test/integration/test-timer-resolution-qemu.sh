@@ -15,8 +15,15 @@
 #      by the next one, which the per-image token and the recorded load
 #      address handle; nothing here forces the firmware to reuse it.)
 #   5. a tick changed behind AXL's back is left alone by the last end
+#   6. a relax (axl_timer_resolution_relax) an image exits holding ends
+#      with it: 10 ms behind it
+#   7. a child's begin overrides the parent's relax while the child holds
+#      it; the relax applies again when the child ends, and the parent's
+#      end restores 10 ms
 #
 # Usage: ./test/integration/test-timer-resolution-qemu.sh [--arch X64|AARCH64]
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -uo pipefail
 
@@ -37,7 +44,7 @@ NATIVE="${_NATIVE[$TEST_ARCH]:-x64}"
 "$PROJECT_DIR/scripts/axl-build.sh" ARCH="$NATIVE" timer-res-selftest 2>&1 | tail -1
 PREFIX="$("$PROJECT_DIR/scripts/build-prefix.sh" --abs "$NATIVE")"
 
-WORK="$(mktemp -d -t axl-timerres.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-timerres.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 # Named relatively (the Shell's current directory: the boot disk's root, or a
 # pooled run's own directory), with no command echo -- so the script runs on a
 # leased guest too (run-qemu.sh's pooled mode). The class's agent leaves the
@@ -55,6 +62,10 @@ $T raw-exit 1000
 $T period
 $T prune 5000
 $T foreign 5000
+$T period
+$T relax-hold 50000
+$T period
+$T relax-child 50000 $T
 $T period
 EOF
 
@@ -77,6 +88,13 @@ GRANTED=5000
 END rc=0 PERIOD=10000
 GRANTED=5000
 END rc=0 PERIOD=2000
+PERIOD=10000
+GRANTED=50000
+PERIOD=10000
+GRANTED=50000
+GRANTED=1000
+CHILD-DONE PERIOD=50000
+END rc=0 PERIOD=10000
 PERIOD=10000
 EOF
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs=podman,dpkg-deb,rpmbuild est=120 cpu=2 local-only=0 guest=none
+# test-meta: arch=x64 needs=podman,dpkg-deb,rpmbuild,rpmsign,gpg est=120 cpu=2 local-only=0 guest=none
 # guest=none: it boots no firmware -- the qemu-* names in it are the package
 # dependencies it checks, and its containers only install packages.
 # test-meta: builds=ARCH=x64,BUILD=RELEASE,sdk
@@ -36,7 +36,7 @@ WORK="$(mktemp -d)"
 # shellcheck source=/dev/null
 source "$(dirname "$0")/lib/podman-run.sh"
 podman_owned_init
-trap 'podman_owned_cleanup; rm -rf "$WORK"' EXIT
+axl_trap_exit 'podman_owned_cleanup; rm -rf "$WORK"'
 
 command -v podman >/dev/null 2>&1 \
     || { echo "SKIP: podman not available -- the packages are installed in containers"; exit 0; }
@@ -163,6 +163,23 @@ r_newer="$(rpm_fake "axl-sdk-$FAKE_V" "$FAKE_V" "axl-sdk < 4.5" "$WORK/frpm/newe
 cp "$r_newer" "$WORK/pkgs-rpm/newer.rpm"; cp "$r_old" "$WORK/pkgs-rpm/old.rpm"
 cp "$RPM" "$WORK/pkgs-rpm/new.rpm"
 test_host_pass "fixture packages built (axl-sdk-$FAKE_V, axl-sdk 4.4.0)"
+# SIGNED, as a release's are (scripts/sign-rpm.sh, the one copy of how):
+# rpm 6 (Fedora 45) refuses an unsigned package outright, so every install
+# below runs with the signature check on and passes only because the public
+# key was imported first. A throwaway key here; the release's key in CI.
+mkdir -m 0700 "$WORK/gpg"
+if GNUPGHOME="$WORK/gpg" gpg --batch --pinentry-mode loopback --passphrase t \
+        --quick-gen-key "axl-sdk test signing <test@invalid>" rsa2048 sign 1d > /dev/null 2>&1 \
+    && GNUPGHOME="$WORK/gpg" gpg --batch --armor --export > "$WORK/pkgs-rpm/RPM-GPG-KEY-axl-sdk" 2>/dev/null \
+    && AXL_RPM_SIGNING_KEY="$(GNUPGHOME="$WORK/gpg" gpg --batch --pinentry-mode loopback --passphrase t --armor --export-secret-keys 2>/dev/null)" \
+       AXL_RPM_SIGNING_PASSPHRASE=t \
+       "$PROJECT_DIR/scripts/sign-rpm.sh" --public "$WORK/pkgs-rpm/RPM-GPG-KEY-axl-sdk" \
+           "$WORK/pkgs-rpm/new.rpm" "$WORK/pkgs-rpm/newer.rpm" "$WORK/pkgs-rpm/old.rpm" > "$WORK/sign.log" 2>&1; then
+    test_host_pass "the .rpms are signed (scripts/sign-rpm.sh, a throwaway key)"
+else
+    test_host_fail "sign the .rpms"; sed 's/^/      /' "$WORK/sign.log"
+    test_host_summary "packages"; exit 1
+fi
 
 PKG_SH="$(cat "$PROJECT_DIR/scripts/container-pkg.sh")"
 INNER="$(cat "$(dirname "$0")/lib/packages-in-container.sh")" \
@@ -189,8 +206,9 @@ $INNER"
     n_pass="$(grep -c '^  PASS ' "$log" || true)"
     n_fail="$(grep -c '^  FAIL ' "$log" || true)"
     # EXACT: a step that never ran produces no FAIL.
-    # The .rpm has two more: alternatives removed, and brought back.
-    want=22; [[ "$fam" == rpm ]] && want=24
+    # The .rpm has five more: alternatives removed and brought back, and
+    # its signature refused without the key, the key imported, then verified.
+    want=22; [[ "$fam" == rpm ]] && want=27
     check "$fam: every in-container assertion ran and passed (rc=$crc)" "$n_pass/$n_fail" "$want/0"
 done
 

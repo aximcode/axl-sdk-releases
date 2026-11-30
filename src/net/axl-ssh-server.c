@@ -112,6 +112,15 @@ AXL_LOG_DOMAIN("ssh");
 #define TXQ_HIGH  (128u * 1024u)
 #define TXQ_LOW   (64u * 1024u)
 
+/** Why input waited between our NEWKEYS of a rekey and the peer's: the
+    rekey completion names the worst (rekey_on_peer_newkeys), so a reader
+    can tell what the peer's turnaround figure includes. BACKPRESSURE is
+    the peer's doing -- the queue past TXQ_HIGH drains only as fast as the
+    peer reads (on_sent) -- the other two are this side's. */
+#define REKEY_HELD_BY_BACKPRESSURE  0x01u
+#define REKEY_HELD_BY_HOOK          0x02u
+#define REKEY_HELD_BY_SERVER        0x04u
+
 /** Largest payload we will hand to the dispatcher. */
 #define PAYLOAD_MAX     AXL_SSH_PACKET_MAX
 
@@ -478,6 +487,16 @@ typedef struct SshConn {
        STOOD AT ACCEPT, like max_password_failures. 8-byte aligned, so it
        sits in this run (the lint gate's Padding check). */
     AxlSshRekey    rekey;
+    /* Where the input stream stood, for the rekey completion's witness
+       (rekey_on_peer_newkeys): bytes ever received and ever parsed, the
+       received count before the receive now being parsed, and the outbound
+       count when that receive completed. A peer's NEWKEYS parsed inside the
+       receive that delivered it ARRIVED at rx_mark_out bytes out; one parsed
+       later (input paused or gated) cannot say when it arrived. */
+    uint64_t       rx_bytes;
+    uint64_t       rx_parsed;
+    uint64_t       rx_prev_end;
+    uint64_t       rx_mark_out;
     /* Idle handling (axl-ssh-idle.h): the silence clock, the unanswered
        probe count and the unused expiry, started at USERAUTH_SUCCESS from
        the server's settings AS THEY STOOD THEN (they cannot change after
@@ -509,6 +528,18 @@ typedef struct SshConn {
     /* The most the queue held during the current input pause (TXQ_HIGH),
        from the pause line's figure up; logged when the pause ends. */
     size_t               tx_peak;
+    /* The queue as it stood before the send completion now resuming input
+       (on_sent -> rx_resume), for the resume's own line. */
+    size_t               tx_done_before;
+    /* The most the transmit queue held between our NEWKEYS of a rekey and
+       the peer's, for the completion's line: the channel flush keeps it
+       near TXQ_LOW, so a higher figure is this side's own sealing ahead,
+       which would otherwise inflate the turnaround witness. */
+    size_t               rekey_tx_peak;
+    /* ...and what it held as our NEWKEYS was pushed: the bytes the peer
+       must read before our REPLY and NEWKEYS reach it, so before it CAN
+       send its own -- this side's share of the turnaround. */
+    size_t               rekey_tx_at_nk;
     AxlSshAuthRequest auth_req;      /* non-zero while a verdict is owed */
     AxlSshAuthVerdict auth_verdict;
     unsigned  password_failures;
@@ -569,6 +600,9 @@ typedef struct SshConn {
     bool      kex_replied;           /* this rekey's KEX_ECDH_REPLY is out:
                                         a second KEX_ECDH_INIT is not the
                                         exchange's */
+    bool      rx_pumping;            /* on_recv's own pump is parsing */
+    bool      tx_completing;         /* on_sent is resuming input */
+    uint8_t   rekey_rx_held;         /* REKEY_HELD_BY_* since our NEWKEYS */
     /* --- Task P: what the penalty ladder reads when this connection ends
        (axl_ssh_penalty_classify). One setter each: pen_refused at the top
        of schedule_failure, the path every refused real attempt that is owed
@@ -1093,6 +1127,7 @@ on_sent(AxlTcp *sock, AxlStatus st, void *data)
        (tx_detach would have cut t->c), and this ticket is its one in-flight
        send. */
     c->tx_ticket = NULL;
+    size_t before = axl_ssh_txq_bytes(&c->txq);
     axl_ssh_txq_sent(&c->txq);
     if (st == AXL_OK && c->state == ST_LINGER
         && _axl_ssh_server_test_point("tx-complete-fail-linger")) {
@@ -1129,10 +1164,15 @@ on_sent(AxlTcp *sock, AxlStatus st, void *data)
     }
     /* Only from here, past rule 3: a completion on a dying connection must
        not re-arm or parse. */
-    if (c->tx_paused && axl_ssh_txq_bytes(&c->txq) < TXQ_LOW
-        && rx_resume(c) != AXL_OK) {
-        drop_failed(c);
-        return true;
+    if (c->tx_paused && axl_ssh_txq_bytes(&c->txq) < TXQ_LOW) {
+        c->tx_completing  = true;
+        c->tx_done_before = before;
+        int rrc = rx_resume(c);
+        c->tx_completing = false;
+        if (rrc != AXL_OK) {
+            drop_failed(c);
+            return true;
+        }
     }
     /* Channel output waits for the queue to fall under TXQ_LOW (rule 7). */
     if (axl_ssh_txq_bytes(&c->txq) < TXQ_LOW) {
@@ -1239,7 +1279,8 @@ tx_queue_raw(
 /* Defined with key exchange: start a rekey of our own -- send our KEXINIT. */
 static int
 rekey_start(
-    SshConn *c  ///< connection in ST_SESSION, no exchange running
+    SshConn *c,       ///< connection in ST_SESSION, no exchange running
+    bool     on_send  ///< the send path's trigger (else the read path's)
 );
 
 /* Keep one outbound payload until our NEWKEYS (the `held` field). */
@@ -1272,7 +1313,7 @@ send_packet(SshConn *c, const void *payload, size_t len)
     }
     uint8_t msg = ((const uint8_t *)payload)[0];
     if (c->state == ST_SESSION && !axl_ssh_rekey_is_kex(msg)
-        && axl_ssh_rekey_due(&c->rekey) && rekey_start(c) != AXL_OK) {
+        && axl_ssh_rekey_due(&c->rekey) && rekey_start(c, true) != AXL_OK) {
         return AXL_ERR;
     }
     if (axl_ssh_rekey_out(&c->rekey, msg) == AXL_SSH_REKEY_HOLD) {
@@ -1295,6 +1336,10 @@ send_packet(SshConn *c, const void *payload, size_t len)
         return rc;
     }
     /* Counted at the PUSH: from here the frame is on its way, in order. */
+    if (c->rekey.ours_newkeys && axl_ssh_rekey_in_kex(&c->rekey)
+        && axl_ssh_txq_bytes(&c->txq) > c->rekey_tx_peak) {
+        c->rekey_tx_peak = axl_ssh_txq_bytes(&c->txq);
+    }
     c->tx_seq++;
     if (c->tx_on) {
         axl_ssh_rekey_count_out(&c->rekey, wire);
@@ -1421,10 +1466,21 @@ held_push(
         axl_debug("rekey: held output past %u bytes", (unsigned)REKEY_HELD_MAX);
         return AXL_ERR;
     }
-    return (axl_ssh_put_u32(c->held, (uint32_t)len) == AXL_OK
-            && axl_string_append_len(c->held, (const char *)payload, len)
-                   == AXL_OK)
-           ? AXL_OK : AXL_ERR;
+    size_t cap = axl_string_capacity(c->held);
+    if (axl_ssh_put_u32(c->held, (uint32_t)len) != AXL_OK
+        || axl_string_append_len(c->held, (const char *)payload, len)
+               != AXL_OK) {
+        return AXL_ERR;
+    }
+    /* A run larger than any held before grows the storage, once, toward
+       its working size (the `held` field; bounded by REKEY_HELD_MAX).
+       Named, so a reader of the heap -- the rekey test's live-block
+       readings -- can tell that step from a leak. */
+    if (axl_string_capacity(c->held) != cap) {
+        axl_debug("rekey: held storage grew to %zu bytes",
+                  axl_string_capacity(c->held));
+    }
+    return AXL_OK;
 }
 
 /* Our NEWKEYS is out: seal every held payload, in the order it was produced,
@@ -1443,6 +1499,7 @@ held_flush(
     size_t         off = 0;
     unsigned       pkts = 0;
     int            rc   = AXL_OK;
+    size_t         q0   = axl_ssh_txq_bytes(&c->txq);
     while (rc == AXL_OK && off < n) {
         uint32_t len = 0;
         rc = axl_ssh_get_u32(d, n, &off, &len);
@@ -1457,7 +1514,10 @@ held_flush(
     }
     axl_ssh_secure_zero(axl_string_data(c->held), n);
     axl_string_truncate(c->held, 0);
-    axl_debug("rekey: sealed %u held after our NEWKEYS", pkts);
+    /* With the bytes it put on the queue: what a reader bounds the queue's
+       peak, and any input pause after it, by (the rekey test's audits). */
+    axl_debug("rekey: sealed %u held after our NEWKEYS, %zu bytes", pkts,
+              axl_ssh_txq_bytes(&c->txq) - q0);
     return rc;
 }
 
@@ -1469,6 +1529,9 @@ rekey_our_newkeys(
     SshConn *c  ///< connection in ST_SESSION
 )
 {
+    c->rekey_rx_held = 0;
+    c->rekey_tx_at_nk = axl_ssh_txq_bytes(&c->txq);
+    c->rekey_tx_peak  = c->rekey_tx_at_nk;
     if (axl_ssh_rekey_on_our_newkeys(&c->rekey) != AXL_OK
         || held_flush(c) != AXL_OK) {
         return AXL_ERR;
@@ -1536,11 +1599,16 @@ rekey_on_peer_kexinit(
 /* The server's own trigger (axl_ssh_rekey_due), from send_packet or pump. */
 static int
 rekey_start(
-    SshConn *c  ///< connection in ST_SESSION, no exchange running
+    SshConn *c,
+    bool     on_send
 )
 {
-    /* The counts that crossed, for the reader: which direction did it. */
-    axl_debug("rekey: started by us, %llu bytes out, %llu in",
+    /* The path and the counts that crossed, for the reader: which trigger
+       fired, and which direction carried it over. A send-path start holds
+       the packet whose sending started it; a read-path start holds
+       nothing. */
+    axl_debug("rekey: started by us on %s, %llu bytes out, %llu in",
+              on_send ? "send" : "read",
               (unsigned long long)c->rekey.bytes_out,
               (unsigned long long)c->rekey.bytes_in);
     c->kex_replied = false;
@@ -1563,7 +1631,39 @@ rekey_on_peer_newkeys(
     if (c->strict_kex) {
         c->rx_seq = 0;
     }
-    axl_debug("rekey: complete");
+    /* The witness a reader needs to judge this exchange (the rekey test's
+       audits): the bytes already sealed under the new key; how many had
+       been when the peer's NEWKEYS ARRIVED -- known only when it is parsed
+       inside the receive that delivered it (rx_pumping, its last byte past
+       rx_prev_end); and what, if anything, held our input since our
+       NEWKEYS (REKEY_HELD_BY_*, the worst named), with the transmit queue
+       as our NEWKEYS went in (rekey_tx_at_nk) and its peak since
+       (rekey_tx_peak). Output flows from our
+       NEWKEYS and no exchange can start until this one (sshd's
+       ssh_packet_is_rekeying), so the first figure is what this key
+       carries; the second is the peer's share of it unless our input was
+       held, and the last names who held it. */
+    char arrived[48];
+    if (c->rx_pumping && c->rx_parsed > c->rx_prev_end) {
+        axl_snprintf(arrived, sizeof arrived, "%llu when its NEWKEYS arrived",
+                     (unsigned long long)c->rx_mark_out);
+    } else {
+        axl_snprintf(arrived, sizeof arrived,
+                     "its NEWKEYS parsed after its receive");
+    }
+    uint8_t     held = c->rekey_rx_held;
+    const char *by   = "";
+    if ((held & REKEY_HELD_BY_SERVER) != 0) {
+        by = ", input held by the server";
+    } else if ((held & REKEY_HELD_BY_HOOK) != 0) {
+        by = ", input held by a channel hook";
+    } else if (held != 0) {
+        by = ", input held by backpressure";
+    }
+    axl_debug("rekey: complete, %llu bytes out under the new key, %s,"
+              " queue %zu at our NEWKEYS, peaked at %zu%s",
+              (unsigned long long)c->rekey.bytes_out, arrived,
+              c->rekey_tx_at_nk, c->rekey_tx_peak, by);
     return AXL_OK;
 }
 
@@ -4711,6 +4811,20 @@ on_payload(SshConn *c, const uint8_t *p, uint32_t len, uint32_t seq)
     }
 }
 
+/* Input is waiting for REASON (REKEY_HELD_BY_*): recorded when it falls
+   between our NEWKEYS of a rekey and the peer's, the window the completion's
+   turnaround figure measures. */
+static void
+rekey_note_rx_held(
+    SshConn *c,      ///< connection
+    uint8_t  reason  ///< REKEY_HELD_BY_*
+)
+{
+    if (c->rekey.ours_newkeys && axl_ssh_rekey_in_kex(&c->rekey)) {
+        c->rekey_rx_held |= reason;
+    }
+}
+
 /* Consume as many complete items as the buffer holds. Returns AXL_ERR to
    close the connection. */
 static int
@@ -4731,6 +4845,7 @@ pump(SshConn *c)
            and reply -- before reading the next. The client may pipeline; its
            bytes wait here still encrypted, bounded by RX_BACKLOG_MAX. */
         if (c->auth_req != 0 || c->reply_armed) {
+            rekey_note_rx_held(c, REKEY_HELD_BY_SERVER);
             return AXL_OK;
         }
         /* While any channel hook of this connection is on the stack, parse
@@ -4738,6 +4853,7 @@ pump(SshConn *c)
            field). Before decryption, like the gate above. The last hook to
            leave puts the connection on the resume queue (chan_hook_leave). */
         if (c->chan_hooks > 0) {
+            rekey_note_rx_held(c, REKEY_HELD_BY_HOOK);
             if (!c->chan_gated) {
                 /* Once per hold, not per packet: the next pump is the
                    resume queue's, after the last hook has left. */
@@ -4750,6 +4866,7 @@ pump(SshConn *c)
            order behind it (P3 security review MED-3). Stops here, before
            anything is decrypted, exactly as the gate above does. */
         if (!auth_may_parse(c)) {
+            rekey_note_rx_held(c, REKEY_HELD_BY_SERVER);
             return AXL_OK;
         }
         /* Output backpressure (TXQ_HIGH): parse nothing more while the
@@ -4760,6 +4877,7 @@ pump(SshConn *c)
            timer's resume -- must not parse with the queue still between the
            marks. */
         if (c->tx_paused || axl_ssh_txq_bytes(&c->txq) > TXQ_HIGH) {
+            rekey_note_rx_held(c, REKEY_HELD_BY_BACKPRESSURE);
             if (!c->tx_paused) {
                 c->tx_paused = true;
                 c->tx_peak   = axl_ssh_txq_bytes(&c->txq);
@@ -4794,6 +4912,7 @@ pump(SshConn *c)
                 return AXL_ERR;
             }
             axl_string_erase(c->in, 0, end);
+            c->rx_parsed += end;
             c->state = ST_KEXINIT;
             continue;
         }
@@ -4873,6 +4992,7 @@ pump(SshConn *c)
            sibling buffers and, more importantly, must never see the bytes it
            has already consumed if it re-enters. */
         axl_string_erase(c->in, 0, consumed);
+        c->rx_parsed += consumed;
         if (c->drop_next) {
             /* The peer's wrong kex guess. It still COUNTS for the sequence
                number (already incremented above) -- RFC 4253 numbers every
@@ -4887,7 +5007,7 @@ pump(SshConn *c)
            this packet earns is held behind our KEXINIT like any other. */
         int drc = AXL_OK;
         if (c->state == ST_SESSION && axl_ssh_rekey_due(&c->rekey)) {
-            drc = rekey_start(c);
+            drc = rekey_start(c, false);
         }
         if (drc == AXL_OK) {
             drc = on_payload(c, payload, plen, seq);
@@ -5568,13 +5688,20 @@ on_recv(AxlTcp *sock, AxlStatus st, void *data)
     }
     AxlSshServer *s   = c->srv;
     uint64_t      seq = c->accept_seq;
+    c->rx_prev_end = c->rx_bytes;
+    c->rx_bytes   += n;
+    c->rx_mark_out = c->rekey.bytes_out;
+    c->rx_pumping  = true;
     c->in_recv++;
     if (pump(c) != AXL_OK) {
         drop_failed(c);
         return recv_after_drop(s, seq);
     }
     c->in_recv--;
+    c->rx_pumping = false;
     if (c->tx_paused || c->chan_gated) {
+        rekey_note_rx_held(c, c->chan_gated ? REKEY_HELD_BY_HOOK
+                                            : REKEY_HELD_BY_BACKPRESSURE);
         /* Output backpressure, or a channel hook of this connection running
            the loop (the parse gate): no re-arm, so TCP's window closes on
            the peer and the input waits in the network, not in c->in -- a
@@ -5593,6 +5720,18 @@ rx_resume(
     SshConn *c  ///< paused connection; not ST_DEAD, its server running
 )
 {
+    /* What this resume answered, for a reader to judge it by (the rekey
+       test holds an input pause to be the peer's doing only if it ends
+       HERE): the send completion that brought the queue under TXQ_LOW,
+       with the queue before and after it. */
+    if (c->tx_completing) {
+        axl_debug("tx: input resumes on a send completion, %zu bytes queued"
+                  " before it, %zu after",
+                  c->tx_done_before, axl_ssh_txq_bytes(&c->txq));
+    } else {
+        axl_debug("tx: input resumes with no send completing, %zu bytes"
+                  " queued", axl_ssh_txq_bytes(&c->txq));
+    }
     /* The peak is the bound actually kept: the pause line's figure, plus
        whatever was queued after it -- nothing the parse makes, while the
        gate holds; only a due authentication reply or a disconnect can add
@@ -5659,16 +5798,12 @@ on_accept(AxlTcp *client, AxlStatus st, void *data)
        is closed abortively with nothing sent and costs no slot: nconns does
        not move and returning true keeps the accept armed, so a peer
        reconnecting through its own penalty can neither pause the listener
-       nor pin a connection. The close is CHEAP to make here, and the reason
-       is not the abort cap: EDK2 completes an abortive close synchronously,
-       inside Close() (TcpOnAppAbort -> TcpSetState(CLOSED) ->
-       SockConnClosed signals the token), so close_wait_inline returns after
-       one Poll and one CheckEvent with no timed wait at all. The ~1 s cap
-       (AXL_TCP_ABORT_WAIT_US, about 1.01 s plus 101 Polls) is only the bound
-       for a firmware that completes an abort asynchronously, and it would
-       NOT make a knock flood safe -- 70 refusals at the cap would be 70 s.
-       A GRACEFUL close here would be the stall: see the admission comment
-       below.
+       nor pin a connection. The close is CHEAP to make here: an abortive
+       close does not wait at all -- axl_tcp_close releases the socket at
+       once (EDK2 completes an abortive Close() inside the call anyway:
+       TcpOnAppAbort -> TcpSetState(CLOSED) -> SockConnClosed signals the
+       token). A GRACEFUL close here would be the stall: see the admission
+       comment below.
        Without a clock reading or a peer address nothing is refused
        (and penalty_accrue records nothing), the rule axl_ssh_reap_reason
        follows: never decide from a value that could not be read. */

@@ -110,6 +110,9 @@ if [[ "$KIND" == assets ]]; then
         if packages_apply "$V"; then
             echo "$(asset_file deb "$V").deb"
             echo "$(asset_file rpm "$V").rpm"
+            # The public key the .rpm is signed with (scripts/sign-rpm.sh):
+            # rpm 6 installs it only once a user has imported this.
+            echo RPM-GPG-KEY-axl-sdk
         fi
         echo install.sh
         echo VERSION

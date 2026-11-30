@@ -62,13 +62,13 @@ static int resolve_opts(AxlArgs *a, SshdOpts *o, AxlConfigFile *cf, char *note,
 static int verb_start(AxlArgs *a);
 static int verb_stop(AxlArgs *a);
 static int verb_status(AxlArgs *a);
+static int status_line(void);
 static int verb_log(AxlArgs *a);
 static int verb_hostkey(AxlArgs *a);
 static int resolve_host_keys(AxlArgs *a, SshdOpts *o);
 static int host_key_precheck(const SshdOpts *o);
 static bool host_key_running(SshdHostKeyIface *out);
 static bool sshd_orphaned(const AxlServiceDeploy *d);
-static char *log_text(size_t *len, uint64_t *gen);
 
 // ---------------------------------------------------------------------------
 // Globals
@@ -101,11 +101,14 @@ static const AxlArgDesc sshd_flags[] = {
               "changed (AxlSftpReadOnly)" },
     { .name = "report-geometry", .type = AXL_ARG_BOOL,
       .help = "Write each console reshape (a `mode`) to the first serial "
-              "port, outside the console, for a test harness's serial "
-              "terminal: an ESC _ axl-console-size=CxR ESC \\ string" },
+              "port no other driver holds, outside the console, for a test "
+              "harness's serial terminal: an ESC _ axl-console-size=CxR "
+              "ESC \\ string" },
     { .name = "log-port", .type = AXL_ARG_STRING,
-      .help = "Serial port for the log while serving: auto (one the "
-              "console is not on), none, or N (0 = first; AxlLogPort)" },
+      .help = "Serial port for the log while serving: auto (one neither "
+              "the console nor another driver uses), none, console (the "
+              "first port the console draws on), or N (0 = first; "
+              "AxlLogPort)" },
     { .name = "net-timeout", .type = AXL_ARG_U64,
       .min = 1, .max = AXL_NET_AUTO_TIMEOUT_MAX_SEC,
       .help = "Seconds the network bring-up may take before the start "
@@ -150,11 +153,18 @@ static const AxlArgDesc hostkey_flags[] = {
     { 0 }
 };
 
+static const AxlArgDesc status_flags[] = {
+    { .name = "lines", .short_name = 'n', .type = AXL_ARG_U32,
+      .default_value = AXL_STRINGIFY(AXL_SERVICE_STATUS_LINES),
+      .help = "Log lines to show (0 = none)" },
+    { 0 }
+};
+
 static const AxlArgsNode verbs[] = {
     { .name = "stop",   .help = "Unload the resident server",
       .handler = verb_stop },
-    { .name = "status", .help = "Report whether the server is running",
-      .handler = verb_status },
+    { .name = "status", .help = "Report whether the server is running, and its recent log",
+      .flags = status_flags, .handler = verb_status },
     { .name = "log",    .help = "Print the server log",
       .handler = verb_log },
     { .name = "hostkey", .help = "Print the host key, or --regenerate / --import it",
@@ -515,7 +525,7 @@ resolve_opts(AxlArgs *a, SshdOpts *o, AxlConfigFile *cf, char *note, size_t note
     if (axl_args_is_set(a, "log-port")) {
         const char *lp = axl_args_get_string(a, "log-port");
         if (lp == NULL || !sshd_conf_log_port_parse(lp, &o->log_port)) {
-            axl_printerr("sshd: --log-port %s is not auto, none or a port number\n",
+            axl_printerr("sshd: --log-port %s is not auto, none, console or a port number\n",
                          lp != NULL ? lp : "");
             return 1;
         }
@@ -1076,11 +1086,11 @@ verb_stop(AxlArgs *a)
     /* The log's line count before the stop: only an error written after
        it is this stop's reason. */
     uint64_t before = 0;
-    axl_free(log_text(NULL, &before));
+    axl_free(axl_service_log_text(&sshd_service, NULL, &before));
     if (axl_service_stop(&d) != AXL_OK) {
         size_t      len   = 0;
         uint64_t    after = before;
-        char       *text  = log_text(&len, &after);
+        char       *text  = axl_service_log_text(&sshd_service, &len, &after);
         const char *why   = NULL;
         size_t      wlen  = 0;
         axl_printerr("sshd: could not stop the server\n");
@@ -1095,12 +1105,12 @@ verb_stop(AxlArgs *a)
     return 0;
 }
 
+/* The state lines `sshd status` prints, and its exit code. */
 static int
-verb_status(AxlArgs *a)
+status_line(void)
 {
     const AxlServiceDeploy d = sshd_deploy();
 
-    (void)a;
     bool running = axl_service_is_running(&d);
     bool taken   = axl_console_device_present();
     bool stuck   = sshd_stuck();
@@ -1131,43 +1141,28 @@ verb_status(AxlArgs *a)
            ? AXL_SERVICE_EXIT_STOPPING : 0;
 }
 
-/* The running server's kept log, NUL-terminated, or NULL when none is
-   published; axl_free() it. @p len (may be NULL) receives its length, and
-   @p gen (may be NULL) the count of lines ever appended, read together. */
-static char *
-log_text(size_t *len, uint64_t *gen)
+static int
+verb_status(AxlArgs *a)
 {
-    SshdLogIface *li = NULL;
+    int rc = status_line();
 
-    if (axl_protocol_find_guid(&SSHD_LOG_GUID, (void **)&li) != AXL_OK || li == NULL) {
-        return NULL;
-    }
-    char *buf = axl_malloc(SSHD_LOG_KEEP_BYTES + 1);
-    if (buf == NULL) {
-        return NULL;
-    }
-    unsigned tpl = axl_tpl_raise(AXL_TPL_NOTIFY);
-    size_t   n   = *li->len < SSHD_LOG_KEEP_BYTES ? *li->len : SSHD_LOG_KEEP_BYTES;
-    axl_memcpy(buf, li->text, n);
-    if (gen != NULL) {
-        *gen = *li->gen;
-    }
-    axl_tpl_restore(tpl);
-    buf[n] = '\0';
-    if (len != NULL) {
-        *len = n;
-    }
-    return buf;
+    /* The server's recent lines under its state, as `status` shows them for
+       every service. */
+    axl_service_log_print(&sshd_service, (size_t)axl_args_get_uint(a, "lines"));
+    return rc;
 }
 
 static int
 verb_log(AxlArgs *a)
 {
-    char *text = log_text(NULL, NULL);
+    const AxlServiceDeploy d    = sshd_deploy();
+    char                  *text = axl_service_log_text(&sshd_service, NULL, NULL);
 
     (void)a;
     if (text == NULL) {
-        axl_printf("sshd: not running\n");
+        /* Running with no log to read is not "not running": an older
+           driver, or one whose log could not start, keeps none. */
+        axl_printf("sshd: %s\n", axl_service_is_running(&d) ? "keeps no log" : "not running");
         return 0;
     }
     axl_printf("%s", text);

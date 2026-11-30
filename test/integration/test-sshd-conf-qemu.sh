@@ -1,13 +1,15 @@
 #!/bin/bash
-# test-meta: arch=both needs=ssh,ssh-keygen est=60 local-only=0 builds=sshd guest=none
-# guest=none: it types into the guest Shell (test_send_stdin), and a leased
-#   guest takes no typed serial input.
+# test-meta: arch=both needs=ssh,ssh-keygen est=60 local-only=0 builds=sshd guest=standard
 # test-sshd-conf-qemu.sh -- sshd.conf: the settings file beside sshd.efi,
 # read in OpenSSH sshd_config(5) syntax, with the command line's flags
 # winning over it, `sshd -T` printing the result, and the running server
 # doing what the file says.
 #
 # The host types into the Shell over the serial console (test_enable_stdin).
+# Expected outputs are written with a boot's paths -- the files at fs0:\,
+# which sshd prints as `FS0:\` -- and check_case reads that prefix as the
+# directory the Shell runs in (TEST_GUEST_CWD: a lease's share directory),
+# which is where every typed line names its files, relatively.
 # Each `sshd` run below is bracketed by marker lines, and the lines between
 # them (less the Shell's echo of what was typed) are compared EXACTLY: every
 # line `sshd -T` prints, every refusal, and nothing else.
@@ -230,7 +232,7 @@ case_out() {
         on && $0 ~ /[0-9:.]+ \[INFO\]  sshd: (generated a new host key: |host key )ssh-ed25519 SHA256:[A-Za-z0-9+\/]+ \(UEFI variable AxlSshHostKeyEd25519\)$/ { next }
         on && $0 ~ /^sshd: generated a new host key$/ { next }
         on && $0 ~ /^sshd: host key ED25519 key fingerprint is SHA256:[A-Za-z0-9+\/]+\.$/ { next }
-        on && $0 !~ /^FS0:\\[^>]*> / { print }' "$TEST_CLEAN_LOG"
+        on && $0 !~ /^FS[0-9]+:\\[^>]*> / { print }' "$TEST_CLEAN_LOG"
 }
 
 # The status case $1 ended with (0x0, 0x1).
@@ -240,16 +242,17 @@ case_rc() {
         | sed -E "s/^p4f-rc-$1-//"
 }
 
-# check_case NAME LABEL EXPECTED-RC EXPECTED-OUTPUT
+# check_case NAME LABEL EXPECTED-RC EXPECTED-OUTPUT -- EXPECTED-OUTPUT's
+# `FS0:\` is the guest's directory (TEST_GUEST_CWD; FS0:\ on a boot).
 check_case() {
-    local got rc
+    local got rc want=${4//'FS0:\'/"$TEST_GUEST_CWD"}
     got=$(case_out "$1")
     rc=$(case_rc "$1")
-    if [[ "$got" == "$4" ]]; then
+    if [[ "$got" == "$want" ]]; then
         pass "$2"
     else
         fail "$2"
-        diff <(printf '%s\n' "$4") <(printf '%s\n' "$got") | sed 's/^/    /' || true
+        diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed 's/^/    /' || true
     fi
     check "$1: exits with status $3 ($rc)" test "$rc" = "$3"
 }
@@ -391,7 +394,7 @@ run_case refuse-exempt 'sshd -T -x 10.0.2.2/33'
 check_case refuse-exempt "refuse-exempt: a bad -x range is refused by the launcher, by the server's rule" \
     0x1 'sshd: -x 10.0.2.2/33 is not an IPv4 address or CIDR range'
 
-send 'echo Port 2224 > fs0:\\u.conf\r'
+send 'echo Port 2224 > u.conf\r'
 run_case ucs2-conf 'sshd -T -f u.conf'
 check_case ucs2-conf "ucs2-conf: a file the Shell wrote in UCS-2 is read" \
     0x0 "$(conf_block | sed 's/^port 22$/port 2224/')"
@@ -451,12 +454,16 @@ check "t-while-running: the key session still works, its line arriving once ($n)
 ssh_close K
 
 # --- t-subdir ---------------------------------------------------------------------
-# sshd.efi in fs0:\tools, run from another directory (fs0:\keys) while
-# fs0:\sshd.conf (good.conf, Port 2222) is at the root: the settings and the
-# default authorized_keys are the ones beside that sshd.efi.
-send 'cd \\keys\r'
-run_case t-subdir '\\tools\\sshd.efi -T'
-send 'cd \\\r'
+# sshd.efi in tools, run from another directory (keys) while sshd.conf
+# (good.conf, Port 2222) is beside the first: the settings and the default
+# authorized_keys are the ones beside that sshd.efi.
+# The directory, without its volume, escaped for send's printf %b: `\` on a
+# boot, as before.
+GDIR=${TEST_GUEST_CWD#*:}
+GDIR=${GDIR//\\/\\\\}
+send "cd ${GDIR}keys\\r"
+run_case t-subdir "${GDIR}tools\\\\sshd.efi -T"
+send "cd ${GDIR}\\r"
 check_case t-subdir "t-subdir: sshd.efi in a directory reads the sshd.conf and authorized_keys beside it, not the root's" \
     0x0 "$(conf_block | sed -e 's/^port 22$/port 2226/' \
                             -e 's/^authorizedkeysfile .*/authorizedkeysfile FS0:\\tools\\authorized_keys/')"
@@ -516,7 +523,7 @@ wait_guest "sshd: stopped" 3 30 || true
 # appends its marker to the file ssh(1)'s stderr appends to, so the order of
 # the lines there is the order ssh(1) produced them in: the banner, then the
 # password prompt.
-send 'echo Shell-written banner > fs0:\\b.txt\r'
+send 'echo Shell-written banner > b.txt\r'
 run_case shell-banner 'sshd -f sbanner.conf -P cli-pw'
 check_case shell-banner "live-shell-banner: a Banner the Shell wrote is accepted, and sshd serves" \
     0x0 "$(printf '%s\nsshd: settings from %s\nsshd: serving the UEFI Shell on 10.0.2.15 port 2222' "$STARTING" 'FS0:\sbanner.conf')"

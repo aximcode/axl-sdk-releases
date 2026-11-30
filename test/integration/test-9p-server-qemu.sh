@@ -90,11 +90,11 @@ cd \\
 
 echo Connecting drivers...
 connect -r
-stall 1000000
+sleep.efi 1
 
 echo Configuring network via DHCP...
 ifconfig -s eth0 dhcp
-stall 3000000
+netinfo.efi wait
 
 echo Starting 9P server...
 9p-server-selftest.efi ${GUEST_PORT} ${SERVER_DEADLINE_MS} ${GUEST_PORT_RO}
@@ -116,7 +116,7 @@ TEST_QEMU_CMD+=(
 test_run_background
 
 LINGER_PID=0
-trap 'test_cleanup; [[ $LINGER_PID -gt 0 ]] && kill $LINGER_PID 2>/dev/null || true' EXIT
+axl_trap_exit 'test_cleanup; [[ $LINGER_PID -gt 0 ]] && kill $LINGER_PID 2>/dev/null || true'
 
 echo "  QEMU PID: $TEST_QEMU_PID, host :$HOST_PORT -> guest :$GUEST_PORT" \
      "(rw), :$HOST_PORT_RO -> :$GUEST_PORT_RO (ro)"

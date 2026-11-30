@@ -18,6 +18,8 @@
 #
 # Usage: ./test/integration/test-axl-build-backend.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,7 +27,7 @@ PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 export TEST_SKIP_RATCHET=1
 
 WORK="$(mktemp -d -t axl-backend.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 TREE="$WORK/tree"
 mkdir -p "$TREE/scripts" "$TREE/build/x64-debug" "$TREE/build/aa64-release"
 SOURCE_SCRIPT="$PROJECT_DIR/scripts/axl-build.sh"   # (a variable: not a build line to check-test-meta)

@@ -46,6 +46,7 @@ axl_objects(BUGPRONE
     sed.c
     sftp-server.c
     sha256sum.c
+    sleep.c
     smart.c
     sshd-bind.c
     sshd-conf.c

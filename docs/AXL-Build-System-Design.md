@@ -1287,6 +1287,55 @@ CMake unless `AXL_BUILD_BACKEND=make`.
     and the build tree, so the setup fixture records the owning ctest and
     refuses a second live run. A base whose owner has exited (an
     interrupted run) is taken over, and cleanup removes only its own;
+  - **the tests' TMPDIR is the tree's scratch root** (2026-11-22):
+    `/tmp/axl-<6 hex of the same tag>`, on disk (the pool tests keep
+    snapshots of several hundred MB there), set in every test's environment
+    and owned with the base (`ctest-tmpbase.sh --scratch`). Short on
+    purpose: a pool test's deepest socket sits 69 bytes below its work dir
+    and sun_path holds 107, so the first version's `axl-it-<10 hex>/tmp`
+    broke every pool test with a boot timeout (its virtiofsd could not
+    bind). For the same reason it is always under `/tmp`, never the
+    caller's `TMPDIR`: even `/var/tmp` overflows by a byte. The pool now
+    refuses a state dir whose sockets would not fit, by name, where it
+    builds them (`guest.py` `check_sock_paths`, at boot and cold start), and
+    `pool-cases-lib.sh` checks the whole budget up front. Six hex can
+    collide between trees, so the root names its tree in a marker (a regular
+    file, read with a size limit) and setup refuses another tree's rather
+    than wiping it. The marker IS the claim: written exclusively after a
+    plain `mkdir`, so of two colliding trees setting up at once exactly one
+    wins, and nothing is emptied before that; this tree's own root is
+    emptied in place. A root that is a symlink is refused. Everything in it is
+    removed with `axl_rm_tree` (`scripts/axl-trap.sh`), which gives the owner
+    its permission bits back first: a test killed while a directory of its
+    work tree was read-only or 000 would otherwise leave what `rm -rf`
+    cannot remove, and setup would refuse every later run. A filesystem
+    still mounted in the root (a loop mount a SIGKILLed test left) is the
+    one leftover nothing can wipe: setup refuses, naming the mount, before
+    removing anything, and `axl_rm_tree` never crosses into one. A killed
+    run's root is cleared by the next run of the same tree; a DELETED
+    worktree has no next run, so setup also sweeps the roots of trees that
+    are gone -- the marker names the build tree, and gives the exact temp
+    base too (`sha256` of the logs dir is the registration's tag, and the
+    root's 6 hex must be its prefix). Only an exact `axl-<6 hex>` directory
+    this user owns, with a regular marker naming an absolute record; its
+    build tree provably gone (a bounded `stat` saying "no such file": a hung
+    NFS path is skipped); nothing in it touched for a DAY (a run in another
+    mount namespace shares `/tmp` but not the tree path, so silence is what
+    is left to tell); nothing mounted in it; and claimed by a rename and
+    checked again, so a tree recreated in between gets its root back. What
+    it removes is logged in the setup fixture's output; anything else waits
+    for the host's age-based sweep. The
+    ~270 raw `mktemp -d` calls in the tests land under it, so a run killed
+    outright (SIGKILL: no trap runs) leaves nothing in `/tmp` the next run
+    of the tree does not clear -- 25 pool-test work dirs (4.1 GB) and ~700
+    others had leaked that way. The runner's default log directory is a
+    marked `axl-runlog.*`, kept to the newest 20, and verify.sh's failed
+    runs to the newest 10 (`scripts/axl-run-retention.sh`: only this tree's
+    marked runs, never one whose owner is still running, so other worktrees
+    and sessions sharing `/tmp` are safe). axl-cc removes its own scratch
+    directory on every exit, a signal included. A test's "keep my work
+    dir" switch (AXL_KEEP_WORK and the like) keeps it in the scratch root,
+    which goes when the run ends: run the test directly to keep it;
   - freshness is judged against a stamp taken BEFORE discovery runs, so a
     script edited during the 5-8 s generation is not missed;
   - a discovery that died part-way registered a short list. Its status is
@@ -1346,6 +1395,17 @@ CMake unless `AXL_BUILD_BACKEND=make`.
   booted), and require `integration.pool`. That fixture is
   `lib/pool-check.sh`, now shared with run-integration.sh `--pool`; it refuses
   a pool that is not answering or has no agent for the arch.
+- **Every integration test is told the run's pool** as `AXL_IT_POOL_SOCK`
+  (2026-11-21): the socket the `guest=` tests lease from, or set and EMPTY
+  when the run is not pooled (unset means the script runs outside ctest). A
+  `guest=none` test that leases guests ITSELF declares the classes,
+  `leases=standard,plain`. In a pooled run it then takes one slot of each, in
+  one group, requires `integration.pool`, and gets `AXL_POOL_CODE_ID`, and
+  `run-one.sh` keys its skip cache as pooled (`test_runs_pooled`,
+  `lib/discover.sh`). `test-observed-images.sh` is the one such test. It had
+  hard-coded the user service's socket, so a run against another pool leased
+  from the wrong one, a booted run leased anyway, and its leases ran outside
+  ctest's guest accounting.
 - **Measured, a real pooled ctest run** of the eight `guest=standard` tests
   against a private service: 0 misses, ~1 s per test warm (2.5-6 s booted).
   The first attempt missed every lease, because the service's `--state` sat
@@ -1378,6 +1438,18 @@ CMake unless `AXL_BUILD_BACKEND=make`.
   The inventory guard (every built `AxlTest*.efi` is run or deliberately
   skipped), which a one-binary run bypasses, is `unit.inventory`
   (`test-axl.sh --check-inventory`).
+  The x64 tree also registers the **unit-mp pass** (2026-11-14):
+  `unit-mp.<App>` for the MP-sensitive binaries (`test-axl.sh
+  --list-apps-mp`), each again on a four-vCPU guest (`TEST_SMP=4`), outside
+  the ratchet, plus `unit-mp.balance`, which fails a binary whose count
+  differs from its one-vCPU `unit.<App>` count in the same run. The pass
+  DEPENDS on every `unit.<App>` and `unit.one-boot` (ordering, not a
+  fixture: a failed unit run still lets it run and report), so its four busy
+  vCPUs never overlap the runs the wall-clock budget judges -- about 10 s
+  more x64 wall time (decided 2026-11-14). verify's x64
+  job runs it in every form (full, one-boot, `--apps` keeping the named
+  ones), and its result rides on the x64 row. Why and how:
+  docs/AXL-Test-Guest-Pool-Design.md, "The unit-mp pass".
 - **The ratchet caught a real difference on its first run.** The per-binary
   sum was 14901 against the one-boot run's 14908: run alone, `AxlTestUtil`
   could not load `AxlTestRuntime.efi`, which its image tests read off the
@@ -1390,8 +1462,9 @@ CMake unless `AXL_BUILD_BACKEND=make`.
   (110 s). It measures one boot running everything, which no BOOTED
   per-binary run is (each time includes its own boot). It stays with
   `test-axl.sh`'s one-boot path, which step 5 keeps as verify's arch jobs
-  without the pool. (Per-binary runs on POOLED guests are judged against it
-  since 2026-11-07, summed over their own run times:
+  without the pool. (Per-binary runs on POOLED guests were judged against it
+  from 2026-11-07, summed over their own run times; since 2026-11-24 that sum
+  has its own budget, 150 s, `test-axl.sh --pooled-budget`:
   `docs/AXL-Test-Guest-Pool-Design.md` §6.7, steps 3b-4.)
 - **The balancer gap behind it, closed.** `AxlTestUtil`'s missing-runtime
   path printed a bare `SKIP:` with no declared count, so that topology gate
@@ -1566,7 +1639,9 @@ the exit codes.
 - **Selection is unchanged**, still lib/discover.sh: `--arch`, `--only`,
   `--for` (which-gates), `--ci` (drops local-only), `--only-local`,
   `--shard i/K`. `--list` prints the selection as absolute paths and runs
-  nothing; gate-scoping 3c2/3d depend on that format.
+  nothing; gate-scoping 3c2/3d depend on that format. (Superseded by
+  docs/AXL-Test-Phase2-Design.md §4.2.1, step S8: selection is the tree's
+  CTest listing, `--list` prints CTest names, and `--shard` is gone.)
 - **Execution is ONE `ctest --test-dir build/<arch>-debug -R
   '^integration\.(<name>|...)$' -j N --repeat until-pass:2`** (superseded by
   the review below: no `--repeat`, and `--tests-from-file`). CTest adds the
@@ -1597,8 +1672,8 @@ the exit codes.
 - **Retired with the engine**: the worker pool, cache decision, retry loop,
   SIGTERM reaper, port-base spread and tally files. Each runner self-test
   block that pins one is MOVED to a ctest-level test where CTest now owns the
-  behaviour -- retry/attempt-1 logs and pool miss/rerun are already in
-  test-ctest-integration -- or deleted with a reason recorded. One stays:
+  behaviour -- retry/attempt-1 logs are already in test-ctest-integration,
+  pool miss/rerun in test-ctest-pool-resource -- or deleted with a reason recorded. One stays:
   SIGTERM to the front end must leave no QEMU behind (it reaches ctest, which
   kills its tests).
 - **`--print-ctest`** (new): print the ctest command and environment, and
@@ -1904,6 +1979,19 @@ qloop alone at `-j 1`, and the table rendered by `ctest-report.py verify`.
   a186771a), it replaced the live user manager's private socket and exited,
   leaving `systemctl --user` refused host-wide until a daemon re-exec. The
   test points it at a directory of its own.
+
+**The pytest tests, registered beside them (2026-11-23, branch pilot/pytest).**
+`cmake/AxlPytest.cmake` is included at the END of the generated integration
+include, after the pool is resolved. It runs `pytest --collect-only
+--axl-emit-ctest` (axltest's emitter, the gtest_discover_tests contract),
+cached in the log directory like discover.sh's output, and registers each
+pytest node as `pytest.<file>::<test>` (label `case`, per-test lease) and
+each file as `pytest.<file>` (label `integration`, bundled on one lease).
+Pool slots are `RESOURCE_GROUPS guest_<class>_<arch>:1` per test. The build
+step is its own `pytest.prep` fixture, not integration.prep. A pytest test
+has no booted fallback, so with no pool configured it leases the user's
+service, and only `AXL_IT_POOL=off` empties it (the test then FAILS).
+`docs/AXL-Pytest-Test-Framework-Design.md` §6 is the full contract.
 
 ### 10.9 Slice 5b -- the release builds with CMake; CPack measured and NOT adopted (2026-11-08) -- REVERSED 2026-11-10
 
@@ -2623,7 +2711,7 @@ build) are orphaned outside the tree the KILL reaches. Those keep the KILL.
 
 | test | its process | on the TERM |
 |---|---|---|
-| `integration.test-*` | `lib/run-one.sh` | passes it to the attempt in flight (`lib/fwd-signal.sh`): `timeout` forwards it to the test's whole group, whose `common-test.sh` handlers clean up; `axlpool run` forwards it to its test and releases the lease. Then it TERMs, and after 10 s KILLs, whatever the attempt left reparented to it (it is their subreaper), prints `<name> FAIL Ns (stopped by SIGTERM from outside -- not its own Ns limit, and not a verdict)` with the output excerpt, and exits 143: no retry, no booted rerun, nothing cached |
+| `integration.test-*` | `lib/run-one.sh` | passes it to the attempt in flight (`lib/fwd-signal.sh`): `timeout` forwards it to the test's whole group, whose `common-test.sh` handlers clean up; `axlpool lease` forwards it to its test and releases the lease. Then it TERMs, and after 10 s KILLs, whatever the attempt left reparented to it (it is their subreaper), prints `<name> FAIL Ns (stopped by SIGTERM from outside -- not its own Ns limit, and not a verdict)` with the output excerpt, and exits 143: no retry, no booted rerun, nothing cached |
 | `unit.<App>` | `lib/pool-or-boot.sh` | pooled: as above, through the same `pool_attempt`; booted: it has exec'd `test-axl.sh` |
 | `unit.one-boot` | `test-axl.sh` | its `common-test.sh` handler (measured: exits in 0.05 s, its guest ended) |
 
@@ -2645,7 +2733,7 @@ interrupts (the fix `lib/podman-run.sh` made for its podman client).
 
 30 s is set by the designed worst case, not these: a pooled test that ignores
 the TERM is KILLed by the lease client after its own 10 s
-(`CHILD_TERM_GRACE_S`, `test/pool/axlpool/client.py`) and then released, and
+(`CHILD_TERM_GRACE_S`, `test/pool/poolclient/client.py`) and then released, and
 run-one gives what the attempt left behind up to 10 s more -- ~20 s, plus a
 loaded host's margin. ctest allows up to 60.
 
@@ -2913,3 +3001,46 @@ writer already has) and `CPACK_ARCHIVE_SORT_ENTRIES` (sort the staged file
 list before writing), with documentation and a release note, against v4.3.6.
 Not compiled against CMake's test suite and **not submitted** -- that is the
 owner's public action, if he wants it.
+
+### 10.19 The image registry and per-commit image manifests (2026-11-17)
+
+For test selection by image bytes (`docs/AXL-Test-Selection-Design.md`), the
+build now records what it made:
+
+- **The registry.** `axl_image_target()` -- which every image function calls
+  -- appends to a GLOBAL `AXL_IMAGES` list, and `axl_goals_finalize()` writes
+  `<tree>/axl-images.txt`: every declared `.efi`, build-tree relative, sorted,
+  through `file(CONFIGURE)` so a reconfigure that changes nothing does not
+  touch it. 332 images in the x64 debug tree; after a build of `all`, every
+  one exists.
+- **The manifest.** `scripts/image-manifest.py` hashes exactly the
+  registry's images (`snapshot`), diffs two manifests (`diff`: modified,
+  added or removed), and `record`s `<tree>/.image-manifests/<content>.txt`
+  (keyed by source content, below; `tree-id` prints the key).
+- **When it records.** `scripts/axl-build.sh` calls `record` after a
+  successful FULL build (`all`, or no goal); a partial goal leaves other
+  images stale and never records. The snapshot is filed by the SOURCE
+  CONTENT it was built from (the tracked work tree's git tree hash, taken
+  before the build through a temporary index), so committing exactly what
+  was built makes `HEAD^{tree}` its key (amended 2026-11-17; it was keyed
+  by commit and refused a dirty tree). `record` declines unless the bytes
+  are provably that content's: the content unchanged by the end of the
+  build, no tracked file (in a submodule too) written since it started (a
+  `git stash` or an edit reverted mid-build both rewrite files), no
+  submodule with uncommitted changes, and no untracked or staged-new file among
+  the build's inputs (`ninja -t inputs all` plus `-t deps`, 0.06 s -- so an
+  untracked `SCRATCH.txt` does not block it, but a driver dropped into
+  `third_party/edk2/` before `git add` does). It warns when one content's
+  images differ from its last build (a nondeterministic build), and
+  replaces an unreadable one. A record that fails is printed and does not
+  fail the build; selection refuses by name when it has no base.
+  Cost: 0.08 s for 332 images.
+- **Determinism, measured.** Touching `libaxl.a` relinks every image that
+  links it (270) from identical inputs; the manifests before and after are
+  byte-identical, so link, objcopy and `pe-set-debug` add no timestamp or
+  path. (Compile-side determinism is masked by ccache here; the release's
+  reproducibility test covers a clean build.)
+
+`test/integration/test-image-manifest.sh` pins all of it on fixture trees and
+a fixture repo, and drives `axl-build.sh` with `image-manifest.py` replaced
+by a stub (`AXL_IMAGE_MANIFEST`) to prove which builds record.

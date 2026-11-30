@@ -45,7 +45,7 @@ NEW_VER="9.9.9"      # a release published with the settled names
 OLD_VER="4.4.0"      # a release published before the rename
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # ---------------------------------------------------------------------------
 # Fixtures. A prefix, not a stub: link_tree walks bin/ and skips pe-set-debug,

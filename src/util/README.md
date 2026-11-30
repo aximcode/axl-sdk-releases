@@ -74,6 +74,16 @@ are dropped at the next begin or end. A faster tick costs CPU everywhere
 hold it only while something needs it. `axl_timer_period_us()` reports the
 tick in force.
 
+The other direction is for a machine you know is idle:
+`axl_timer_resolution_relax(50000, &id, &granted)` lets the tick SLOW to
+50 ms while no image holds a begin, and gives way to any begin the moment
+one is made. Every tick costs CPU whether anything needs it or not -- on an
+idle QEMU guest OVMF's timer interrupt, its USB, network and serial polls
+all run once per tick -- so a relaxed tick cuts an idle machine's cost in
+proportion (an idle x64 test-pool guest: 1,777 to 498 VM exits a second,
+1.7% to 0.5% of a host core). Everything that waits slows with it, so end
+the relax before work that needs timer resolution, not after.
+
 ### Firmware Globals
 
 After `AXL_APP` or `axl_driver_init`, these globals are available
@@ -304,6 +314,16 @@ if (axl_memmap_snapshot(&e, &n) == AXL_OK) {
 }
 ```
 
+The region view adds one rule the firmware maps do not state: on x64,
+the legacy BIOS window `[0xE0000, 0x100000)` is never UNMAPPED. Wherever
+the maps would make it UNMAPPED -- absent from both, or GCD NonExistent
+-- it is RESERVED, so it is readable (and, under the default policy,
+writable) like any other RESERVED span. Firmware may leave it out (a
+PowerEdge R6725 does), but the chipset always decodes it, and signature
+searches for `$RCI`, the SMBIOS 2.x anchor or the RSDP read it; without
+the rule a gated search skipped it and reported a present signature as
+missing. The raw `axl_memmap_snapshot` view is unchanged.
+
 ### RTC Wake Alarm
 
 `axl_time_get_wakeup()` / `axl_time_set_wakeup()` read and program the
@@ -328,7 +348,11 @@ axl_time_set_wakeup(NULL);     // disarm
 All four calls join the RTC mutual-exclusion group (UEFI 2.11
 Table 8.1) that `axl_time_realtime()` documents: GetTime, SetTime,
 GetWakeupTime and SetWakeupTime cannot overlap, so a call nested
-inside another RTC operation fails rather than reaching firmware.
+inside another RTC operation fails rather than reaching firmware. So
+does a call above `TPL_CALLBACK`, the highest level the RTC services
+allow (UEFI 2.11 Table 7.1) -- except a clock read, which, nested or
+raised, is served from the last completed reading, so a log line from
+a `TPL_NOTIFY` notify still carries a timestamp.
 
 ### Watchdog
 
@@ -392,15 +416,47 @@ See `sdk/examples/driver.c` for a complete example.
 Every AXL loader -- `axl_driver_load`, `axl_driver_load_sibling`,
 `axl_driver_load_dir`, `axl_driver_load_buffer*`, and everything built on
 them (`axl_image_load`/`axl_image_run`, the shared-driver and service
-ensure paths) -- takes an
-image packed by `axl-efi-pack` exactly as it takes a raw one. The decision is
-made from the CONTENT: a packed `.efi` is the self-extracting stub with the
-compressed original in a PE section named `.axlpack`
-([src/pack/README.md](../pack/README.md)), so the loader reads the file and
-looks at its PE section table. A raw file is loaded as it is; a file whose
+ensure paths, AxlNet's NIC-driver loads) -- RECOGNISES an image packed by
+`axl-efi-pack`. The decision is made from the CONTENT: a packed `.efi` is
+the self-extracting stub with the compressed original in a PE section named
+`.axlpack` ([src/pack/README.md](../pack/README.md)), so the loader reads
+the file and looks at its PE section table. A raw file is loaded as it is.
+
+A packed file loads only in an image that called
+`axl_driver_support_packed()` -- modelled on libarchive's
+`archive_read_support_filter_xz()`. Unpacking needs the LZMA decoder (about
+11 KB; x64 DEBUG, a probe calling `axl_driver_load` alone is 95,232 B
+without it and 106,496 B with it), and that call, in its own TU
+(`axl-driver-packed.c`), is the only thing that links it into a loader: the
+loaders hold just a function pointer it installs. With it, a file whose
 table names `.axlpack` is unpacked in-process and the ORIGINAL image is
-loaded. Either way `LoadImage` gets the bytes AND the file's own device
-path, so the image's `FilePath` and `DeviceHandle` are the file's.
+loaded. Without it a file whose payload header is a valid pack is refused
+(one whose `.axlpack` section is not a pack reads as raw, and a damaged
+header is refused with its status, both as with the call) -- `AXL_ERR` and
+one warning,
+
+```
+cannot load <file>: packed image, and packed-image support is not enabled -- call axl_driver_support_packed() first
+```
+
+-- and neither it nor its stub is loaded. Raw or unpacked, `LoadImage`
+gets the bytes AND the file's own device path, so the image's `FilePath` and
+`DeviceHandle` are the file's. `gate.check-pack-optin` holds the split, on
+both architectures: probes calling only `axl_driver_load`, only
+`axl_image_load`, and every public loader link the detection
+(`axl_pack_find_payload`) and no `Lzma*` or `axl_pack_unpack`; the controls
+that also call `axl_driver_support_packed()` link both.
+
+The call is per IMAGE: a launcher's opt-in does nothing for the resident
+driver it starts, which is a separate image with its own copy of libaxl.
+AxlService staging (`axl_service_start_staged`) makes the call itself, since
+it reads packed candidates anyway. Among the SDK's own tools, `netload`,
+`kbtune`, `mkrd`, `agent`, the network tools (`fetch`, `netinfo`,
+`rfbrowse`, `mkfixture`, `rndisfix`, `9p`'s client verbs), and the server
+drivers of `sshd` and `9p serve`/`9p mount` opt in -- each loads drivers
+from disk, or a companion the release wraps, and the network bring-up
+sweeps NIC drivers from disk. `fbcon` and the `sshd` launcher, which load
+only raw images embedded at build time, do not, and carry no decoder.
 
 ### Reading the File: 64 KB Reads, Never the Firmware's One Large Read
 
@@ -446,7 +502,8 @@ handle (unload-by-protocol-GUID keeps working), and no `axl-pack-stub` image
 is left resident. Only the Shell's own `load`, and the firmware, run the stub.
 A packed image that fails to unpack (corrupt, another architecture, out of
 range) is a load ERROR, logged as `cannot load <file>: <pack status>` -- it is
-never loaded as its stub.
+never loaded as its stub, and neither is one refused for want of
+`axl_driver_support_packed()`.
 
 ### Surviving a Driver That Hangs the Box (AxlAttempt)
 
@@ -730,8 +787,15 @@ never ran, so every result there is `UNKNOWN`. `exit` is refused with
 `AXL_DENIED` (in a `-nonest` Shell it would end the Shell hosting you while
 reporting 0), and so, with `AXL_ERR`, is an empty line (a nested Shell handed one starts a new session). Two
 limits are stated in the header: a script or pipe whose last status was
-not-found reads `NOT_RUN`, and a line cut short by Ctrl-C reads as if it
-finished. The measurements behind it are in
+not-found reads `NOT_RUN`, and a script the Ctrl-C stopped between two of
+its lines reads as if it finished.
+
+A Ctrl-C that ends the line is the line's, as POSIX `system(3)`: an AXL
+program a Ctrl-C ended hands the Shell's break back as it exits (so a
+script running it stops), and both calls take it here rather than leave it
+to end the caller -- `result.interrupted` says it happened. A break that
+was already pending for the caller is set aside while the line runs and is
+pending again afterwards. The measurements behind it are in
 `docs/AXL-Test-Guest-Pool-Design.md` §2.4.
 
 The reusable primitive underneath the FV launchers is

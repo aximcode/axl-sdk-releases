@@ -368,7 +368,31 @@ on_recv_complete(void *data)
     // never re-arm regardless of cb return — the UEFI recv op is
     // already torn down on those paths.
     //
+    AxlTcpRecvFrame frame = {
+        .loop       = saved_loop,
+        .recv_src   = saved_recv_src,
+        .cancel_src = saved_cancel_src,
+        .closed     = false,
+        .cancelled  = false,
+        .replaced   = false,
+        .prev       = sock->recv_frame,
+    };
+    sock->recv_frame = &frame;
     keep = cb(sock, cb_status, cb_data);
+    if (frame.closed) {
+        /* Closed inside the callback: the close removed this receive's
+           sources, and sock may be gone. */
+        return AXL_SOURCE_REMOVE;
+    }
+    sock->recv_frame = frame.prev;
+
+    /* Cancelled while the callback ran (on_recv_cancel), or replaced by a
+       receive the callback armed: this receive is over, whatever the callback
+       returned for the data it had. A replacement stands on its own sources
+       -- even one that has ended by now, which this must not bring back. */
+    if (frame.cancelled || frame.replaced) {
+        keep = false;
+    }
 
     if (!keep || cb_status != AXL_OK) {
         /* sock may be freed — only touch saved IDs. If cb called
@@ -384,26 +408,10 @@ on_recv_complete(void *data)
         return AXL_SOURCE_REMOVE;
     }
 
-    /* Kept: the same sources go on serving this receive -- unless the
-       callback armed a new one (axl_tcp_recv_async), which replaces it. */
-    if (sock->recv_source != 0) {
-        if (saved_cancel_src > 0) {
-            axl_loop_remove_source(saved_loop, saved_cancel_src);
-        }
-        return AXL_SOURCE_REMOVE;
-    }
-    /* The saved ids go back only onto the socket that still names their loop.
-       A failed axl_tcp_recv_async leaves recv_loop alone, so this holds today;
-       were it ever not to, restoring them would record ids on saved_loop under
-       another loop's name, where a later close or drop could never remove them
-       (source ids are unique across loops: removal from the wrong one is a
-       no-op). Stop the receive instead of leaking its sources. */
-    if (sock->recv_loop != saved_loop) {
-        if (saved_cancel_src > 0) {
-            axl_loop_remove_source(saved_loop, saved_cancel_src);
-        }
-        return AXL_SOURCE_REMOVE;
-    }
+    /* Kept: the same sources go on serving this receive. Neither the socket's
+       loop nor its receive can have changed under the callback: a receive it
+       armed (on any loop) set frame.replaced above, and one that failed left
+       the socket's receive state alone. */
     sock->recv_source        = saved_recv_src;
     sock->recv_cancel_source = saved_cancel_src;
 
@@ -480,6 +488,12 @@ on_recv_cancel(void *data)
     AxlTcpCallback  cb    = sock->on_recv;
     void           *udata = sock->recv_data;
 
+    /* No receive armed, but its callback is running (it holds the sources):
+       this cancel is that receive's. Its completion must not re-arm it once
+       the callback returns. */
+    if (sock->recv_source == 0 && sock->recv_frame != NULL) {
+        sock->recv_frame->cancelled = true;
+    }
     axl_efi_call(sock->tcp4->Cancel, 2, sock->tcp4,
                  &sock->rx_token.CompletionToken);
     axl_tcp_recv_drop_sources(sock);
@@ -508,6 +522,11 @@ axl_tcp_recv_async(
        Reachable from a send callback the teardown itself fired — a keep-alive
        server re-arms its recv from exactly there (start_conn_recv). */
     if (sock->closed) {
+        return AXL_ERR;
+    }
+    /* Test seam: refuse an arm on a socket with no loop yet -- in a server,
+       an accepted child's first (axl-tcp-internal.h, "recv-arm-fail"). */
+    if (sock->async_loop == NULL && _axl_tcp_test_point("recv-arm-fail")) {
         return AXL_ERR;
     }
 
@@ -624,6 +643,19 @@ axl_tcp_recv_async(
     sock->recv_capacity = size;
     sock->recv_size     = size;  /* rewritten to bytes-received by on_recv_complete */
     sock->recv_end      = EFI_SUCCESS;   /* nothing has ended this recv yet */
+
+    /* Armed from inside a receive callback, this receive replaces the one
+       whose callback is running -- whose cancel source is still registered,
+       held by that callback (AxlTcpRecvFrame), not by the socket. Left, the
+       old cancellable would cancel THIS receive. Only now, on success: a
+       re-arm that fails keeps the old receive, cancellable included. */
+    if (sock->recv_frame != NULL) {
+        sock->recv_frame->replaced = true;
+        if (sock->recv_frame->cancel_src != 0) {
+            axl_loop_remove_source(sock->recv_frame->loop, sock->recv_frame->cancel_src);
+            sock->recv_frame->cancel_src = 0;
+        }
+    }
 
     if (cancel != NULL) {
         sock->recv_cancel_source = axl_loop_add_event(

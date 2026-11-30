@@ -809,7 +809,7 @@ apply_log_port(const ScRow *row, const AxlConfigFileEntry *e, SshdOpts *o,
                SshdConfError *err)
 {
     if (!sshd_conf_log_port_parse(e->argv[0], &o->log_port)) {
-        return refuse(err, e->line, "%s: \"%s\" is not auto, none or a port number",
+        return refuse(err, e->line, "%s: \"%s\" is not auto, none, console or a port number",
                       row->keyword, e->argv[0]);
     }
     return AXL_OK;
@@ -819,8 +819,12 @@ static void
 show_log_port(const ScRow *row, const SshdOpts *o, char *out, size_t cap)
 {
     (void)row;
-    if (o->log_port == SSHD_LOG_PORT_AUTO || o->log_port == SSHD_LOG_PORT_NONE) {
-        axl_strlcpy(out, o->log_port == SSHD_LOG_PORT_AUTO ? "auto" : "none", cap);
+    if (o->log_port == SSHD_LOG_PORT_AUTO) {
+        axl_strlcpy(out, "auto", cap);
+    } else if (o->log_port == SSHD_LOG_PORT_NONE) {
+        axl_strlcpy(out, "none", cap);
+    } else if (o->log_port == SSHD_LOG_PORT_CONSOLE) {
+        axl_strlcpy(out, "console", cap);
     } else {
         axl_snprintf(out, cap, "%llu", (unsigned long long)o->log_port);
     }
@@ -1081,8 +1085,16 @@ sshd_conf_log_port_parse(const char *s, uint64_t *out)
     uint64_t v   = 0;
     bool     big = false;
 
-    if (axl_strcasecmp(s, "auto") == 0 || axl_strcasecmp(s, "none") == 0) {
-        *out = (s[0] | 0x20) == 'a' ? SSHD_LOG_PORT_AUTO : SSHD_LOG_PORT_NONE;
+    if (axl_strcasecmp(s, "auto") == 0) {
+        *out = SSHD_LOG_PORT_AUTO;
+        return true;
+    }
+    if (axl_strcasecmp(s, "none") == 0) {
+        *out = SSHD_LOG_PORT_NONE;
+        return true;
+    }
+    if (axl_strcasecmp(s, "console") == 0) {
+        *out = SSHD_LOG_PORT_CONSOLE;
         return true;
     }
     if (!parse_dec(s, &v, &big) || big || v > 65535u) {

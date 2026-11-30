@@ -66,18 +66,18 @@ RESP=$(test_curl "${CURL_OPTS[@]}" -w "\n%{http_code}" "${BASE_URL}/api/version"
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "HTTPS GET /api/version returns 200" || fail "HTTPS GET (got $CODE)"
-echo "$BODY" | grep -q '"version"' && pass "HTTPS response has version" || fail "HTTPS missing version"
+grep -q '"version"' <<< "$BODY" && pass "HTTPS response has version" || fail "HTTPS missing version"
 
 # GET /plain over HTTPS
 RESP=$(test_curl "${CURL_OPTS[@]}" -w "\n%{http_code}" "${BASE_URL}/plain" || true)
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "HTTPS GET /plain returns 200" || fail "HTTPS /plain (got $CODE)"
-echo "$BODY" | grep -q "Hello from AxlNet" && pass "HTTPS /plain body correct" || fail "HTTPS /plain wrong body"
+grep -q "Hello from AxlNet" <<< "$BODY" && pass "HTTPS /plain body correct" || fail "HTTPS /plain wrong body"
 
 # Verify TLS is actually being used (cert info)
 CERT_INFO=$(curl "${CURL_OPTS[@]}" -v "${BASE_URL}/plain" 2>&1 | grep -i 'SSL\|TLS\|subject' | head -3)
-if echo "$CERT_INFO" | grep -qi 'TLS'; then
+if grep -qi 'TLS' <<< "$CERT_INFO"; then
     pass "TLS handshake confirmed"
 else
     fail "TLS handshake not detected"

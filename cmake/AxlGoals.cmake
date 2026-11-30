@@ -13,6 +13,7 @@
 axl_goal(9p IMAGES tools/9p.efi)
 axl_goal(9p-mount-selftest IMAGES 9p-mount-selftest.efi)
 axl_goal(9p-server-selftest IMAGES 9p-server-selftest.efi)
+axl_goal(abs-pointer-probe IMAGES abs-pointer-probe.efi)
 axl_goal(axbench IMAGES tools/axbench.efi)
 axl_goal(axl-busybox IMAGES axl.efi build/axl-pack-stub-app-empty.efi
     build/axl-pack-stub-drv-empty.efi)
@@ -44,6 +45,7 @@ axl_goal(console-device-wide-restore-smoke IMAGES
     drivers/console-device-wide-restore-smoke.efi)
 axl_goal(console-device-wide-smoke IMAGES drivers/console-device-wide-smoke.efi)
 axl_goal(console-reshape-selftest IMAGES console-reshape-selftest.efi)
+axl_goal(console-share-selftest IMAGES console-share-selftest.efi)
 axl_goal(console-text-mode-selftest IMAGES console-text-mode-selftest.efi)
 axl_goal(cpu-simd-selftest IMAGES cpu-simd-selftest.efi)
 axl_goal(cpu-spin-fixture IMAGES cpu-spin-fixture.efi)
@@ -72,6 +74,7 @@ axl_goal(embed-asset IMAGES embed-asset.efi)
 axl_goal(event-demo IMAGES event-demo.efi)
 axl_goal(exit-status-selftest IMAGES exit-status-selftest.efi)
 axl_goal(exit-status-selftest-minimal IMAGES exit-status-selftest-minimal.efi)
+axl_goal(netinfo IMAGES tools/netinfo.efi)
 axl_goal(shell-status-selftest IMAGES shell-status-selftest.efi)
 axl_goal(timer-res-selftest IMAGES timer-res-selftest.efi)
 axl_goal(net-latency-selftest IMAGES net-latency-selftest.efi)
@@ -138,12 +141,14 @@ axl_goal(sd-sibling IMAGES sd-sibling-driver-a.efi sd-sibling-driver-b.efi
 axl_goal(sd-sibling-driver-a IMAGES sd-sibling-driver-a.efi)
 axl_goal(sd-sibling-driver-b IMAGES sd-sibling-driver-b.efi)
 axl_goal(sd-sibling-probe IMAGES sd-sibling-probe.efi)
+axl_goal(serial-held IMAGES serial-held-probe.efi serial-hold-driver.efi)
 axl_goal(service-demo IMAGES service_demo-dxe.efi service_demo.efi)
 axl_goal(service-demo-custom IMAGES service_demo_custom-dxe.efi service_demo_custom.efi)
 axl_goal(sftp-server IMAGES tools/SftpServer.efi)
 axl_goal(sha256sum IMAGES tools/sha256sum.efi)
 axl_goal(shell-growth-test IMAGES shell-growth-test.efi)
 axl_goal(shell-launcher IMAGES axl-shell-launcher.efi)
+axl_goal(sleep IMAGES tools/sleep.efi)
 axl_goal(smbus-hc-shim IMAGES SmbusHcShim.efi)
 axl_goal(ssh-server-selftest IMAGES ssh-server-selftest.efi)
 axl_goal(sshd IMAGES tools/sshd.efi)
@@ -160,13 +165,15 @@ axl_goal(stdio-bridge-reap-test IMAGES stdio-bridge-leak.efi stdio-bridge-reap-t
 axl_goal(stdio-bridge-self IMAGES stdio-bridge-self.efi)
 axl_goal(svc-embonly IMAGES svc_embonly-decoy-dxe.efi svc_embonly-dxe.efi
     svc_embonly.efi)
+axl_goal(svc-reset-rebind IMAGES svc_reset_rebind.efi)
 axl_goal(svc-startfail IMAGES svc_startfail-dxe.efi svc_startfail.efi)
+axl_goal(svc-logring IMAGES svc_logring.efi svc_logring_console.efi)
 axl_goal(svc-tdfail IMAGES svc_tdfail.efi svc_tdfail_foreign.efi)
 axl_goal(svc-verdict IMAGES svc_verdict.efi svc_verdict_leak.efi)
 axl_goal(task-pool-mp-selftest IMAGES task-pool-mp-selftest.efi)
 axl_goal(tcp-echo-server IMAGES tcp-echo-server.efi)
 axl_goal(tests IMAGES AxlTest9p.efi AxlTestAta.efi AxlTestAuth.efi AxlTestCompositor.efi
-    AxlTestCpuIdle.efi AxlTestCrypto.efi AxlTestCursor.efi AxlTestData.efi
+    AxlTestConsoleShare.efi AxlTestCpuIdle.efi AxlTestCrypto.efi AxlTestCursor.efi AxlTestData.efi
     AxlTestDriver.efi AxlTestEd25519.efi AxlTestEvent.efi AxlTestFileView.efi
     AxlTestFind.efi AxlTestFsProvider.efi AxlTestFw.efi AxlTestGfx.efi
     AxlTestGfxRegion.efi AxlTestHii.efi AxlTestIO.efi AxlTestInput.efi AxlTestIpmi.efi
@@ -189,7 +196,8 @@ axl_goal(tools IMAGES build/axl-pack-stub-app-empty.efi
     tools/lspci.efi tools/lsproto.efi tools/lsusb.efi tools/md5sum.efi tools/memspd.efi
     tools/mkfixture.efi tools/mkrd.efi tools/netinfo.efi tools/netload.efi
     tools/nvme.efi tools/paste.efi tools/rfbrowse.efi tools/rndisfix.efi tools/scsi.efi
-    tools/sed.efi tools/sha256sum.efi tools/smart.efi tools/sshd-full.efi tools/sshd.efi
+    tools/sed.efi tools/sha256sum.efi tools/sleep.efi tools/smart.efi tools/sshd-full.efi
+    tools/sshd.efi
     tools/sysinfo.efi tools/tar.efi tools/timetest.efi tools/tr.efi)
 axl_goal(upgrade-svc IMAGES upgrade-svc-dxe.efi upgrade-svc.efi)
 axl_goal(upgrade-svc-test IMAGES upgrade-svc-dxe-broken-packed.efi
@@ -198,6 +206,7 @@ axl_goal(upgrade-svc-test IMAGES upgrade-svc-dxe-broken-packed.efi
     upgrade-svc-dxe-q1.efi upgrade-svc-dxe-q2.efi upgrade-svc-dxe-q5.efi
     upgrade-svc-dxe-v2.efi upgrade-svc-dxe-wedge.efi upgrade-svc-dxe.efi
     upgrade-svc-t.efi upgrade-svc-t1.efi upgrade-svc.efi)
+axl_goal(verdict-quiet IMAGES verdict-quiet.efi)
 axl_goal(vmedia IMAGES image-path-driver-big.efi vmedia-check.efi vmedia-fs-driver.efi)
 axl_goal(volume-map-test IMAGES volume-map-test.efi)
 

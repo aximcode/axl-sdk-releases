@@ -64,7 +64,9 @@
  * pointer handle with a live GetState, so you can see exactly what a platform
  * publishes. Capture the serial log to diagnose a cursor that won't track.
  *
- * View over reverse VNC (run-qemu.sh adds usb-tablet = an absolute pointer):
+ * View over reverse VNC (run-qemu.sh adds a relative usb-mouse for a live
+ * display; for an absolute pointer add `--qemu-arg -device
+ * --qemu-arg virtio-tablet-pci`):
  *   ./scripts/run-qemu.sh --vnc-reverse HOST:PORT pointer-tune-demo.efi
  *
  * Build with: scripts/axl-build.sh pointer-tune-demo

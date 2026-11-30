@@ -1,0 +1,30 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "mode": "split",
+        "executable": {
+            "filename": "/fw/shadowed-code.raw",
+            "format": "raw"
+        },
+        "nvram-template": {
+            "filename": "/fw/shadowed-vars.raw",
+            "format": "raw"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "aarch64",
+            "machines": [
+                "virt-*"
+            ]
+        }
+    ],
+    "features": [
+        "verbose-static"
+    ],
+    "tags": []
+}

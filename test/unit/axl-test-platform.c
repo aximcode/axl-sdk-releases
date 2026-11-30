@@ -11,6 +11,7 @@
 #include "axl-test.h"
 #include "axl-backend.h"     /* axl_backend_shell_std{in,out,err} */
 #include "axl-stdio-bridge.h"  /* AxlStdioBridge, AXL_STDIO_BRIDGE_GUID, install/uninstall */
+#include "../../src/util/axl-mem-region-internal.h"  /* _axl_mem_region_merge */
 #include <axl/axl-log.h>
 #include <axl/axl-shared-driver.h>  /* axl_shared_driver_install_stdio_bridge */
 #include <axl/axl-spd.h>
@@ -2416,10 +2417,28 @@ test_serial_io(void)
     test_check(axl_serial_next((AxlHandle)&local_marker) == first,
                "serial: prev not in the set restarts at the first port");
 
+    /* A port another agent holds exclusively (a pool's guest agent on a
+       virtio-serial port, say) is refused by every open and is nobody's to
+       write: byte I/O uses the first port no one holds. A console port is
+       never held, and the runner's console UART is one. */
+    test_check(!axl_serial_is_held(NULL), "serial: is_held(NULL) is false");
+    AxlHandle io = first;
+    while (io != NULL && axl_serial_is_held(io)) {
+        io = axl_serial_next(io);
+    }
+    test_check(io != NULL, "serial: a port no other agent holds exists");
+    /* The console's own UART: its terminal opens it BY_DRIVER, which is no
+       hold -- an is_held that counted any driver open would refuse it. */
+    AxlHandle con = NULL;
+    while ((con = axl_serial_next(con)) != NULL && !axl_serial_is_console(con)) {
+    }
+    test_check(con != NULL && !axl_serial_is_held(con),
+               "serial: the console's port is not held");
+
     /* --- Byte I/O (open / write / read) against the live firmware port --- */
     AxlSerial *sp = NULL;
-    test_check(axl_serial_open(first, &sp) == AXL_OK && sp != NULL,
-               "serial: open the first port");
+    test_check(axl_serial_open(io, &sp) == AXL_OK && sp != NULL,
+               "serial: open the first port no other agent holds");
     if (sp != NULL) {
         /* Write through the real SerialIo->Write. The port is the shared
            console UART, so write a bare CRLF: UEFI is single-threaded (this
@@ -2460,16 +2479,16 @@ test_serial_io(void)
        not open() honours its "leaves out NULL" contract. */
     AxlSerial *poison = (AxlSerial *)(uintptr_t)0x1;
     AxlSerial *excl = NULL, *second = poison;
-    test_check(!axl_serial_is_open(first),
+    test_check(!axl_serial_is_open(io),
                "serial excl: is_open false before any open");
-    test_check(axl_serial_open(first, &excl) == AXL_OK && excl != NULL,
+    test_check(axl_serial_open(io, &excl) == AXL_OK && excl != NULL,
                "serial excl: first open succeeds");
-    test_check(axl_serial_is_open(first),
+    test_check(axl_serial_is_open(io),
                "serial excl: is_open true while held");
-    test_check(axl_serial_open(first, &second) == AXL_BUSY && second == NULL,
+    test_check(axl_serial_open(io, &second) == AXL_BUSY && second == NULL,
                "serial excl: second open returns AXL_BUSY, leaves out NULL");
     second = poison;
-    test_check(axl_serial_open_shared(first, &second) == AXL_BUSY
+    test_check(axl_serial_open_shared(io, &second) == AXL_BUSY
                && second == NULL,
                "serial excl: shared open refused while an EXCLUSIVE open holds it");
 
@@ -2477,7 +2496,7 @@ test_serial_io(void)
        (get_mode, get_control) is reachable from the open port alone -- a
        consumer no longer has to keep the enumeration index around just to
        read back before a read-modify-write. */
-    test_check(axl_serial_handle(excl) == first,
+    test_check(axl_serial_handle(excl) == io,
                "serial excl: the open port reports the handle it came from");
     test_check(axl_serial_handle(NULL) == NULL,
                "serial excl: handle(NULL) is NULL");
@@ -2486,25 +2505,25 @@ test_serial_io(void)
                "serial excl: read-modify-write is expressible from the port alone");
 
     axl_serial_close(excl);
-    test_check(!axl_serial_is_open(first),
+    test_check(!axl_serial_is_open(io),
                "serial excl: close releases the claim");
-    test_check(axl_serial_open(first, &excl) == AXL_OK,
+    test_check(axl_serial_open(io, &excl) == AXL_OK,
                "serial excl: reopen after close succeeds");
     axl_serial_close(excl);
 
     /* Deliberate sharing still works, but only among sharers. */
     AxlSerial *sh1 = NULL, *sh2 = NULL, *ex3 = poison;
-    test_check(axl_serial_open_shared(first, &sh1) == AXL_OK && sh1 != NULL,
+    test_check(axl_serial_open_shared(io, &sh1) == AXL_OK && sh1 != NULL,
                "serial excl: shared open succeeds on a free port");
-    test_check(axl_serial_open_shared(first, &sh2) == AXL_OK && sh2 != NULL,
+    test_check(axl_serial_open_shared(io, &sh2) == AXL_OK && sh2 != NULL,
                "serial excl: a second SHARED open is allowed");
-    test_check(axl_serial_open(first, &ex3) == AXL_BUSY && ex3 == NULL,
+    test_check(axl_serial_open(io, &ex3) == AXL_BUSY && ex3 == NULL,
                "serial excl: exclusive open refused while shared opens exist");
     axl_serial_close(sh1);
-    test_check(axl_serial_is_open(first),
+    test_check(axl_serial_is_open(io),
                "serial excl: still open while the other sharer holds it");
     axl_serial_close(sh2);
-    test_check(!axl_serial_is_open(first),
+    test_check(!axl_serial_is_open(io),
                "serial excl: released when the last sharer closes");
     test_check(!axl_serial_is_open((AxlHandle)&local_marker),
                "serial excl: is_open false for a non-serial handle");
@@ -2516,7 +2535,7 @@ test_serial_io(void)
     size_t               n = 0;
     AxlSerialMode        zmode;
     axl_memset(&zmode, 0, sizeof(zmode));
-    test_check(axl_serial_open(first, NULL) == AXL_ERR,
+    test_check(axl_serial_open(io, NULL) == AXL_ERR,
                "serial: open NULL out -> AXL_ERR");
     test_check(axl_serial_open((AxlHandle)&local_marker, &sp) == AXL_ERR,
                "serial: open non-serial handle -> AXL_ERR");
@@ -2982,12 +3001,165 @@ test_tpm_seal(void)
         if (got != NULL) {
             axl_free(got);
         }
+
+        /* A REAL blob's set reads back as sealed -- {0,7}, {7,0} (the same
+           set), {0} -- and a forged header reads as forged but cannot unseal:
+           the selection is in the sealed object's policy digest. */
+        static const uint32_t p07[2] = { 0, 7 };
+        static const uint32_t p70[2] = { 7, 0 };
+        static const uint32_t p0[1] = { 0 };
+        const struct { const uint32_t *pcrs; size_t n; uint32_t mask; const char *what; } sel[] = {
+            { p07, 2, 0x81u, "tpm sealed pcr mask: a blob sealed to {0,7} reads 0x81" },
+            { p70, 2, 0x81u, "tpm sealed pcr mask: a blob sealed to {7,0} reads 0x81 too" },
+            { p0, 1, 0x1u, "tpm sealed pcr mask: a blob sealed to {0} reads 0x1" },
+        };
+        for (size_t k = 0; k < sizeof sel / sizeof sel[0]; k++) {
+            uint8_t *sb = NULL;
+            size_t sb_len = 0;
+            uint32_t rm = 0;
+            test_check(axl_tpm_seal(secret, sizeof secret, sel[k].pcrs, sel[k].n,
+                                    &sb, &sb_len, NULL) == AXL_OK
+                           && axl_tpm_sealed_pcr_mask(sb, sb_len, &rm) == AXL_OK
+                           && rm == sel[k].mask,
+                       sel[k].what);
+            if (k == 2 && sb != NULL && sb_len > 7) {
+                /* The control: the UNFORGED {0} blob unseals. */
+                uint8_t *cs = NULL;
+                size_t cs_len = 0;
+                test_check(axl_tpm_unseal(sb, sb_len, &cs, &cs_len, NULL) == AXL_OK,
+                           "tpm sealed pcr mask: control -- the unforged {0} blob unseals");
+                if (cs != NULL) {
+                    axl_free(cs);
+                }
+                /* {0} forged to {0,7}: one more index after the header's. */
+                uint8_t *fb = axl_malloc(sb_len + 1);
+                bool forged_reads = false;
+                AxlStatus fu = AXL_OK;
+                AxlTpmError ferr = { NULL, 0 };
+                if (fb != NULL) {
+                    axl_memcpy(fb, sb, 7);              /* magic, version, count, index 0 */
+                    fb[5] = 2;
+                    fb[7] = 7;
+                    axl_memcpy(fb + 8, sb + 7, sb_len - 7);
+                    uint32_t fm = 0;
+                    forged_reads = axl_tpm_sealed_pcr_mask(fb, sb_len + 1, &fm) == AXL_OK
+                                   && fm == 0x81u;
+                    uint8_t *fs = NULL;
+                    size_t fs_len = 0;
+                    fu = axl_tpm_unseal(fb, sb_len + 1, &fs, &fs_len, &ferr);
+                    if (fs != NULL) {
+                        axl_free(fs);
+                    }
+                    axl_free(fb);
+                }
+                test_check(forged_reads,
+                           "tpm sealed pcr mask: a header forged {0} -> {0,7} reads 0x81");
+                /* The policy is what refuses it: PolicyPCR extends the session
+                   under the forged selection, and TPM2_Unseal is denied. */
+                test_check(fu == AXL_DENIED && ferr.stage != NULL
+                               && axl_strcmp(ferr.stage, "TPM2_Unseal") == 0,
+                           "tpm sealed pcr mask: ...but the forged blob is DENIED at TPM2_Unseal");
+            }
+            if (sb != NULL) {
+                axl_free(sb);
+            }
+        }
     } else {
         test_check(axl_tpm_seal(secret, sizeof secret, pcrs, 1, &blob, &blob_len,
                                 NULL) == AXL_ERR,
                    "tpm seal: AXL_ERR without a TPM");
-        test_skip_n(5, "tpm seal: no TPM");
+        test_skip_n(11, "tpm seal: no TPM");
     }
+}
+
+/* A sealed blob's PCR set, read with no TPM: hand-built 'ATS1' blobs (magic,
+   version 1, count, one byte per index, then the public and private TPM2Bs --
+   empty here). Each malformed blob is ALSO handed to axl_tpm_unseal: the
+   accessor accepts exactly the blobs unseal parses (one parser), so what one
+   rejects as malformed the other must too. */
+static bool
+unseal_rejects(
+    const uint8_t *blob,
+    size_t         len
+    )
+{
+    uint8_t *sec = NULL;
+    size_t sec_len = 0;
+    AxlStatus rc = axl_tpm_unseal(blob, len, &sec, &sec_len, NULL);
+    if (sec != NULL) {
+        axl_free(sec);
+    }
+    return rc == AXL_INVALID;
+}
+
+static void
+test_tpm_sealed_pcr_mask(void)
+{
+    static const uint8_t b07[] = { 'A', 'T', 'S', '1', 1, 2, 0, 7, 0, 0, 0, 0 };
+    static const uint8_t b70[] = { 'A', 'T', 'S', '1', 1, 2, 7, 0, 0, 0, 0, 0 };
+    static const uint8_t b007[] = { 'A', 'T', 'S', '1', 1, 3, 0, 0, 7, 0, 0, 0, 0 };
+    static const uint8_t b0[] = { 'A', 'T', 'S', '1', 1, 1, 0, 0, 0, 0, 0 };
+    static const uint8_t b8[] = { 'A', 'T', 'S', '1', 1, 8, 23, 1, 2, 3, 4, 5, 6, 0,
+                                  0, 0, 0, 0 };
+    static const uint8_t btail[] = { 'A', 'T', 'S', '1', 1, 1, 7, 0, 0, 0, 0, 0xAA, 0xBB };
+    uint32_t m = 0;
+
+    test_check(axl_tpm_sealed_pcr_mask(b07, sizeof b07, &m) == AXL_OK && m == 0x81u,
+               "tpm sealed pcr mask: a {0,7} blob reads 0x81");
+    test_check(axl_tpm_sealed_pcr_mask(b70, sizeof b70, &m) == AXL_OK && m == 0x81u,
+               "tpm sealed pcr mask: {7,0} is the same set as {0,7} (0x81)");
+    test_check(axl_tpm_sealed_pcr_mask(b007, sizeof b007, &m) == AXL_OK && m == 0x81u,
+               "tpm sealed pcr mask: {0,0,7} is the same set too (0x81)");
+    test_check(axl_tpm_sealed_pcr_mask(b0, sizeof b0, &m) == AXL_OK && m == 0x1u,
+               "tpm sealed pcr mask: a {0} blob reads 0x1");
+    test_check(axl_tpm_sealed_pcr_mask(b8, sizeof b8, &m) == AXL_OK && m == 0x80007Fu,
+               "tpm sealed pcr mask: the most indices a blob lists "
+               "(AXL_TPM_SEAL_MAX_PCRS), PCR 23 included");
+    test_check(axl_tpm_sealed_pcr_mask(btail, sizeof btail, &m) == AXL_OK && m == 0x80u
+                   && !unseal_rejects(btail, sizeof btail),
+               "tpm sealed pcr mask: bytes past the sealed objects are ignored, "
+               "as unseal ignores them");
+    test_check(!unseal_rejects(b07, sizeof b07),
+               "tpm sealed pcr mask: control -- unseal PARSES the well-formed blob "
+               "(it fails later, at the TPM)");
+
+    /* Truncated at EVERY length short of whole: AXL_INVALID, the mask
+       untouched, and unseal rejects each as malformed too. */
+    bool all = true;
+    for (size_t len = 0; len < sizeof b07; len++) {
+        m = 0xEEu;
+        all = all && axl_tpm_sealed_pcr_mask(b07, len, &m) == AXL_INVALID && m == 0xEEu
+                  && unseal_rejects(b07, len);
+    }
+    test_check(all, "tpm sealed pcr mask: a blob truncated at every length is AXL_INVALID, "
+                    "as unseal says");
+
+    struct { const char *what; uint8_t b[16]; size_t len; } bad[] = {
+        { "tpm sealed pcr mask: wrong magic",
+          { 'A', 'T', 'S', '2', 1, 1, 0, 0, 0, 0, 0 }, 11 },
+        { "tpm sealed pcr mask: wrong version",
+          { 'A', 'T', 'S', '1', 2, 1, 0, 0, 0, 0, 0 }, 11 },
+        { "tpm sealed pcr mask: no PCRs",
+          { 'A', 'T', 'S', '1', 1, 0, 0, 0, 0, 0 }, 10 },
+        { "tpm sealed pcr mask: more indices than AXL_TPM_SEAL_MAX_PCRS",
+          { 'A', 'T', 'S', '1', 1, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0 }, 16 },
+        { "tpm sealed pcr mask: a PCR index > 23",
+          { 'A', 'T', 'S', '1', 1, 1, 24, 0, 0, 0, 0 }, 11 },
+        { "tpm sealed pcr mask: a public area longer than the blob",
+          { 'A', 'T', 'S', '1', 1, 1, 0, 0, 9, 0, 0 }, 11 },
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        m = 0xEEu;
+        test_check(axl_tpm_sealed_pcr_mask(bad[i].b, bad[i].len, &m) == AXL_INVALID
+                       && m == 0xEEu && unseal_rejects(bad[i].b, bad[i].len),
+                   bad[i].what);
+    }
+
+    m = 0xEEu;
+    test_check(axl_tpm_sealed_pcr_mask(NULL, 0, &m) == AXL_INVALID && m == 0xEEu,
+               "tpm sealed pcr mask: NULL blob -> AXL_INVALID, mask untouched");
+    test_check(axl_tpm_sealed_pcr_mask(b07, sizeof b07, NULL) == AXL_INVALID,
+               "tpm sealed pcr mask: NULL out_mask -> AXL_INVALID");
 }
 
 // ---------------------------------------------------------------------------
@@ -4783,6 +4955,148 @@ test_mem_region(void)
 }
 
 // ---------------------------------------------------------------------------
+// The x86 legacy BIOS window [0xE0000, 0x100000) is always decoded (shadow
+// ROM): $RCI, $SCB, the SMBIOS 2.x anchor and the ACPI RSDP live there, and
+// tools search it. Firmware need not describe it in either map -- a real
+// server left it a gap, so the region map called it UNMAPPED and every
+// gated read skipped it, turning a present $RCI into "not found". On x64 it
+// must be mapped and readable; on aa64 there is no such window.
+// ---------------------------------------------------------------------------
+#define MEM_BIOS_WINDOW_TESTS  3
+
+static void
+test_mem_region_bios_window(void)
+{
+#if defined(__x86_64__)
+    AxlMemRegion r;
+    test_check(axl_mem_phys_region_at(0xF0000, &r) == AXL_OK  /* $RCI's segment */
+               && r.type != AXL_MEM_REGION_UNMAPPED,
+               "bios window: 0xF0000 is not UNMAPPED");
+    test_check(axl_mem_phys_is_accessible(
+                   (uintptr_t)AXL_MEM_BIOS_WINDOW_LO,
+                   (size_t)(AXL_MEM_BIOS_WINDOW_HI - AXL_MEM_BIOS_WINDOW_LO),
+                   false),
+               "bios window: [0xE0000, 0x100000) is readable");
+    uint8_t b[16];
+    test_check(axl_mem_phys_read_range((uintptr_t)AXL_MEM_BIOS_WINDOW_HI - sizeof(b),
+                                       sizeof(b), 1, b) == AXL_OK,
+               "bios window: read_range of its last 16 bytes succeeds");
+#else
+    test_skip_n(MEM_BIOS_WINDOW_TESTS, "bios window: x86 only");
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// The merge core under synthetic maps. OVMF describes the BIOS window, so the
+// live-map test above passes with or without the rule; only a map shaped like
+// the R6725's (the window absent, or GCD NonExistent) shows the rule acting,
+// and only exact region lists pin its edges. Arch-independent: the rule is a
+// parameter here, so both arches run every case.
+// ---------------------------------------------------------------------------
+#define RAM  AXL_MEM_REGION_RAM
+#define RSV  AXL_MEM_REGION_RESERVED
+#define MMIO AXL_MEM_REGION_MMIO
+#define UNM  AXL_MEM_REGION_UNMAPPED
+
+typedef struct {
+    uint64_t         base;
+    uint64_t         len;
+    AxlMemRegionType type;
+} MergeWant;
+
+// True iff merging gives exactly @p want (count, bounds and types).
+static bool
+merge_is(const AxlMemRegionIv *efi, size_t ne, const AxlMemRegionIv *gcd,
+         size_t ng, bool bios, const MergeWant *want, size_t nw)
+{
+    AxlMemRegion *r = NULL;
+    size_t        n = 0;
+    if (_axl_mem_region_merge(efi, ne, gcd, ng, bios, &r, &n) != AXL_OK) {
+        return false;
+    }
+    bool ok = (n == nw);
+    for (size_t i = 0; ok && i < n; i++) {
+        ok = (uint64_t)r[i].base == want[i].base && r[i].len == want[i].len
+             && r[i].type == want[i].type;
+    }
+    if (!ok) {
+        for (size_t i = 0; i < n; i++) {
+            axl_printf("    got [%llx, %llx) type %d\n",
+                       (unsigned long long)r[i].base,
+                       (unsigned long long)r[i].base + r[i].len,
+                       (int)r[i].type);
+        }
+    }
+    axl_free(r);
+    return ok;
+}
+
+static void
+test_mem_region_merge(void)
+{
+    // The R6725 shape: RAM below 640 KiB, the rest of the first MiB GCD
+    // NonExistent, RAM above.
+    const AxlMemRegionIv efi_lo[] = { { 0, 0xA0000, RAM, 0 } };
+    const AxlMemRegionIv gcd_ne[] = {
+        { 0xA0000, 0x100000, UNM, 0 }, { 0x100000, 0x200000, RAM, 0 },
+    };
+    const MergeWant with_rule[] = {
+        { 0, 0xA0000, RAM }, { 0xA0000, 0x40000, UNM },
+        { 0xE0000, 0x20000, RSV }, { 0x100000, 0x100000, RAM },
+    };
+    test_check(merge_is(efi_lo, 1, gcd_ne, 2, true, with_rule, 4),
+               "merge: GCD NonExistent window -> exactly [E0000,100000) RESERVED");
+    const MergeWant without_rule[] = {
+        { 0, 0xA0000, RAM }, { 0xA0000, 0x60000, UNM },
+        { 0x100000, 0x100000, RAM },
+    };
+    test_check(merge_is(efi_lo, 1, gcd_ne, 2, false, without_rule, 3),
+               "merge: without the rule the window stays UNMAPPED");
+
+    // One NonExistent span straddling the whole window: no map boundary at
+    // either edge, so only the rule's own edges can cut it, and the span
+    // past 1 MiB must stay UNMAPPED.
+    const AxlMemRegionIv gcd_wide[] = { { 0xA0000, 0x200000, UNM, 0 } };
+    const MergeWant wide[] = {
+        { 0, 0xA0000, RAM }, { 0xA0000, 0x40000, UNM },
+        { 0xE0000, 0x20000, RSV }, { 0x100000, 0x100000, UNM },
+    };
+    test_check(merge_is(efi_lo, 1, gcd_wide, 1, true, wide, 4),
+               "merge: a span straddling the window is cut at its edges");
+
+    // Nothing described below 1 MiB at all (EFI-map-only mode).
+    const AxlMemRegionIv efi_hi[] = { { 0x100000, 0x200000, RAM, 0 } };
+    const MergeWant absent[] = {
+        { 0xE0000, 0x20000, RSV }, { 0x100000, 0x100000, RAM },
+    };
+    test_check(merge_is(efi_hi, 1, NULL, 0, true, absent, 2),
+               "merge: window absent from both maps -> RESERVED");
+
+    // Partly described: a firmware type inside the window wins; only the
+    // undescribed part becomes RESERVED.
+    const AxlMemRegionIv efi_part[] = {
+        { 0, 0xA0000, RAM, 0 }, { 0xF0000, 0x100000, MMIO, 0 },
+    };
+    const MergeWant part[] = {
+        { 0, 0xA0000, RAM }, { 0xA0000, 0x40000, UNM },
+        { 0xE0000, 0x10000, RSV }, { 0xF0000, 0x10000, MMIO },
+    };
+    test_check(merge_is(efi_part, 2, NULL, 0, true, part, 4),
+               "merge: a described type inside the window is kept");
+
+    AxlMemRegion *r = NULL;
+    size_t        n = 0;
+    test_check(_axl_mem_region_merge(efi_lo, 1, NULL, 0, true, NULL, &n) == AXL_ERR
+               && _axl_mem_region_merge(efi_lo, 1, NULL, 0, true, &r, NULL) == AXL_ERR,
+               "merge: NULL out / out_n -> AXL_ERR");
+}
+
+#undef RAM
+#undef RSV
+#undef MMIO
+#undef UNM
+
+// ---------------------------------------------------------------------------
 // axl_sys_get_memory_size — pins the usable-RAM byte total to an independent
 // EFI-memory-map walk, so the DRY refactor onto the region map can't silently
 // change the count.
@@ -5405,19 +5719,25 @@ test_efi_find_config_table(void)
 // ---------------------------------------------------------------------------
 // axl_cpu_topology — MP-services processor inventory
 //
-// The unit runner boots QEMU with the default single vCPU, so these
-// pin the deterministic *floor* and the argument mechanics: total ==
-// enabled == 1 holds whether the firmware publishes MP services
-// reporting one processor or omits it entirely (the contract's
-// uniprocessor floor). Exact multi-CPU topology (counts > 1, SMT /
-// multi-socket location, truncation) is pinned by the -smp
-// integration test test-cpu-topology-qemu.sh, which the single-CPU
-// unit harness cannot exercise.
+// Run on both unit guests: `unit` (one vCPU) pins the deterministic *floor*
+// -- total == enabled == 1 whether the firmware publishes MP services
+// reporting one processor or omits them entirely (the contract's
+// uniprocessor floor) -- and `unit_smp4` (the unit-mp pass, --cpus=4) pins
+// the count-and-fill path: every processor counted and written, exactly one
+// BSP. The expected count is the HARNESS's (test_expected_cpus), so a pass
+// that lands on a one-vCPU guest fails here instead of passing on the floor.
+// Every assertion runs on both guests, so the count is the same on each.
+// Layout-specific topology (SMT / multi-socket location, truncation) is
+// pinned by test-cpu-topology-qemu.sh's explicit -smp layouts.
 // ---------------------------------------------------------------------------
+
+static unsigned int g_expected_cpus = 1;
 
 static void
 test_cpu_topology(void)
 {
+    const size_t cpus = g_expected_cpus;
+
     /* All out-params optional: a fully-NULL call must not crash and
        must report success. */
     test_check(axl_cpu_topology(NULL, NULL, NULL, 0, NULL) == AXL_OK,
@@ -5427,32 +5747,40 @@ test_cpu_topology(void)
     size_t total = 0, enabled = 0, out_n = 99;
     int rc = axl_cpu_topology(&total, &enabled, NULL, 0, &out_n);
     test_check(rc == AXL_OK, "cpu_topology: counts-only query succeeds");
-    test_check(total == 1, "cpu_topology: single-vCPU harness reports total == 1");
-    test_check(enabled == 1, "cpu_topology: single-vCPU harness reports enabled == 1");
+    test_check(total == cpus, "cpu_topology: total is the guest's vCPU count");
+    test_check(enabled == cpus, "cpu_topology: enabled is the guest's vCPU count");
     test_check(out_n == 0, "cpu_topology: out == NULL leaves out_n == 0");
 
-    /* Fill into a real buffer. On this harness out_n is 0 (MP services
-       absent -> uniprocessor floor, no per-CPU entry) or 1 (MP services
-       present, processor 0 written); never more than total. */
+    /* Fill into a real buffer. One vCPU: out_n is 0 (MP services absent ->
+       uniprocessor floor, no per-CPU entry) or 1 (MP services present,
+       processor 0 written). Several: MP services must be present to count
+       them, so every processor that fits is written. */
     AxlCpuProcessor procs[4];
     axl_memset(procs, 0xAA, sizeof(procs));
     total = enabled = out_n = 99;
     rc = axl_cpu_topology(&total, &enabled, procs, 4, &out_n);
     test_check(rc == AXL_OK, "cpu_topology: buffered query succeeds");
-    test_check(total == 1, "cpu_topology: buffered total == 1");
-    test_check(enabled == 1, "cpu_topology: buffered enabled == 1");
-    test_check(out_n <= 1, "cpu_topology: out_n never exceeds total");
-    /* If an entry was written it must be the enabled bootstrap
-       processor (QEMU's vCPU 0). The floor path writes nothing. */
-    test_check(out_n == 0 || (procs[0].bsp && procs[0].enabled),
-               "cpu_topology: written entry is the enabled BSP");
+    test_check(total == cpus, "cpu_topology: buffered total is the vCPU count");
+    test_check(enabled == cpus, "cpu_topology: buffered enabled is the vCPU count");
+    test_check(cpus == 1 ? out_n <= 1 : out_n == (cpus < 4 ? cpus : 4),
+               "cpu_topology: every processor that fits is written (one vCPU: 0 or 1)");
+    /* Written entries: exactly one BSP (QEMU's vCPU 0, first), and every
+       entry enabled and healthy. The floor path writes nothing. */
+    size_t bsps = 0, live = 0;
+    for (size_t i = 0; i < out_n && i < 4; i++) {
+        bsps += procs[i].bsp ? 1 : 0;
+        live += (procs[i].enabled && procs[i].healthy) ? 1 : 0;
+    }
+    test_check(out_n == 0 || (bsps == 1 && procs[0].bsp),
+               "cpu_topology: written entries hold exactly one BSP, first");
+    test_check(live == out_n, "cpu_topology: every written entry is enabled and healthy");
 
     /* out_cap == 0 with a non-NULL buffer: counts still filled, nothing
        written. */
     total = 0; out_n = 99;
     rc = axl_cpu_topology(&total, NULL, procs, 0, &out_n);
     test_check(rc == AXL_OK, "cpu_topology: out_cap == 0 query succeeds");
-    test_check(total == 1, "cpu_topology: out_cap == 0 still fills total");
+    test_check(total == cpus, "cpu_topology: out_cap == 0 still fills total");
     test_check(out_n == 0, "cpu_topology: out_cap == 0 writes nothing");
 }
 
@@ -5544,7 +5872,7 @@ test_shell_std_handles(void)
 int
 test_platform_main(int argc, char **argv)
 {
-    (void)argc; (void)argv;
+    g_expected_cpus = test_expected_cpus(argc, argv);
     test_print_header("AxlPlatform");
 
     /* AxlSmbios */
@@ -5626,6 +5954,7 @@ test_platform_main(int argc, char **argv)
     test_fv_names();
     test_tpm();
     test_tpm_seal();
+    test_tpm_sealed_pcr_mask();
     test_ramdisk();
     test_ramdisk_register_image();
     test_usb_ids_load_failure_modes();
@@ -5643,6 +5972,8 @@ test_platform_main(int argc, char **argv)
     test_alloc_pages_at();
     test_mem_phys_round_trip();
     test_mem_region();
+    test_mem_region_bios_window();
+    test_mem_region_merge();
     test_get_memory_size();
     test_io_region();
     test_watchdog();

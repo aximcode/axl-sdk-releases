@@ -30,7 +30,7 @@ unset MKIMAGE_DIR   # the mtools path, which CI and the host tools use
 source "$ROOT/scripts/axl-common.sh"
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+axl_trap_exit 'rm -rf "$TMP"'
 
 PASS=0
 FAIL=0

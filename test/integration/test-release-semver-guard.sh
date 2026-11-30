@@ -22,6 +22,8 @@
 #
 # Usage: ./test/integration/test-release-semver-guard.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,7 +32,7 @@ GUARD="$PROJECT_DIR/scripts/check-release-semver.sh"
 
 WORK="$(mktemp -d)"
 cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 PASS=0
 FAIL=0
@@ -58,7 +60,7 @@ check() {
         pass "$label"
     else
         fail "$label (wanted exit $want, got $rc)"
-        printf '        %s\n' "$out" | head -4
+        head -4 <<< "        $out"
     fi
 }
 
@@ -77,7 +79,7 @@ check_names() {
         pass "$label"
     else
         fail "$label (never named:$missing)"
-        printf '        %s\n' "$out" | head -8
+        head -8 <<< "        $out"
     fi
 }
 

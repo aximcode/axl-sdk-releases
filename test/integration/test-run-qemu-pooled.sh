@@ -1,11 +1,13 @@
 #!/bin/bash
-# test-meta: arch=none needs= est=40 local-only=0 guest=none
+# test-meta: arch=none needs=python3 est=75 local-only=0 guest=none
 # guest=none: harness test: run-qemu.sh's pooled mode and its booted
 #   fallbacks, against a stub pool CLI and stub QEMU.
 # test-run-qemu-pooled.sh -- scripts/run-qemu.sh's pooled mode (its header,
-# "Pooled mode"; docs/AXL-Test-Guest-Pool-Design.md §6.9), host-only.
+# "Pooled mode"; docs/AXL-Test-Guest-Pool-Design.md §6.9), host-only. Its
+# --background run is test-run-qemu-pooled-bg.sh's; the two share the fake
+# lease and stubs it describes (lib/run-qemu-pooled-lib.sh).
 #
-# A fake lease stands in for the pool: AXL_POOL_* as `axlpool run` sets them,
+# A fake lease stands in for the pool: AXL_POOL_* as `axlpool lease` sets them,
 # and AXL_POOL_CLI pointing at a stub of the axlpool command line whose
 # `exec` runs the staged script's `echo` lines and "runs" every other line
 # by printing it (with ANSI codes, as a console has) into the lease's serial
@@ -25,6 +27,13 @@
 #     exec's 77, no sentinel on the console;
 #   - a run cut off at --timeout (exec 124) exits 0 with what it printed, as
 #     a booted run does;
+#   - --hostfwd: each forward added after the restore and before the script
+#     (HMP hostfwd_add net0 tcp:127.0.0.1:H-:G over `axlpool qmp`), an auto
+#     port claimed and said on stderr as booted; QEMU's refusal FAILS the run
+#     as booted (exit 1, the same report, the forwards already added dropped
+#     by a restore); a pool failure after a forward restores again and boots
+#     on the same port, said once; no forward without --net; what cannot be a
+#     forward on a lease boots;
 #   - the CPU check samples AXL_POOL_QEMU_PID for the run only (a spinning
 #     "guest" fails it with exit 8; an idle one reports 0 with no warm-up).
 #
@@ -32,146 +41,19 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
-set -uo pipefail
-export TEST_SKIP_RATCHET=1
-
-PASS=0 FAIL=0
-pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
-fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
-# same NAME GOT WANT: exact equality, a diff when not.
-same() {
-    if [[ "$2" == "$3" ]]; then
-        pass "$1"
-    else
-        fail "$1"
-        diff <(printf '%s\n' "$2") <(printf '%s\n' "$3") | sed 's/^/      /'
-    fi
-}
-
-WORK="$(mktemp -d -t axl-rqpool.XXXXXXXX)"
-IDLE_PID="" SPIN_PID=""
-cleanup() {
-    [[ -n "$IDLE_PID" ]] && kill "$IDLE_PID" 2>/dev/null
-    [[ -n "$SPIN_PID" ]] && kill "$SPIN_PID" 2>/dev/null
-    pkill -f "[q]emu-system-x86_64 .*$WORK" 2>/dev/null
-    rm -rf "$WORK"
-}
-trap cleanup EXIT
-
-# The stub QEMU: a boot prints the sentinel (from its startup.nsh) and BOOTED.
-mkdir -p "$WORK/stub"
-cat > "$WORK/stub/qemu-system-x86_64" <<'EOF'
-#!/bin/bash
-echo "UEFI Interactive Shell v2.2"
-echo "___AXL_APP_OUTPUT_BEGIN___"
-[[ "${STUB_ONLY_SENTINEL:-0}" == 1 ]] || echo "BOOTED"
-sleep "${STUB_QEMU_LINGER:-0}"
-EOF
-chmod +x "$WORK/stub/qemu-system-x86_64"
-cp "$WORK/stub/qemu-system-x86_64" "$WORK/stub/qemu-system-aarch64"
-
-# The stub axlpool: every call logged; exec "runs" the staged script.
-cat > "$WORK/axlpool" <<'EOF'
-#!/bin/bash
-printf '%s\n' "$*" >> "$STUB_LOG"
-case "$1" in
-    restore)
-        if [[ "${STUB_RESTORE_RC:-0}" == 0 ]]; then
-            echo "axlpool restore: restored in 5 ms"
-            exit 0
-        fi
-        echo "axlpool restore: unknown-op: no op 'restore'" >&2
-        exit "$STUB_RESTORE_RC" ;;
-    exec)
-        shift
-        while [[ "$1" != -- ]]; do shift; done
-        shift
-        line="$*"
-        rel="${line#*\\lease-1\\}"
-        script="$AXL_POOL_HOST_DIR/${rel//\\//}"
-        cp "$script" "$STUB_SCRIPT_COPY"
-        if [[ "${STUB_ONLY_SENTINEL:-0}" == 1 ]]; then
-            printf '___AXL_APP_OUTPUT_BEGIN___\r\n' >> "$AXL_POOL_SERIAL"
-        elif [[ "${STUB_SILENT:-0}" != 1 ]]; then
-            skip=0
-            while IFS= read -r l; do
-                # The probe block: its body runs only when the share did not
-                # deliver the app (STUB_APP_MISSING=1).
-                case "$l" in
-                    "if not exist "*) [[ "${STUB_APP_MISSING:-0}" == 1 ]] || skip=1; continue ;;
-                    endif) skip=0; continue ;;
-                esac
-                [[ $skip == 1 ]] && continue
-                l="${l#  }"
-                case "$l" in
-                    "echo "*) printf '%s\r\n' "${l#echo }" ;;
-                    ""|@echo*|@cd*|fs1:|"cd "*|"set "*) ;;
-                    *) printf '\e[1mRAN: %s\e[0m\r\n' "$l"
-                       [[ -n "${STUB_APP_ECHO:-}" ]] && printf '%s\r\n' "$STUB_APP_ECHO" ;;
-                esac
-            done < "$script" >> "$AXL_POOL_SERIAL"
-        fi
-        # The firmware's DEBUG output during the run: an AARCH64 guest's
-        # debug UART, an X64 guest's debugcon (its log beside the console's).
-        [[ -n "${STUB_FWDEBUG:-}" ]] \
-            && printf '%s\r\n' "$STUB_FWDEBUG" >> "$(dirname "$AXL_POOL_SERIAL")/firmware-debug.log"
-        # As the real client: one process, so a TERM ends all of it.
-        trap 'kill $! 2>/dev/null; exit 143' TERM
-        sleep "${STUB_EXEC_SLEEP:-0}" &
-        wait $!
-        [[ "${STUB_EXEC_RC:-0}" == 77 ]] && echo "axlpool exec: outcome not-run" >&2
-        exit "${STUB_EXEC_RC:-0}" ;;
-esac
-exit 2
-EOF
-chmod +x "$WORK/axlpool"
-
-printf 'MZ' > "$WORK/probe.efi"
-printf 'extra\n' > "$WORK/data.txt"
-sleep 3600 & IDLE_PID=$!
-
-# The fake lease: a plain X64 guest (its class's run-qemu.sh options: none),
-# its firmware DEBUG log (the debugcon) beside its console, as the pool's are.
-export AXL_POOL_AGENT=127.0.0.1:1 AXL_POOL_ARCH=X64 AXL_POOL_CLASS=plain AXL_POOL_CLASS_ARGS= \
-       AXL_POOL_GUEST_DIR='fs1:\lease-1' AXL_POOL_HOST_DIR="$WORK/lease" \
-       AXL_POOL_SERIAL="$WORK/serial.log" AXL_POOL_SERIAL_OFFSET=0 \
-       AXL_POOL_LEASE=L1 AXL_POOL_RESTORE_TOKEN=rt AXL_POOL_SOCKET="$WORK/none.sock" \
-       AXL_POOL_QEMU_PID="$IDLE_PID" AXL_POOL_CLI="$WORK/axlpool" QEMU_DIR="$WORK/stub" \
-       STUB_LOG="$WORK/stub.log" STUB_SCRIPT_COPY="$WORK/script.nsh"
-mkdir -p "$WORK/lease"
-: > "$WORK/serial.log"
-printf 'Loading driver at 0x1 EntryPoint=0x2 TcpDxe.efi\r\n' > "$WORK/firmware-debug.log"
-
-RQ=("$PROJECT_DIR/scripts/run-qemu.sh" --no-cpu-warn --timeout 20)
-# rq NAME ARGS...: one run, its stdout+stderr in $WORK/NAME.out (as a caller
-# captures it), its timing lines in $WORK/NAME.timing, its exit in RC.
-rq() {
-    local name="$1"
-    shift
-    : > "$WORK/stub.log"
-    rm -f "$WORK/script.nsh"
-    # Bounded: a sampler that never stopped (the leased guest outlives the
-    # run) would hang the run, and must read as this test's failure.
-    AXL_TEST_TIMING_LOG="$WORK/$name.timing" timeout 60 "${RQ[@]}" "$@" > "$WORK/$name.out" 2>&1
-    RC=$?
-}
-# timing NAME: the run's timing lines, seconds as S -- and a booted run's boot
-# reading as B, read or not (the stub's banner races its exit; a booted run's
-# reading is test-timing-lines.sh's subject, not this test's).
-timing() {
-    sed -E -e 's/[0-9]+\.[0-9]{3}/S/g' -e '/mode=fg /s/ boot=(S|-) / boot=B /' "$WORK/$1.timing" 2>/dev/null
-}
-# out NAME: the run's captured output less the Shell-extraction notes a
-# booted run prints when it finds the firmware's Shell (no part of this mode).
-out() { grep -v 'Extracted Shell.efi' "$WORK/$1.out"; }
+source "$SCRIPT_DIR/lib/run-qemu-pooled-lib.sh"
 
 echo "=== a pooled app run ==="
 rq a --setvar AXL_LOG_LEVEL=debug --extra "$WORK/data.txt" --extra "$WORK/data.txt:sub/d.txt" \
     --extra "$WORK/probe.efi:sub/t.efi" "$WORK/probe.efi" one two
 same "exit 0" "$RC" 0
-same "restored first, then ONE exec of the staged script on the console" "$(cat "$WORK/stub.log")" \
-'restore
-exec --timeout 20 --console -- fs1:\lease-1\rq-1\run-qemu.nsh'
+# A fresh lease's guest is clean (the pool grants it so) and nothing has
+# used it -- its mark file (AXL_POOL_USED_MARK_FILE) absent: no restore
+# before the run, and the run marks the guest used for whatever runs next.
+same "a fresh lease: NO restore, ONE exec of the staged script on the console; the guest marked used" \
+    "$(cat "$WORK/stub.log"; [[ -e "$WORK/guest-used.L1" ]] && echo marked)" \
+'exec --timeout 20 --console -- fs1:\lease-1\rq-1\run-qemu.nsh
+marked'
 # The path a boot's Shell has is its disk's root (FS0:\efi\tools\;
 # FS0:\efi\boot\;FS0:\), so a bare `tool` finds tool.efi there: the run's
 # own directory stands in for it.
@@ -203,8 +85,8 @@ same "staged beside the app: the --extra files (both forms), pci-ids.json5, each
 ./sub/d.txt
 ./sub/t.EFI
 ./sub/t.efi'
-same "the TIMING line says mode=pooled (restore its share)" "$(timing a)" \
-'TIMING: run-qemu mode=pooled guest=S boot=- restore=S rc=0'
+same "the TIMING line says mode=pooled, restore=- (none was needed)" "$(timing a)" \
+'TIMING: run-qemu mode=pooled guest=S boot=- restore=- rc=0'
 
 echo "=== a second run: a fresh directory, the first removed ==="
 rq b "$WORK/probe.efi"
@@ -213,6 +95,49 @@ same "rq-2 staged, rq-1 gone; restored again" \
 'rq-2
 restore
 exec --timeout 20 --console -- fs1:\lease-1\rq-2\run-qemu.nsh'
+
+echo "=== a fresh lease something else already used: restored first ==="
+# `axlpool exec`/`type`/`console`/`qmp` and an earlier run each set the mark
+# file; the guest is then not as the pool granted it, so the run restores it.
+# Each case below has its own share and mark (the main lease's rq-<n>
+# numbering is unchanged); rq_with VAR=VALUE... NAME ARGS: rq in a subshell
+# with those variables, its exit in RC.
+rq_with() {
+    local -a vars=()
+    while [[ "${1:-}" == *=* ]]; do vars+=("$1"); shift; done
+    (( ${#vars[@]} > 0 && $# >= 2 )) || { echo "rq_with: VAR=VALUE... NAME ARGS" >&2; exit 2; }
+    RC=$(export "${vars[@]}"; [[ "${UNSET_MARK:-0}" == 1 ]] && unset AXL_POOL_USED_MARK_FILE
+         rq "$@"; echo "$RC")
+}
+mkdir -p "$WORK/lease-used" "$WORK/m-used" && : > "$WORK/m-used/guest-used.L1"
+rq_with AXL_POOL_HOST_DIR="$WORK/lease-used" AXL_POOL_USED_MARK_FILE="$WORK/m-used/guest-used.L1" \
+    used "$WORK/probe.efi"
+same "marked used: restored, then exec; TIMING restore=S" \
+    "$RC|$(cat "$WORK/stub.log")|$(timing used)" \
+"0|restore
+exec --timeout 20 --console -- fs1:\lease-1\rq-1\run-qemu.nsh|TIMING: run-qemu mode=pooled guest=S boot=- restore=S rc=0"
+
+echo "=== a mark taken aside by a restore in progress: used, restored first ==="
+mkdir -p "$WORK/lease-aside" "$WORK/m-aside" && : > "$WORK/m-aside/guest-used.L1.restoring"
+rq_with AXL_POOL_HOST_DIR="$WORK/lease-aside" AXL_POOL_USED_MARK_FILE="$WORK/m-aside/guest-used.L1" \
+    aside "$WORK/probe.efi"
+same "a mark set aside (.restoring): restored, then exec" "$RC|$(head -1 "$WORK/stub.log")" "0|restore"
+
+echo "=== a lease with no mark of its own: restored first, every time ==="
+# Another lease client: no AXL_POOL_USED_MARK_FILE at all, or one inherited
+# from an OUTER lease (its name is not guest-used.<this lease>). Whether the
+# guest was used cannot be known, so every run restores, as before the mark
+# existed -- and the outer lease's mark is not touched.
+mkdir -p "$WORK/lease-nomark" "$WORK/lease-outer" "$WORK/m-outer"
+UNSET_MARK=1 rq_with AXL_POOL_HOST_DIR="$WORK/lease-nomark" nomark "$WORK/probe.efi"
+same "no mark file named: restored, then exec; TIMING restore=S" \
+    "$RC|$(cat "$WORK/stub.log")|$(timing nomark)" \
+"0|restore
+exec --timeout 20 --console -- fs1:\lease-1\rq-1\run-qemu.nsh|TIMING: run-qemu mode=pooled guest=S boot=- restore=S rc=0"
+rq_with AXL_POOL_HOST_DIR="$WORK/lease-outer" AXL_POOL_USED_MARK_FILE="$WORK/m-outer/guest-used.L9" \
+    outer "$WORK/probe.efi"
+same "an outer lease's mark (guest-used.L9 in lease L1): restored, and that mark left unset" \
+    "$RC|$(head -1 "$WORK/stub.log")|$(ls -A "$WORK/m-outer")" "0|restore|"
 
 echo "=== --raw ==="
 rq raw --raw "$WORK/probe.efi"
@@ -262,18 +187,6 @@ echo two
 @cd .'
 
 echo "=== what boots, and says why ==="
-# booted NAME REASON ARGS...: the run boots (the stub QEMU's output, no
-# axlpool call at all) and the timing log says REASON.
-booted() {
-    local name="$1" reason="$2"
-    shift 2
-    rq "$name" "$@"
-    local got
-    got="$RC|$(out "$name")|$(cat "$WORK/stub.log")|$(timing "$name")"
-    same "boots: $reason" "$got" \
-"0|BOOTED||run-qemu: booted inside a $AXL_POOL_CLASS lease: $reason
-TIMING: run-qemu mode=fg guest=S boot=B rc=0"
-}
 # A machine is compared with the lease's class (AXL_POOL_CLASS_ARGS, parsed
 # by run-qemu.sh's own option loop): the first fact that differs is said.
 booted gpu "the machine is not the plain class's: the run has gpu=true, the class gpu=false" \
@@ -302,6 +215,30 @@ AXL_RUN_QEMU_POOL=0 booted optout "AXL_RUN_QEMU_POOL=0" "$WORK/probe.efi"
 # common-test.sh's pooled background run is live: its server is on the guest,
 # and the restore would end it.
 AXL_POOL_BG_LIVE=1 booted bglive "the test's own background run holds the leased guest" "$WORK/probe.efi"
+# A CHILD of the run that runs the run's EXIT trap removes nothing: the temp
+# dir is its owner's. bash does run it there: a signal that reaches a child
+# it has just forked, before the child has reset the traps it inherited, runs
+# the PARENT's EXIT trap in the child. The booted run TERMs its phase watcher
+# as the guest ends -- at once, for this test's stub QEMU -- so under load
+# (CI, 2026-11-15, load 30-46) the watcher removed TMPDIR under the run: "No
+# such file" for clean.log and serial.log, exit 1 (a bpftrace caught the
+# `rm` as the watcher's child). The seam (sourced through BASH_ENV, so
+# run-qemu.sh carries no hook) stands in for the signal: a child forked as
+# the guest's timing watcher starts evals the inherited trap, every time.
+cat > "$WORK/child-trap-seam.sh" <<'SEAM'
+printf() {
+    if [[ $BASHPID == "$$" && " ${FUNCNAME[*]} " == *" _rq_tm_watch "* && ! -e "$SEAM_MARK" ]]; then
+        ( t=$(axl_exit_trap_cmd); builtin printf '%s\n' "$t" > "$SEAM_MARK"; eval "$t" )
+    fi
+    builtin printf "$@"
+}
+SEAM
+BASH_ENV="$WORK/child-trap-seam.sh" SEAM_MARK="$WORK/child-trap.mark" \
+    booted childtrap "the machine is not the plain class's: the run has gpu=true, the class gpu=false" \
+    --gpu "$WORK/probe.efi"
+# The control: the child ran the run's own cleanup, so a removal had its chance.
+same "...a child ran the run's EXIT trap, its temp dir removal in it (the control)" \
+    "$(grep -c 'rm -rf "\$TMPDIR"' "$WORK/child-trap.mark" 2>/dev/null)" 1
 printf 'echo hi\n' > "$WORK/noecho.nsh"
 booted noecho "its --nsh does not start with @echo -off (a boot echoes each command)" \
     --nsh "$WORK/noecho.nsh" "$WORK/probe.efi"
@@ -358,9 +295,101 @@ NIC_NO_ROM=true booted envrom \
     "$WORK/probe.efi"
 GFW="tcp:10.0.2.100:9997-cmd:sh -c 'cat > /dev/null'"
 AXL_POOL_CLASS=fwd AXL_POOL_CLASS_ARGS=$'--guestfwd\n'"$GFW" pooled gfw --guestfwd "$GFW" "$WORK/probe.efi"
-# Options that change how a run is DRIVEN, not its machine, still boot.
-AXL_POOL_CLASS=gpu AXL_POOL_CLASS_ARGS=--gpu booted dcon "--debugcon: not done on a pooled guest" \
+# A firmware other than the class's is another machine (OVMF_CODE naming no
+# build the pool knows reads as custom:<path>).
+OVMF_CODE=/nowhere/CODE.fd booted ofw \
+    "the machine is not the plain class's: the run has firmware=custom:/nowhere/CODE.fd:default, the class firmware=default" \
+    "$WORK/probe.efi"
+# ...and so is a VARS of its own beside the default CODE.
+OVMF_VARS=/nowhere/VARS.fd booted ovars \
+    "the machine is not the plain class's: the run has firmware=custom:default:/nowhere/VARS.fd, the class firmware=default" \
+    "$WORK/probe.efi"
+# --debugcon FILE on a lease: this run's part of the guest's DEBUG output --
+# not the boot's lines already in the log (the Loading driver line above).
+AXL_POOL_CLASS=gpu AXL_POOL_CLASS_ARGS=--gpu STUB_FWDEBUG="DCON-RUN" rq dcon \
     --gpu --debugcon "$WORK/d.log" "$WORK/probe.efi"
+same "--debugcon pools: the file holds this run's DEBUG output, exactly" \
+    "$RC|$(sed -n 1p "$WORK/stub.log")|$(tr -d '\r' < "$WORK/d.log" 2>/dev/null)" "0|restore|DCON-RUN"
+# Input on its own is a booted mode; keys on a class whose agent ticks at
+# 1 ms are lost, so they boot too.
+AXL_POOL_CLASS=gpu AXL_POOL_CLASS_ARGS=--gpu booted keysonly \
+    "--sendkey/--sendmouse/--holdkey without --screenshot: not done on a pooled guest" \
+    --gpu --sendkey a "$WORK/probe.efi"
+# (Only the reason and the absence of any pool call are compared: the capture
+# is not the subject. Each --screenshot case below types once the app says
+# it is up and settles 0 ms -- options that change nothing of the decision
+# (the "neither" list below) -- against a stub that answers the monitor: at
+# a fixed wait (SHOT_WAIT=1, its 3 s floor), the monitor retries and the
+# 1.5 s settle, a booted one took ~10 s.)
+GATED=(--sendkey-after APP-READY --sendkey-settle 0)
+AXL_POOL_CLASS=gpu AXL_POOL_CLASS_ARGS=--gpu STUB_APP_ECHO=APP-READY rq keyslat "${GATED[@]}" --screenshot "$WORK/k.ppm" --sendkey a "$WORK/probe.efi"
+same "boots: keys on a class whose agent ticks at 1 ms" \
+    "$(cat "$WORK/stub.log")|$(grep -c '^run-qemu: booted inside a gpu lease: --sendkey/--holdkey on a class whose agent_latency is always, not firmware: not done on a pooled guest$' "$WORK/keyslat.timing")" \
+    "|1"
+# A held key needs the USB keyboard (UsbKbDxe's repeat; PS/2 has none), which
+# run-qemu.sh adds: a machine fact, so a class without one does not take it.
+AXL_POOL_CLASS=gpu AXL_POOL_CLASS_ARGS=--gpu AXL_POOL_AGENT_LATENCY=firmware STUB_APP_ECHO=APP-READY rq holdnokbd "${GATED[@]}" \
+    --screenshot "$WORK/h.ppm" --holdkey a:100 "$WORK/probe.efi"
+same "boots: a held key on a class without the USB keyboard" \
+    "$(cat "$WORK/stub.log")|$(grep -c "^run-qemu: booted inside a gpu lease: the machine is not the gpu class's: the run has usb-keyboard=true, the class usb-keyboard=false\$" "$WORK/holdnokbd.timing")" \
+    "|1"
+# A headless --sendmouse adds the virtio tablet its events need: a machine fact.
+AXL_POOL_CLASS=gpu AXL_POOL_CLASS_ARGS=--gpu AXL_POOL_AGENT_LATENCY=firmware STUB_APP_ECHO=APP-READY rq mousenotab "${GATED[@]}" \
+    --screenshot "$WORK/m.ppm" --sendmouse 0.5,0.5 "$WORK/probe.efi"
+same "boots: a mouse on a class without the tablet" \
+    "$(cat "$WORK/stub.log")|$(grep -c "^run-qemu: booted inside a gpu lease: the machine is not the gpu class's: the run has tablet=true, the class tablet=false\$" "$WORK/mousenotab.timing")" \
+    "|1"
+# --no-ps2 (X64: no i8042, whose keyboard driver polls it 250 times a second
+# on an idle guest): a run that does not type takes a class with or without
+# it; one that asks for --no-ps2 takes only a class without it; one that types
+# on PS/2 (X64 --sendkey, no USB keyboard) refuses a class without it.
+AXL_POOL_CLASS=plain AXL_POOL_CLASS_ARGS=--no-ps2 rq ps2any "$WORK/probe.efi"
+same "pools: a run that does not type, on a class with no PS/2" \
+    "$RC|$(sed -n 1p "$WORK/stub.log")" "0|restore"
+AXL_POOL_CLASS=plain AXL_POOL_CLASS_ARGS= booted ps2off \
+    "the machine is not the plain class's: the run has ps2=off, the class ps2=any" \
+    --no-ps2 "$WORK/probe.efi"
+AXL_POOL_CLASS=gpu AXL_POOL_CLASS_ARGS=$'--gpu\n--no-ps2' AXL_POOL_AGENT_LATENCY=firmware STUB_APP_ECHO=APP-READY rq ps2keys "${GATED[@]}" \
+    --screenshot "$WORK/p.ppm" --sendkey a "$WORK/probe.efi"
+same "boots: keys typed on PS/2, on a class with no PS/2" \
+    "$(cat "$WORK/stub.log")|$(grep -c "^run-qemu: booted inside a gpu lease: the machine is not the gpu class's: the run has ps2=needed, the class ps2=off\$" "$WORK/ps2keys.timing")" \
+    "|1"
+AXL_POOL_CLASS=gpu AXL_POOL_CLASS_ARGS=$'--gpu\n--no-ps2\n--usb-keyboard' AXL_POOL_AGENT_LATENCY=firmware \
+    STUB_APP_ECHO=APP-READY rq ps2usb "${GATED[@]}" --screenshot "$WORK/u.ppm" --usb-keyboard --no-ps2 --sendkey a "$WORK/probe.efi"
+same "pools: keys on the USB keyboard of a class with no PS/2" \
+    "$RC|$(sed -n 1p "$WORK/stub.log")" "0|restore"
+# Keys with no keyboard to take them are refused, not lost.
+env -u AXL_POOL_CLASS_ARGS "${RQ[@]}" --no-ps2 --screenshot "$WORK/n.ppm" --sendkey a "$WORK/probe.efi" \
+    > "$WORK/ps2none.out" 2>&1
+same "--no-ps2 --sendkey with no USB keyboard: refused, its words" \
+    "$?|$(grep -c '^ERROR: --sendkey with --no-ps2 types on no keyboard: add --usb-keyboard$' "$WORK/ps2none.out")" \
+    "1|1"
+# The machine itself: X64 merges i8042=off into -machine; AARCH64's virt has
+# no i8042, so the option changes nothing there.
+dry() { env -u AXL_POOL_CLASS_ARGS QEMU_DRYRUN=1 "${RQ[@]}" "$@" "$WORK/probe.efi" 2>/dev/null \
+            | sed -n 's/^QEMU_DRYRUN: //p' | tr '\n' ' '; }
+same "--no-ps2 on X64: -machine i8042=off; without it, none" \
+    "$(dry --no-ps2 | grep -c -- '-machine i8042=off ')|$(dry | grep -c 'i8042')" "1|0"
+same "--no-ps2 on AARCH64: no i8042 option at all" \
+    "$(dry --arch AARCH64 --no-ps2 | grep -c 'i8042')" "0"
+
+# --screenshot on a lease: gated on the console past the run's start, keys as
+# QMP send-key (an HMP token's parts as qcodes, a hex part as a number), the
+# capture by QMP screendump, written where the caller asked.
+rm -f "$WORK/s.ppm"
+AXL_POOL_CLASS=gpu AXL_POOL_CLASS_ARGS=--gpu AXL_POOL_AGENT_LATENCY=firmware STUB_APP_ECHO=APP-READY \
+    rq shot --screenshot "$WORK/s.ppm" --sendkey-after APP-READY --sendkey-settle 0 \
+    --sendkey "ctrl-alt-0x1c a" "$WORK/probe.efi"
+same "--screenshot pools: the keys and the capture over QMP, in order" \
+    "$RC|$(grep '^qmp ' "$WORK/stub.log" | sed -E 's#"filename":"[^"]*/screenshot.ppm"#"filename":"F"#')" \
+'0|qmp '"$WORK"'/qmp.sock send-key {"keys":[{"type":"qcode","data":"ctrl"},{"type":"qcode","data":"alt"},{"type":"number","data":28}]}
+qmp '"$WORK"'/qmp.sock send-key {"keys":[{"type":"qcode","data":"a"}]}
+qmp '"$WORK"'/qmp.sock screendump {"filename":"F"}'
+same "...the gate reports as a booted run's does (one shared helper)" \
+    "$(grep -cE '^\[run-qemu\] --sendkey-after: guest ready after [0-9]+\.[0-9]{2}s \([0-9]+ ticks\)$' "$WORK/shot.out")" "1"
+same "...and the capture is the caller's file, said as a boot says it" \
+    "$(od -An -tx1 "$WORK/s.ppm" 2>/dev/null | tr -d ' \n')|$(grep -c '^Screenshot saved: ' "$WORK/shot.out")" \
+    "50360a3120310a3235350a010203|1"
 
 # A dry run never pools: it prints the command and launches nothing.
 QEMU_DRYRUN=1 rq dry "$WORK/probe.efi"
@@ -405,6 +434,14 @@ same "exec 124: exit 0 with what it printed, as a booted run cut off" \
     "$RC|$(cat "$WORK/tmo.out")|$(timing tmo)" \
 '0|RAN: probe.efi|TIMING: run-qemu mode=pooled guest=S boot=- restore=S rc=124'
 
+# --boot-timeout bounds a firmware boot; a lease boots nothing, so the run
+# still pools, and the exec is bounded by --timeout alone (the script's
+# bound on either path -- the header's --timeout).
+rq bto --boot-timeout 1 "$WORK/probe.efi"
+same "--boot-timeout: still pooled, the exec bounded by --timeout alone" \
+    "$RC|$(cat "$WORK/bto.out")|$(timing bto)|$(grep -c '^exec --timeout 20 --console -- ' "$WORK/stub.log")" \
+'0|RAN: probe.efi|TIMING: run-qemu mode=pooled guest=S boot=- restore=S rc=0|1'
+
 echo "=== the CPU check samples the leased guest's QEMU ==="
 RQ=("$PROJECT_DIR/scripts/run-qemu.sh" --timeout 20)
 rq rep --cpu-report "$WORK/probe.efi"
@@ -425,14 +462,15 @@ same "a pool failure's boot keeps the boot warm-up" "$RC|$(grep '^CPU-REPORT' "$
 '0|CPU-REPORT: mean 0.000 cores, peak 0.00 cores (after 10s warm-up)'
 
 echo "=== exit codes as booted ==="
-# An app that prints nothing: a booted run's output filter finds no line,
-# and run-qemu.sh exits 1 -- a pooled run exits the same.
+# An app that prints nothing exits 0 on both paths: the output filter finding
+# no line is not a failure. (It exited 1 on both until 2026-11-13, a grep
+# chain under pipefail; this pinned that as parity.)
 STUB_ONLY_SENTINEL=1 rq empty "$WORK/probe.efi"
 rc_pooled=$RC
 STUB_ONLY_SENTINEL=1 AXL_RUN_QEMU_POOL=0 rq empty-b "$WORK/probe.efi"
-same "an app that prints nothing: pooled and booted exit alike (1)" \
-    "$rc_pooled $(timing empty | grep -o 'mode=[a-z]*') | $RC $(timing empty-b | grep -o 'mode=[a-z]*')" \
-    "1 mode=pooled | 1 mode=fg"
+same "an app that prints nothing: pooled and booted both exit 0, with no output" \
+    "$rc_pooled $(timing empty | grep -o 'mode=[a-z]*') $(out empty | wc -c) | $RC $(timing empty-b | grep -o 'mode=[a-z]*') $(out empty-b | wc -c)" \
+    "0 mode=pooled 0 | 0 mode=fg 0"
 
 echo "=== a signal mid-run leaves nothing behind ==="
 # Every process the run starts carries this mark in its environment.
@@ -516,32 +554,354 @@ same "the marker behind a terminal escape: still a pool miss (77), named" \
     "$?|$(cat "$WORK/ne.edited")|$(grep -c '^AXLPOOL-MISS: child-ne.sh: the guest did not find child-ne.nsh in ' "$WORK/ne.out")|$(grep -c NOT-REACHED "$WORK/ne.out")" \
     "77|1|1|0"
 
+echo "=== --hostfwd on a lease: the forward added to the leased guest after its restore ==="
+# Booted, --hostfwd is a -netdev hostfwd= (QEMU binds the host port at its
+# start); `auto` claims a free port first and says it on stderr as
+# `[run-qemu] HOSTFWD_<G>=<port>`. Pooled, the leased guest's QEMU is asked
+# for the same forward at run time -- HMP hostfwd_add on its net0, on
+# 127.0.0.1, through `axlpool qmp` (common-test.sh's shape, the one the Rust
+# pool proxies) -- after the restore, which drops every earlier run's
+# forwards, and before the run's script starts.
+# fwdclean NAME P: the run's output, port P as P.
+fwdclean() { out "$1" | sed "s/=${2:-NONE}\$/=P/"; }
+# fwdlog P: the stub's calls, port P as P and the run directory as RQ.
+fwdlog() {
+    local rqn
+    rqn=$(cd "$WORK/lease" && ls -d rq-* 2>/dev/null | head -1)
+    sed -e "s/:${1:-NONE}-:/:P-:/" -e "s/\\\\${rqn:-NONE}\\\\/\\\\RQ\\\\/" "$WORK/stub.log"
+}
+QSTR="qmp $WORK/qmp.sock human-monitor-command"
+rq fwa --net --hostfwd auto:7000 "$WORK/probe.efi"
+FP=$(sed -n 's/^\[run-qemu\] HOSTFWD_7000=//p' "$WORK/fwa.out")
+same "auto: restored, the forward added on a claimed port, then the script; the port said on stderr" \
+    "$RC|$(fwdclean fwa "$FP")|$(fwdlog "$FP")|$(timing fwa)" \
+"0|[run-qemu] HOSTFWD_7000=P
+RAN: probe.efi|restore
+$QSTR {\"command-line\": \"hostfwd_add net0 tcp:127.0.0.1:P-:7000\"}
+exec --timeout 20 --console -- fs1:\\lease-1\\RQ\\run-qemu.nsh|TIMING: run-qemu mode=pooled guest=S boot=- restore=S rc=0"
+same "...a port of the harness's range" \
+    "$([[ "$FP" =~ ^[0-9]+$ ]] && (( FP >= AXL_PORT_LO && FP <= AXL_PORT_HI )) && echo in-range)" "in-range"
+FIXED=""
+axl_alloc_host_port FIXED
+rq fwf --net --hostfwd "$FIXED:8080" --hostfwd auto:7000 "$WORK/probe.efi"
+FP=$(sed -n 's/^\[run-qemu\] HOSTFWD_7000=//p' "$WORK/fwf.out")
+same "a fixed HOST:GUEST and an auto one: each added, in order; only the auto one said" \
+    "$RC|$(fwdclean fwf "$FP")|$(fwdlog "$FP")" \
+"0|[run-qemu] HOSTFWD_7000=P
+RAN: probe.efi|restore
+$QSTR {\"command-line\": \"hostfwd_add net0 tcp:127.0.0.1:$FIXED-:8080\"}
+$QSTR {\"command-line\": \"hostfwd_add net0 tcp:127.0.0.1:P-:7000\"}
+exec --timeout 20 --console -- fs1:\\lease-1\\RQ\\run-qemu.nsh"
+# The refusal QEMU gives a host port another process holds: the run FAILS as a
+# booted one does (exit 1, the same ERROR line, the holder named) -- never a
+# boot, which would hide it.
+REFUSED="
+ERROR: run-qemu.sh — QEMU refused its network device: a host port is already in use.
+
+  Could not set up host forwarding rule 'tcp:127.0.0.1:$FIXED-:8080'
+
+  The leased guest's QEMU refused the forward (hostfwd_add): nothing ran.
+  Host port $FIXED is held by:
+  Fix: let the harness pick the port instead of pinning it — unset
+  TEST_PORT_BASE (test_port then claims a verified-free port), or use
+  run-qemu.sh --hostfwd auto:<guest-port>."
+STUB_FWD_REFUSE="$FIXED" rq fwr --net --hostfwd "$FIXED:8080" "$WORK/probe.efi"
+same "a host port taken: exit 1, the refusal reported as booted, no script run, no boot" \
+    "$RC|$(out fwr)|$(fwdlog)|$(timing fwr)" \
+"1|$REFUSED|restore
+$QSTR {\"command-line\": \"hostfwd_add net0 tcp:127.0.0.1:$FIXED-:8080\"}|TIMING: run-qemu mode=pooled guest=S boot=- restore=S rc=1"
+STUB_FWD_REFUSE="$FIXED" rq fwr2 --net --hostfwd auto:7000 --hostfwd "$FIXED:8080" "$WORK/probe.efi"
+FP=$(grep -oP 'tcp:127\.0\.0\.1:\K[0-9]+(?=-:7000)' "$WORK/stub.log" | head -1)
+same "...the second of two refused: the first, already added, dropped by a restore; no port said" \
+    "$RC|$(out fwr2)|$(fwdlog "$FP")" \
+"1|$REFUSED|restore
+$QSTR {\"command-line\": \"hostfwd_add net0 tcp:127.0.0.1:P-:7000\"}
+$QSTR {\"command-line\": \"hostfwd_add net0 tcp:127.0.0.1:$FIXED-:8080\"}
+restore"
+# Booted, --hostfwd without --net forwards nothing (it is part of the user
+# network --net makes); pooled, nothing either.
+rq fwnonet --hostfwd auto:7000 "$WORK/probe.efi"
+same "--hostfwd without --net: no forward, no port said, as booted" \
+    "$RC|$(out fwnonet)|$(fwdlog)" \
+"0|RAN: probe.efi|restore
+exec --timeout 20 --console -- fs1:\\lease-1\\RQ\\run-qemu.nsh"
+# A pool failure after the forward went in: the guest restored again (its
+# forward would hold the host port against the boot), and the boot forwards
+# the SAME port -- one HOSTFWD line, the one the run said.
+# netdev NAME P: the boot's user network (the stub QEMU's -netdev), port P as P.
+netdev() { sed "s/:${2:-NONE}-:/:P-:/" "$WORK/$1.netdev" 2>/dev/null; }
+STUB_NETDEV_LOG="$WORK/fwmiss.netdev" STUB_EXEC_RC=77 rq fwmiss --net --hostfwd auto:7000 "$WORK/probe.efi"
+FP=$(sed -n 's/^\[run-qemu\] HOSTFWD_7000=//p' "$WORK/fwmiss.out")
+same "a pool failure after the forward: restored again, booted on the same port, said once" \
+    "$RC|$(fwdclean fwmiss "$FP")|$(fwdlog "$FP")|$(netdev fwmiss "$FP")|$(timing fwmiss)" \
+"0|[run-qemu] HOSTFWD_7000=P
+BOOTED|restore
+$QSTR {\"command-line\": \"hostfwd_add net0 tcp:127.0.0.1:P-:7000\"}
+exec --timeout 20 --console -- fs1:\\lease-1\\RQ\\run-qemu.nsh
+restore|user,id=net0,hostfwd=tcp::P-:7000|run-qemu: booted inside a plain lease: the agent could not run the script (exit 77: axlpool exec: outcome not-run)
+TIMING: run-qemu mode=fg guest=S boot=B rc=0"
+# No answer from the leased guest's QEMU (the session failed, perhaps after
+# the command went in): a pool failure -- the guest restored in case it did,
+# booted on the port already claimed, said once.
+STUB_NETDEV_LOG="$WORK/fwnoqmp.netdev" STUB_QMP_RC=3 rq fwnoqmp --net --hostfwd auto:7000 "$WORK/probe.efi"
+FP=$(sed -n 's/^\[run-qemu\] HOSTFWD_7000=//p' "$WORK/fwnoqmp.out")
+same "the forward not answered: restored in case it went in, booted on the same port, said once" \
+    "$RC|$(fwdclean fwnoqmp "$FP")|$(fwdlog "$FP")|$(netdev fwnoqmp "$FP")|$(timing fwnoqmp | sed "s/:${FP:-NONE}-:/:P-:/")" \
+"0|[run-qemu] HOSTFWD_7000=P
+BOOTED|restore
+$QSTR {\"command-line\": \"hostfwd_add net0 tcp:127.0.0.1:P-:7000\"}
+restore|user,id=net0,hostfwd=tcp::P-:7000|run-qemu: booted inside a plain lease: the pool could not add the forward tcp:127.0.0.1:P-:7000 (exit 3: axlpool qmp: cannot talk to $WORK/qmp.sock: ConnectionRefusedError: [Errno 111] Connection refused)
+TIMING: run-qemu mode=fg guest=S boot=B rc=0"
+# ...and that restore failing too: the guest may keep the port, so the boot
+# claims another -- the only port said is the boot's.
+STUB_NETDEV_LOG="$WORK/fwnoqmp2.netdev" STUB_RESTORE_FAIL_AFTER=1 STUB_QMP_RC=3 \
+    rq fwnoqmp2 --net --hostfwd auto:7000 "$WORK/probe.efi"
+FP=$(grep -oP 'tcp:127\.0\.0\.1:\K[0-9]+(?=-:7000)' "$WORK/stub.log" | head -1)
+FB=$(sed -n 's/^\[run-qemu\] HOSTFWD_7000=//p' "$WORK/fwnoqmp2.out")
+same "...its undo's restore failing: a new port for the boot, the only one said, why in the timing log" \
+    "$RC|$(grep -c 'HOSTFWD_' "$WORK/fwnoqmp2.out")|$([[ -n "$FB" && "$FB" != "$FP" ]] && echo another)|$(netdev fwnoqmp2 "$FB")|$(grep -cxF "run-qemu: the leased guest's restore failed (axlpool restore: no answer: the service is gone); it may keep this run's forwards: any auto port is claimed afresh" "$WORK/fwnoqmp2.timing")" \
+    "0|1|another|user,id=net0,hostfwd=tcp::P-:7000|1"
+# After the port was said (every forward in, the script failed), a boot on
+# another port would say a second one: the run fails instead.
+STUB_RESTORE_FAIL_AFTER=1 STUB_EXEC_RC=77 rq fwmiss2 --net --hostfwd auto:7000 "$WORK/probe.efi"
+same "a pool failure after the port was said, and the undo's restore failing: exit 1, said, no boot" \
+    "$RC|$(grep -cxF "run-qemu: ended inside a plain lease, rc=1: the restore that drops this run's forwards failed after a pool failure (axlpool restore: no answer: the service is gone)" "$WORK/fwmiss2.timing")|$(grep -c '^BOOTED' "$WORK/fwmiss2.out")|$(grep -c '^\[run-qemu\] HOSTFWD_7000=' "$WORK/fwmiss2.out")|$(grep -cxF "ERROR: run-qemu.sh: a pool failure after this run's forwards went in, and the leased guest's restore failed (axlpool restore: no answer: the service is gone): it may still hold the host ports said above, so the run cannot boot on them" "$WORK/fwmiss2.out")" \
+    "1|1|0|1|1"
+# What cannot be a forward on a lease boots, and QEMU judges it.
+booted fwbad "--hostfwd 18080: not HOST:GUEST port numbers (HOST may be auto)" --net --hostfwd 18080 "$WORK/probe.efi"
+booted fwbig "--hostfwd 18080:70000: not HOST:GUEST port numbers (HOST may be auto)" --net --hostfwd 18080:70000 "$WORK/probe.efi"
+booted fwbigh "--hostfwd 70000:8080: not HOST:GUEST port numbers (HOST may be auto)" --net --hostfwd 70000:8080 "$WORK/probe.efi"
+AXL_POOL_QMP="" booted fwnosock "--hostfwd: the lease names no QMP socket (AXL_POOL_QMP)" \
+    --net --hostfwd 18080:8080 "$WORK/probe.efi"
+
+echo "=== --mount on a mount class's lease ==="
+# A mount class (axlvmpool DESIGN item 51) boots the guest with a second
+# virtio-fs volume, its fs1: (the share then fs2:), over a per-guest host
+# directory the lease exports as AXL_POOL_MOUNT_HOST_DIR and the pool empties
+# at the grant, a restore and the release. --mount DIR pools there: the run
+# fills that directory from DIR after the guest is fresh, and once the run
+# has run, DIR is made what the guest left -- written, changed and removed
+# alike, as a booted run's virtiofs over DIR itself leaves it. A pool failure
+# copies nothing back: the boot after it mounts DIR as it was.
+# mlease ARGS...: rq on a mount class's lease (its mount at $WORK/mnt, fs1:).
+mlease() {
+    AXL_POOL_CLASS=mount AXL_POOL_GUEST_DIR='fs2:\lease-1' AXL_POOL_MOUNT_HOST_DIR="$WORK/mnt" \
+        AXL_POOL_MOUNT_VOLUME=fs1: "$@"
+}
+# mdir_fresh: DIR ($WORK/mdir) as a test seeds it, the mount left dirty.
+mdir_fresh() {
+    chmod -R u+rwX "$WORK/mdir" 2>/dev/null || true
+    rm -rf "${WORK:?}/mdir" "${WORK:?}/mnt"
+    mkdir -p "$WORK/mdir/sub" "$WORK/mnt"
+    printf 'a\n' > "$WORK/mdir/a.txt"
+    printf 'b\n' > "$WORK/mdir/sub/b.txt"
+    printf 'h\n' > "$WORK/mdir/.hidden"
+    printf 'd\n' > "$WORK/mdir/del.txt"
+    # Not the pool's contract (it empties the mount at the grant and a
+    # restore), so the run's own: what it fills is DIR alone.
+    printf 'stale\n' > "$WORK/mnt/stale.txt"
+}
+mtree() { (cd "$1" && find . | LC_ALL=C sort); }
+MHOOK='cd "$AXL_POOL_MOUNT_HOST_DIR" && find . | LC_ALL=C sort > "$STUB_MOUNT_SEEN"
+       printf "changed\n" > a.txt && rm del.txt && mkdir out && printf "x\n" > out/x.txt && printf "n\n" > new.txt'
+export STUB_MOUNT_SEEN="$WORK/mount.seen"
+mdir_fresh
+rm -f "$WORK/guest-used.L1" "$WORK/mount.seen"
+STUB_EXEC_HOOK="$MHOOK" mlease rq mnt --mount "$WORK/mdir" "$WORK/probe.efi"
+same "pooled: ONE exec, no restore (a fresh lease), the output as booted, exit 0" \
+    "$RC|$(calls_norm)|$(cat "$WORK/mnt.out")" \
+'0|exec --timeout 20 --console -- fs2:\lease-1\rq-N\run-qemu.nsh|RAN: probe.efi'
+same "the guest saw DIR's files on its mount -- dotfiles and subdirectories too -- and nothing else" \
+    "$(cat "$WORK/mount.seen" 2>/dev/null)" \
+'.
+./.hidden
+./a.txt
+./del.txt
+./sub
+./sub/b.txt'
+same "...and DIR is what the guest left: new files and directories, the changed one, the removed one gone" \
+    "$(mtree "$WORK/mdir")|$(cat "$WORK/mdir/a.txt")" \
+'.
+./.hidden
+./a.txt
+./new.txt
+./out
+./out/x.txt
+./sub
+./sub/b.txt|changed'
+same "...its TIMING line a pooled run's" "$(timing mnt)" \
+    'TIMING: run-qemu mode=pooled guest=S boot=- restore=- rc=0'
+# The host writes DIR during the run too (a caller's log in it, say): booted,
+# virtiofs serves both writers, so what goes back is the GUEST's changes alone
+# -- a file the host made, or changed, that the guest did not touch stays.
+mdir_fresh
+printf 'keep\n' > "$WORK/mdir/sub/host.txt"
+STUB_EXEC_HOOK="$MHOOK"'
+       printf "host-new\n" > "$MDIR_HOST/host-new.txt" && printf "host-changed\n" > "$MDIR_HOST/sub/host.txt"' \
+    MDIR_HOST="$WORK/mdir" mlease rq mnthost --mount "$WORK/mdir" "$WORK/probe.efi"
+same "the host's own writes to DIR during the run stay; the guest's changes go back beside them" \
+    "$RC|$(mtree "$WORK/mdir" | paste -sd' ')|$(cat "$WORK/mdir/host-new.txt" "$WORK/mdir/sub/host.txt" "$WORK/mdir/a.txt")" \
+    '0|. ./.hidden ./a.txt ./host-new.txt ./new.txt ./out ./out/x.txt ./sub ./sub/b.txt ./sub/host.txt|host-new
+host-changed
+changed'
+# A path whose kind the guest changed (a file made a directory, and back).
+mdir_fresh
+mkdir "$WORK/mdir/d2f"
+printf 'x\n' > "$WORK/mdir/d2f/in.txt"
+STUB_EXEC_HOOK='cd "$AXL_POOL_MOUNT_HOST_DIR" && rm a.txt && mkdir a.txt && printf "in\n" > a.txt/in.txt && rm -r d2f && printf "f\n" > d2f' \
+    mlease rq mntkind --mount "$WORK/mdir" "$WORK/probe.efi"
+same "a file the guest made a directory, and a directory it made a file, come back so" \
+    "$RC|$(mtree "$WORK/mdir" | paste -sd' ')|$(cat "$WORK/mdir/a.txt/in.txt" "$WORK/mdir/d2f")" \
+    '0|. ./.hidden ./a.txt ./a.txt/in.txt ./d2f ./del.txt ./sub ./sub/b.txt|in
+f'
+# A symlink in DIR to a directory, which the guest replaced with a file: the
+# link replaced, never written through (its target may be outside DIR).
+mdir_fresh
+rm -rf "$WORK/outside" && mkdir "$WORK/outside"
+ln -s "$WORK/outside" "$WORK/mdir/ln"
+STUB_EXEC_HOOK='cd "$AXL_POOL_MOUNT_HOST_DIR" && rm ln && printf "f\n" > ln' \
+    mlease rq mntln --mount "$WORK/mdir" "$WORK/probe.efi"
+same "a symlink the guest replaced with a file: DIR has the file, the link's target untouched" \
+    "$RC|$([[ -f "$WORK/mdir/ln" && ! -L "$WORK/mdir/ln" ]] && cat "$WORK/mdir/ln")|$(ls -A "$WORK/outside")" \
+    '0|f|'
+# Nested directories the guest made where DIR has a file, or a symlink to a
+# directory: made parent first, whatever their sizes, never through the link.
+for nfiles in 9 12; do
+    mdir_fresh
+    rm -rf "$WORK/outside" && mkdir "$WORK/outside"
+    ln -s "$WORK/outside" "$WORK/mdir/ln"
+    STUB_EXEC_HOOK='cd "$AXL_POOL_MOUNT_HOST_DIR" && rm a.txt && mkdir -p a.txt/b && for i in $(seq 1 '"$nfiles"'); do printf "%s\n" "$i" > "a.txt/b/file-with-a-long-name-$i"; done
+                    rm ln && mkdir -p ln/sub/deeper && printf "x\n" > ln/sub/deeper/f' \
+        mlease rq "mntnest$nfiles" --mount "$WORK/mdir" "$WORK/probe.efi"
+    same "nested directories over a file and a symlink ($nfiles files): made in DIR, parent first; the link's target untouched" \
+        "$RC|$(ls "$WORK/mdir/a.txt/b" | wc -l)|$([[ -d "$WORK/mdir/ln" && ! -L "$WORK/mdir/ln" ]] && cat "$WORK/mdir/ln/sub/deeper/f")|$(ls -A "$WORK/outside")" \
+        "0|$nfiles|x|"
+done
+# A rewrite of the same size whose mtime the guest set back (tar -x, a
+# preserving cp, an sftp setstat do): still the guest's change.
+mdir_fresh
+printf 'aaaa\n' > "$WORK/mdir/same.txt"
+touch -d @1000000000 "$WORK/mdir/same.txt"
+STUB_EXEC_HOOK='cd "$AXL_POOL_MOUNT_HOST_DIR" && printf "bbbb\n" > same.txt && touch -d @1000000000 same.txt' \
+    mlease rq mntsame --mount "$WORK/mdir" "$WORK/probe.efi"
+same "a same-size rewrite with its mtime restored comes back" \
+    "$RC|$(cat "$WORK/mdir/same.txt")" '0|bbbb'
+# A run that --timeout cut off left what it wrote, as a booted one does.
+mdir_fresh
+STUB_EXEC_RC=124 STUB_EXEC_HOOK="$MHOOK" mlease rq mnt124 --mount "$WORK/mdir" "$WORK/probe.efi"
+same "a run cut off at --timeout: exit 0, DIR what the guest left" \
+    "$RC|$(mtree "$WORK/mdir" | paste -sd' ')" \
+    '0|. ./.hidden ./a.txt ./new.txt ./out ./out/x.txt ./sub ./sub/b.txt'
+# A pool failure: the guest's writes are not a run's, and the boot after it
+# mounts DIR untouched.
+mdir_fresh
+STUB_EXEC_RC=77 STUB_EXEC_HOOK="$MHOOK" mlease rq mnt77 --mount "$WORK/mdir" "$WORK/probe.efi"
+same "a pool failure: booted, said, DIR untouched" \
+    "$RC|$(out mnt77)|$(timing mnt77)|$(mtree "$WORK/mdir" | paste -sd' ')" \
+"0|BOOTED|run-qemu: booted inside a mount lease: the agent could not run the script (exit 77: axlpool exec: outcome not-run)
+TIMING: run-qemu mode=fg guest=S boot=B rc=0|. ./.hidden ./a.txt ./del.txt ./sub ./sub/b.txt"
+# DIR that cannot be read whole: no mount to run on -- the run boots, and
+# virtiofs over DIR shows the guest what it can.
+mdir_fresh
+chmod 000 "$WORK/mdir/sub/b.txt"
+STUB_EXEC_HOOK="$MHOOK" mlease rq mntin --mount "$WORK/mdir" "$WORK/probe.efi"
+chmod 644 "$WORK/mdir/sub/b.txt"
+same "DIR not copied in whole: booted, said, no exec" \
+    "$RC|$(out mntin)|$(grep -c '^exec' "$WORK/stub.log")|$(timing mntin)" \
+"0|BOOTED|0|run-qemu: booted inside a mount lease: could not fill the lease's mount ($WORK/mnt) from $WORK/mdir
+TIMING: run-qemu mode=fg guest=S boot=B rc=0"
+# What the guest wrote cannot go back: the run FAILS (exit 1), said -- a boot
+# would rerun it, and the run's writes are gone with the release.
+mdir_fresh
+chmod 555 "$WORK/mdir"
+STUB_EXEC_HOOK="$MHOOK" mlease rq mntout --mount "$WORK/mdir" "$WORK/probe.efi"
+chmod 755 "$WORK/mdir"
+# (The guest's writes above went in: the mount kept its own mode, not DIR's.)
+same "a read-only DIR leaves the lease's mount writable: the guest's writes are there" \
+    "$(stat -c %a "$WORK/mnt")|$(cat "$WORK/mnt/new.txt" 2>/dev/null)" "755|n"
+same "DIR not writable after the run: exit 1, said, no boot" \
+    "$RC|$(grep -c '^BOOTED' "$WORK/mntout.out")|$(grep -cxF "ERROR: run-qemu.sh: could not copy the lease's mount ($WORK/mnt) back into $WORK/mdir" "$WORK/mntout.out")|$(timing mntout)" \
+    '1|0|1|TIMING: run-qemu mode=pooled guest=S boot=- restore=S rc=1'
+# A lease that cannot serve the mount boots, naming why.
+mdir_fresh
+AXL_POOL_MOUNT_HOST_DIR= AXL_POOL_MOUNT_VOLUME= booted mntnone \
+    "--mount: the lease's class has no mount (no AXL_POOL_MOUNT_HOST_DIR)" --mount "$WORK/mdir" "$WORK/probe.efi"
+AXL_POOL_CLASS=mount AXL_POOL_MOUNT_HOST_DIR="$WORK/mnt" AXL_POOL_MOUNT_VOLUME=fs3: booted mntvol \
+    "--mount: the lease's mount is fs3:, a boot's is fs1:" --mount "$WORK/mdir" "$WORK/probe.efi"
+AXL_POOL_CLASS=mount AXL_POOL_MOUNT_HOST_DIR="$WORK/mnt" AXL_POOL_MOUNT_VOLUME=fs1: booted mnttag \
+    "--mount DIR:other: the lease's mount has the pool's tag, not other" --mount "$WORK/mdir:other" "$WORK/probe.efi"
+mkdir -p "$WORK/mnt/in"
+AXL_POOL_CLASS=mount AXL_POOL_MOUNT_HOST_DIR="$WORK/mnt" AXL_POOL_MOUNT_VOLUME=fs1: booted mntself \
+    "--mount $WORK/mnt/in: inside the lease's own mount, which the run's restore empties" --mount "$WORK/mnt/in" "$WORK/probe.efi"
+rmdir "$WORK/mnt/in"
+AXL_POOL_CLASS=mount AXL_POOL_MOUNT_HOST_DIR="$WORK/mdir/sub" AXL_POOL_MOUNT_VOLUME=fs1: booted mntparent \
+    "--mount $WORK/mdir: it holds the lease's own mount" --mount "$WORK/mdir" "$WORK/probe.efi"
+same "...and a refusal touched neither directory" "$(mtree "$WORK/mdir" | paste -sd' ')|$(mtree "$WORK/mnt" | paste -sd' ')" \
+    '. ./.hidden ./a.txt ./del.txt ./sub ./sub/b.txt|. ./stale.txt'
+
+echo "=== --tpm on a TPM class's lease ==="
+# The pool's TPM class (axlvmpool DESIGN §11 item 53) boots its guests with a
+# swtpm TPM 2.0 the lease exports nothing about: a --tpm run asks the lease's
+# QEMU (query-tpm) and pools when it has a tpm-tis -- the device a booted
+# --tpm run adds (tpm-tis-device on AARCH64, which QEMU reports as tpm-tis).
+rm -f "$WORK/guest-used.L1"
+STUB_TPM=tpm-tis AXL_POOL_CLASS=tpm rq tpm1 --tpm "$WORK/probe.efi"
+same "a lease with a TPM: pooled, query-tpm asked first, then the run" \
+    "$RC|$(calls_norm)|$(cat "$WORK/tpm1.out")" \
+"0|qmp $WORK/qmp.sock query-tpm
+exec --timeout 20 --console -- fs1:\\lease-1\\rq-N\\run-qemu.nsh|RAN: probe.efi"
+# --tpm-state DIR: a booted run's TPM state across runs. A lease's TPM is its
+# snapshot's: every run of the lease meets the same seeds (the same EK), and
+# nothing a run writes reaches the next (the restore) -- so it pools, and the
+# directory is not used.
+mkdir -p "$WORK/tpmstate"
+STUB_TPM=tpm-tis AXL_POOL_CLASS=tpm rq tpm2 --tpm-state "$WORK/tpmstate" "$WORK/probe.efi"
+same "--tpm-state on a TPM lease: pooled, the state directory untouched" \
+    "$RC|$(grep -c '^exec' "$WORK/stub.log")|$(ls -A "$WORK/tpmstate")" "0|1|"
+# tpm_booted NAME REASON CALLS ARGS...: the run boots, says REASON, and its
+# only pool call was CALLS (the query-tpm it asked, or none).
+tpm_booted() {
+    local name="$1" reason="$2" calls="$3"
+    shift 3
+    rq "$name" "$@"
+    same "boots: $reason" "$RC|$(out "$name")|$(cat "$WORK/stub.log")|$(timing "$name")" \
+"0|BOOTED|$calls|run-qemu: booted inside a $AXL_POOL_CLASS lease: $reason
+TIMING: run-qemu mode=fg guest=S boot=B rc=0"
+}
+QT="qmp $WORK/qmp.sock query-tpm"
+tpm_booted tpmnone "--tpm: the lease's machine has no TPM (query-tpm: [])" "$QT" --tpm "$WORK/probe.efi"
+STUB_TPM=tpm-crb tpm_booted tpmcrb "--tpm: the lease's TPM is tpm-crb, not the tpm-tis a boot adds" "$QT" --tpm "$WORK/probe.efi"
+AXL_POOL_QMP= tpm_booted tpmnoqmp "--tpm: the lease names no QMP socket (AXL_POOL_QMP)" "" --tpm "$WORK/probe.efi"
+STUB_TPM_RC=3 tpm_booted tpmfail "--tpm: the lease's QEMU did not answer query-tpm (exit 3)" "$QT" --tpm "$WORK/probe.efi"
+
 echo "=== every run-qemu.sh option is classified for pooled mode ==="
 RQS="$PROJECT_DIR/scripts/run-qemu.sh"
 # The option loop's case labels, one per line.
 LABELS=$(awk '/^while \[\[ \$# -gt 0 \]\]; do/ { on = 1 } on && /^done/ { exit }
               on && /^        -[-a-z|]*\)/ { sub(/^ +/, ""); sub(/\).*/, ""); print }' "$RQS" \
          | tr '|' '\n' | LC_ALL=C sort -u)
-MACHINE="--bridges --nic-model --mac --nic-no-rom --net --gpu --no-gpu --headless --cpu --mem --guestfwd --qemu-arg"
-DRIVEN="--screenshot --sendkey --sendmouse --holdkey --display --gui --vnc --vnc-reverse -i --interactive --mount --background --debugcon --gdb --gdb-halt --serial-socket --monitor-socket --qmp-socket --reboot --boot-target --shell --qcow2 --state-dir --hostfwd-bind --tap --hostfwd"
-NEITHER="--arch --timeout --raw --extra --setvar --sendkey-after --sendkey-settle --screenshot-after --screenshot-after-count --nsh --serial-log --serial-log-raw --workload --max-duration --no-cpu-warn --cpu-report --cpu-threshold --cpu-sustain -h --help"
+MACHINE="--bridges --nic-model --mac --nic-no-rom --net --gpu --no-gpu --headless --cpu --mem --guestfwd --qemu-arg --firmware --usb-keyboard --no-ps2 --tpm --tpm-state"
+DRIVEN="--display --gui --vnc --vnc-reverse -i --interactive --gdb --gdb-halt --monitor-socket --qmp-socket --reboot --boot-target --shell --qcow2 --state-dir --hostfwd-bind --tap"
+# Ways of running a lease does over its QMP and logs (_rq_pool_shot), and
+# over the console's hand-over (--background, its --serial-socket), and the
+# forward added over its QMP (--hostfwd), and the mount a mount class's lease
+# has (--mount).
+LEASED="--screenshot --sendkey --sendmouse --holdkey --debugcon --background --serial-socket --hostfwd --mount"
+NEITHER="--arch --timeout --boot-timeout --raw --extra --setvar --sendkey-after --sendkey-settle --screenshot-after --screenshot-after-count --nsh --name --no-name --serial-log --serial-log-raw --workload --max-duration --no-cpu-warn --cpu-report --cpu-threshold --cpu-sustain -h --help"
 unclassified=""
 for l in $LABELS; do
     n=0
-    for w in $MACHINE $DRIVEN $NEITHER; do [[ "$w" == "$l" ]] && n=$((n + 1)); done
+    for w in $MACHINE $DRIVEN $LEASED $NEITHER; do [[ "$w" == "$l" ]] && n=$((n + 1)); done
     [[ $n -eq 1 ]] || unclassified+=" $l($n)"
 done
-same "each option is in exactly one list (machine, driven, neither)" "${unclassified:-none}" "none"
+same "each option is in exactly one list (machine, driven, leased, neither)" "${unclassified:-none}" "none"
 same "...and the loop was read (a control: it has --qemu-arg and --screenshot)" \
     "$(grep -cxE -- '--qemu-arg|--screenshot' <<< "$LABELS")" "2"
 # Every DRIVEN option really boots inside a lease (its refusal names it).
 bad=""
-for o in --mount --debugcon --serial-socket --reboot --boot-target --tap --hostfwd; do
+for o in --reboot --boot-target --tap; do
     case "$o" in
-        --mount) a=("$o" "$WORK") ;;
-        --debugcon|--serial-socket) a=("$o" "$WORK/x.sock") ;;
         --tap) a=("$o" tap9) ;;
-        --hostfwd) a=("$o" 18080:8080) ;;
         *) a=("$o") ;;
     esac
     QEMU_DRYRUN=0 rq "drv${o//-/_}" "${a[@]}" "$WORK/probe.efi"
@@ -595,7 +955,7 @@ cat > "$WORK/child-bg.sh" <<EOF
 #!/bin/bash
 source '$SCRIPT_DIR/common-test.sh'
 TEST_ARCH=X64
-_test_pool_exec() { case "\$2" in axl-pool-run.nsh) printf 'BG-%s\r\n' "\$N" >> "\$AXL_POOL_SERIAL"; sleep 30 ;; esac; return 0; }
+_test_pool_exec() { case "\$2" in axl-pool-run.nsh) printf 'BG-%s\r\n' "\$N" >> "\$AXL_POOL_SERIAL"; exec sleep 30 ;; esac; return 0; }
 _test_pool_qmp() { printf '%s\n' "\$*" >> '$WORK/bg-qmp.log'; echo '""'; }
 test_setup
 test_use_nsh
@@ -625,6 +985,36 @@ same "a second background run while the first is live: refused" \
     "$?|$(grep -F 'FAIL: child-bg.sh:' "$WORK/bg2.out")" \
     "1|  FAIL: child-bg.sh: a second background run while the first is live (test_run_background twice) is not available on a pooled guest (its machine is fixed); this test cannot declare guest="
 
+echo "=== common-test.sh: a background run's log is live and raw, as a booted one's ==="
+# A background test reads TEST_LOG while the guest runs, often for a prompt
+# that ends in no newline. Booted, TEST_LOG is QEMU's raw output; pooled it
+# was streamed through `ts`, which holds a line until its newline -- the
+# prompt never arrived (test-stderr-row-qemu.sh's last `FS0:\>` row).
+printf 'echo hi\n' > "$WORK/child-prompt.nsh"
+cat > "$WORK/child-prompt.sh" <<EOF
+#!/bin/bash
+source '$SCRIPT_DIR/common-test.sh'
+TEST_ARCH=X64
+_test_pool_exec() { case "\$2" in axl-pool-run.nsh) printf 'UP\r\nFS0:\\\\> ' >> "\$AXL_POOL_SERIAL"; exec sleep 3600 ;; esac; return 0; }
+_test_pool_qmp() { echo '""'; }
+test_setup
+test_use_nsh
+test_build_image
+test_build_qemu_cmd
+test_run_background
+test_wait_boot 'FS0:\\\\>' 10 || echo NO-PROMPT
+kill -0 "\$TEST_POOL_BG_PID" 2>/dev/null || echo NOT-LIVE   # seen while it ran, not after
+od -An -c "\$TEST_LOG" | tr -s ' \n' ' ' > '$WORK/prompt.bytes'
+test_guest_stop
+echo CHILD-DONE
+EOF
+chmod +x "$WORK/child-prompt.sh"
+: > "$WORK/stub.log"; : > "$WORK/serial.log"
+AXL_POOL_QMP="$WORK/qmp.sock" AXL_POOL_CLASS=standard AXL_TEST_TIMING_LOG="$WORK/prompt.timing" timeout 60 "$WORK/child-prompt.sh" > "$WORK/prompt.out" 2>&1
+same "the prompt with no newline is seen while the run is live; the log is the guest's bytes exactly" \
+    "$?|$(grep -c '^NO-PROMPT\|^NOT-LIVE' "$WORK/prompt.out")|$(cat "$WORK/prompt.bytes")|$(grep -c CHILD-DONE "$WORK/prompt.out")" \
+    '0|0| U P \r \n F S 0 : \ > |1'
+
 echo "=== common-test.sh: a packet capture on the guest's NIC (test_add_net_dump) ==="
 # Booted, a -object filter-dump on net0 from QEMU's start; pooled, the same
 # filter added to the leased guest's net0 over QMP before the run and removed
@@ -635,7 +1025,7 @@ cat > "$WORK/child-dump.sh" <<EOF
 #!/bin/bash
 source '$SCRIPT_DIR/common-test.sh'
 TEST_ARCH=X64
-_test_pool_exec() { case "\$2" in axl-pool-run.nsh) printf 'UP\r\n' >> "\$AXL_POOL_SERIAL"; sleep 30 ;; esac; return 0; }
+_test_pool_exec() { case "\$2" in axl-pool-run.nsh) printf 'UP\r\n' >> "\$AXL_POOL_SERIAL"; exec sleep 30 ;; esac; return 0; }
 _test_pool_qmp() { printf '%s\n' "\$*" >> '$WORK/dump-qmp.log'; [[ "\$2" == object-add ]] && echo '{}' || echo '""'; }
 test_setup
 test_use_nsh
@@ -661,6 +1051,7 @@ $WORK/qmp.sock object-del {\"id\": \"axl_dump0\"}|1"
 # test_cleanup.
 : > "$WORK/dump-qmp.log"; : > "$WORK/serial.log"
 sed -e 's/^test_run_background$/test_run_foreground 10 > \/dev\/null/' -e 's/^test_wait_boot UP 10.*$/exit 0/' \
+    -e 's/; exec sleep 30 ;;/ ;;/' \
     "$WORK/child-dump.sh" > "$WORK/child-dumpx.sh"
 chmod +x "$WORK/child-dumpx.sh"; cp "$WORK/child-dump.nsh" "$WORK/child-dumpx.nsh"
 AXL_POOL_QMP="$WORK/qmp.sock" AXL_POOL_CLASS=standard AXL_TEST_TIMING_LOG="$WORK/dumpx.timing" \
@@ -783,6 +1174,43 @@ same "an exception on the console: the run's debug UART after its output (the du
     "$RC|$(out aaexc)" '0|RAN: probe.efi
 Synchronous Exception at 0x000000005C5E1234
 [firmware-debug]   SP 0x1  ELR 0x2'
+
+echo "=== the knob unset: the same calls, through the default client axlvmpool (scripts/axl-common.sh) ==="
+printf 'boot\r\n' > "$WORK/firmware-debug.log"
+same "a run (restore, then the exec in the background: _rq_axlpool and the exec site)" \
+    "$(both kn1 "$WORK/probe.efi")" "same"
+same "a forward (_rq_axlpool qmp hostfwd_add)" "$(both kn2 --net --hostfwd auto:7000 "$WORK/probe.efi")" "same"
+same "keys and a capture (_rq_pq: qmp send-key, screendump)" \
+    "$(AXL_POOL_CLASS=gpu AXL_POOL_CLASS_ARGS=--gpu AXL_POOL_AGENT_LATENCY=firmware STUB_APP_ECHO=APP-READY \
+        both kn3 --screenshot "$WORK/kn.ppm" --sendkey-after APP-READY --sendkey-settle 0 \
+        --sendkey "a" "$WORK/probe.efi")" "same"
+
+echo "=== a lease whose agent is on a SOCKET (a serial-only class: no TCP agent) ==="
+# A resident agent reached on the serial channel alone gives the lease
+# AXL_POOL_AGENT_SOCKET and no AXL_POOL_AGENT: still a lease -- the run is
+# pooled, never a boot beside the guest it holds.
+( unset AXL_POOL_AGENT; export AXL_POOL_AGENT_SOCKET="$WORK/agent.sock"; rq sock "$WORK/probe.efi" )
+same "run-qemu.sh in a lease whose agent is on a socket: pooled" "$(timing sock)" \
+'TIMING: run-qemu mode=pooled guest=S boot=- restore=S rc=0'
+same "common-test.sh's _test_pooled: a socket agent is a lease; no agent at all is none" \
+    "$(env -u AXL_POOL_AGENT AXL_POOL_AGENT_SOCKET=/x bash -c "source '$SCRIPT_DIR/common-test.sh'; _test_pooled && echo lease || echo none" 2>/dev/null)|$(env -u AXL_POOL_AGENT -u AXL_POOL_AGENT_SOCKET bash -c "source '$SCRIPT_DIR/common-test.sh'; _test_pooled && echo lease || echo none" 2>/dev/null)" \
+    "lease|none"
+
+echo "=== a class whose NICs are its own (TEST_POOL_OWN_NICS) ==="
+# A class that defines its NIC set itself (axlvmpool.toml `nics`: the
+# off-network sshd boots) names no NIC option a run could compare: the test
+# adds no NIC argument and says so, and the machine check compares the rest.
+# Without the flag the same lease refuses the test -- its standard NIC is a
+# machine the class is not.
+mc() {   # mc OWN -> the machine check's verdict: ok, or the refusal's words
+    env -u AXL_POOL_AGENT AXL_POOL_AGENT_SOCKET=/x AXL_POOL_CLASS=sshd_x \
+        AXL_POOL_CLASS_ARGS=$'--no-ps2\n--bridges' TEST_POOL_OWN_NICS="$1" \
+        bash -c "source '$SCRIPT_DIR/common-test.sh'; TEST_ARCH=X64; TEST_QEMU_CMD=(); _test_pool_machine_check && echo ok" 2>&1 \
+        | sed -n 's/^  FAIL: [^:]*: //p; /^ok$/p'
+}
+same "own NICs: the standard machine less its NIC is the class's -- the check passes" "$(mc 1)" "ok"
+same "...and without the flag, refused: the standard NIC is not the class's" \
+    "$(mc 0 | grep -c 'is not available on a pooled guest')" "1"
 
 printf 'run-qemu-pooled: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 && $PASS -gt 0 ]]

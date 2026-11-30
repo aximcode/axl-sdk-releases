@@ -1,0 +1,30 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "mode": "split",
+        "executable": {
+            "filename": "/fw/a-amd-sev-snp-code.raw",
+            "format": "raw"
+        },
+        "nvram-template": {
+            "filename": "/fw/a-amd-sev-snp-vars.raw",
+            "format": "raw"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "aarch64",
+            "machines": [
+                "virt-*"
+            ]
+        }
+    ],
+    "features": [
+        "amd-sev-snp"
+    ],
+    "tags": []
+}

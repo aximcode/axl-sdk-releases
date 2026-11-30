@@ -12,6 +12,8 @@
 #
 # The steps are stubbed: this checks the script's ORDER, ARGUMENTS and STAMP
 # rules in a fixture repo, not the suite (which is what the script runs).
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
@@ -32,13 +34,20 @@ pass() { echo "  PASS: $1"; PASS=$((PASS+1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL+1)); }
 check() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi; }
 
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-REPO="$TMP/repo"; CALLS="$TMP/calls"; BASELINE_SEEN="$TMP/baseline-seen"
+TMP=$(mktemp -d); axl_trap_exit 'rm -rf "$TMP"'
+REPO="$TMP/repo"; CALLS="$TMP/calls"; BASELINE_SEEN="$TMP/baseline-seen"; FLOORS_SEEN="$TMP/floors-seen"
 REQUIRE_SEEN="$TMP/require-seen"; COST_SEEN="$TMP/cost-seen"
-export CALLS BASELINE_SEEN REQUIRE_SEEN COST_SEEN
+export CALLS BASELINE_SEEN FLOORS_SEEN REQUIRE_SEEN COST_SEEN
 mkdir -p "$REPO/scripts" "$REPO/test/integration/lib" "$TMP/bin"
 cp "$PROJECT_DIR/scripts/release-suite.sh" "$PROJECT_DIR/scripts/ci-plan.sh" \
-   "$PROJECT_DIR/scripts/axl-common.sh" "$PROJECT_DIR/scripts/ctest-report.py" "$REPO/scripts/"
+   "$PROJECT_DIR/scripts/axl-common.sh" "$PROJECT_DIR/scripts/axl-trap.sh" \
+   "$PROJECT_DIR/scripts/ctest-report.py" "$REPO/scripts/"
+# ctest-report.py is a shim over axltest.runner.report, which it finds beside
+# itself in the repo: the package's init, the runner's and the module.
+mkdir -p "$REPO/test/integration/py/axltest/runner"
+cp "$PROJECT_DIR/test/integration/py/axltest/__init__.py" "$REPO/test/integration/py/axltest/"
+cp "$PROJECT_DIR/test/integration/py/axltest/runner/__init__.py" \
+   "$PROJECT_DIR/test/integration/py/axltest/runner/report.py" "$REPO/test/integration/py/axltest/runner/"
 # A DEBUG OVMF for every run below but the refusal's: empty stand-ins, as
 # find_debug_ovmf only checks that they are there and readable.
 mkdir -p "$TMP/dbgfv"; : > "$TMP/dbgfv/OVMF_CODE.fd"; : > "$TMP/dbgfv/OVMF_VARS.fd"
@@ -98,6 +107,11 @@ if [[ "$n" == verify.sh ]]; then
     b="${TEST_BASELINE_FILE:-test/integration/.last-pass-count}"
     cat "$b" > "$BASELINE_SEEN" 2>/dev/null
     [[ -n "${STUB_RAISE:-}" ]] && echo "$STUB_RAISE" > "$b"
+    # ...and its per-binary floors, beside it (the baseline's name + "s").
+    cat "${b}s" > "$FLOORS_SEEN" 2>/dev/null
+    [[ -n "${STUB_FLOORS:-}" ]] && printf '%b' "$STUB_FLOORS" > "${b}s"
+    # A one-boot fallback (no pool) removes them: it cannot write them.
+    [[ -n "${STUB_RMFLOORS:-}" ]] && rm -f "${b}s"
 fi
 exit 0
 STUB
@@ -124,7 +138,7 @@ export PATH="$TMP/bin:$PATH"
 # PROCESSORS), with no load-average gate: --test-load reads the one-minute
 # load, which lags a burst by a minute, and counts every other process on the
 # box. The budget, measured: AXL-CI-Release-Speed-Design.md §15.
-JOBS=$(( $(nproc) + 4 ))
+JOBS=$(( $(nproc) * 2 ))
 stub "$REPO/scripts/install.sh"
 stub "$REPO/scripts/run-selftests.sh"
 # The build step's tool: the wrapper every test builds through, so the
@@ -134,6 +148,7 @@ stub "$REPO/scripts/axl-build.sh"
 cd "$REPO" || exit 1
 echo tracked > tracked.txt
 echo 100 > test/integration/.last-pass-count
+printf 'A 60\nB 40\n' > test/integration/.last-pass-counts
 printf 'test/integration/.last-run-stamp\n' > .gitignore
 git init -q .; git config user.email t@t; git config user.name t
 git add -A >/dev/null; git commit -qm fixture
@@ -262,6 +277,23 @@ check "...and it says to commit the new baseline" \
 # Control: an unchanged count prints no NOTE, so the line above is about the rise.
 run
 check "control: an unchanged count prints no baseline NOTE" "$(grep -c 'count rose' "$TMP/out")" "0"
+# The per-binary floors go the same way: a temp copy of the COMMITTED ones
+# beside the temp baseline, removed afterwards (a pooled ratchet writes
+# them), and a change is a NOTE to commit.
+mkdir -p "$TMP/tmpdir"
+TMPDIR="$TMP/tmpdir" STUB_FLOORS='A 58\nB 42\n' run; rc=$?
+check "changed floors -> still green (0)" "$rc" "0"
+check "...the ratchet was handed the COMMITTED floors" "$(paste -sd, "$FLOORS_SEEN")" "A 60,B 40"
+check "...the tracked floors are untouched" "$(paste -sd, test/integration/.last-pass-counts)" "A 60,B 40"
+check "...no temp baseline or floors file is left behind" "$(ls -A "$TMP/tmpdir" | wc -l)" "0"
+check "...and it says to commit the new floors" \
+    "$(grep -cxF 'release-suite: NOTE -- the per-binary unit floors changed; commit the new floors (test/integration/.last-pass-counts)' "$TMP/out")" "1"
+TMPDIR="$TMP/tmpdir" STUB_FLOORS='A 60\nB 40\n' run
+check "control: unchanged floors print no floors NOTE" "$(grep -c 'unit floors' "$TMP/out")" "0"
+TMPDIR="$TMP/tmpdir" STUB_RMFLOORS=1 run; rc=$?
+check "floors REMOVED by a one-boot fallback: green, the tracked file untouched, and a NOTE to refresh" \
+    "$rc $(paste -sd, test/integration/.last-pass-counts) $(grep -cxF 'release-suite: NOTE -- the per-binary unit floors were removed (a one-boot run cannot write them); refresh test/integration/.last-pass-counts with a pooled whole run (verify.sh --only=x64)' "$TMP/out")" \
+    "0 A 60,B 40 1"
 
 echo ""
 echo "=== release-suite: a dirty tree is NAMED, and could-not-check is not clean ==="
@@ -387,7 +419,7 @@ check "UNJUDGED even alone -> not certified, exit 3" "$rc" "3"
 check "...no stamp" "$([[ -e "$STAMP" ]] && echo stamped || echo none)" "none"
 check "...the self-tests do not run" "$(grep -c '^run-selftests.sh' "$CALLS")" "0"
 check "...and it names the test and what to do" "$(tail -1 "$TMP/out")" \
-    "release-suite: UNJUDGED at step 4/5 (integration suite) -- test-cr-skip.sh could not judge its timing bounds even run alone (the host starved its guest of CPU); no stamp written. Re-run on a quiet box."
+    "release-suite: UNJUDGED at step 4/5 (integration suite) -- test-cr-skip.sh reached no verdict even run alone (its UNJUDGED line says why: CPU starvation, or a package mirror that did not answer); no stamp written. Re-run once that has cleared."
 rm -f "$STAMP"
 STUB_JUNIT_1="$TMP/uj.xml" STUB_JUNIT_2="$TMP/uj.xml" run --ci; rc=$?
 check "...the same in --ci: the dispatched suite is the release certificate (3)" "$rc" "3"
@@ -422,10 +454,26 @@ check "UNJUDGED, then a FAIL alone -> not certified (1)" \
     "$rc $([[ -e "$STAMP" ]] && echo stamped || echo none)" "1 none"
 check "...naming it" \
     "$(grep -cxF 'release-suite: test-cr-skip.sh alone FAILED (ctest exit 1) -- nothing certified' "$TMP/out")" "1"
+# A pytest test names itself by its CTest name (ctest-report.py), which holds
+# regex characters ('.', '[', ']'): re-run alone by an ESCAPED -R, not as an
+# integration.<script>. pytest.xml is a real ctest run of axltest sessions.
+FXP="$PROJECT_DIR/test/integration/fixtures/ctest-report/pytest.xml"
+sed -e '/<testcase name="pytest.test_cr.py::test_fail"/,/<\/testcase>/d' \
+    -e '/<testcase name="pytest.test_cr.py"/,/<\/testcase>/d' "$FXP" > "$TMP/py-uj.xml"
+sed -e 's|  pytest.test_cr.py::test_unjudged UNJUDGED 0s (after retry; UNJUDGED: 1 timing bound missed while starved)|  pytest.test_cr.py::test_unjudged PASS 0s|' \
+    -e 's|<testcase name="pytest.test_cr.py::test_unjudged" classname="pytest.test_cr.py::test_unjudged" time="0.158194" status="notrun">|<testcase name="pytest.test_cr.py::test_unjudged" classname="pytest.test_cr.py::test_unjudged" time="0.158194" status="run">|' \
+    -e '/<skipped message="SKIP_RETURN_CODE=77"\/>/d' "$TMP/py-uj.xml" > "$TMP/py-judged.xml"
+rm -f "$STAMP"
+STUB_JUNIT_1="$TMP/py-uj.xml" STUB_JUNIT_2="$TMP/py-judged.xml" run; rc=$?
+check "a pytest test UNJUDGED in the suite, a judged PASS alone -> certified (0)" "$rc" "0"
+check "...re-run alone by its CTest name, escaped" "$(grep '^ctest' "$CALLS" | sed -n 2p)" \
+    "ctest --preset x64-integration -j1 -R ^pytest\\.test_cr\\.py::test_unjudged\$ --output-junit ctest-junit-quiet.xml"
+check "...saying so by that name" "$(grep -cxF 'release-suite: pytest.test_cr.py::test_unjudged was UNJUDGED under the suite'"'"'s load -- re-running it alone (the quiet slot)' "$TMP/out")" "1"
+rm -f "$STAMP"
 # --step integration names an UNJUDGED test too, not just PARTIAL.
 STUB_JUNIT_1="$TMP/uj.xml" STUB_JUNIT_2="$TMP/uj.xml" run --step integration; rc=$?
 check "--step integration, still UNJUDGED -> 3, naming it" \
-    "$rc $(grep -c '^release-suite: UNJUDGED -- test-cr-skip.sh could not judge' "$TMP/out")" "3 1"
+    "$rc $(grep -c '^release-suite: UNJUDGED -- test-cr-skip.sh reached no verdict' "$TMP/out")" "3 1"
 rm -rf build
 
 echo ""
@@ -459,11 +507,14 @@ cd "$PROJECT_DIR" || exit 1
 
 echo ""
 echo "=== run-integration.sh no longer certifies a release ==="
+# Its body is axltest.runner.test since the runner port (P4): the shim and the
+# module it runs, read together.
 RI="$PROJECT_DIR/test/integration/run-integration.sh"
+RI_PY="$PROJECT_DIR/test/integration/py/axltest/runner/test.py"
 check "run-integration.sh writes no release stamp" \
-    "$(sed 's/#.*//' "$RI" | grep -c 'release_gate_write')" "0"
+    "$(sed 's/#.*//' "$RI" "$RI_PY" | grep -c 'release_gate_write')" "0"
 check "...and says what does, where it used to stamp" \
-    "$(grep -cF 'integration: this run does not certify a release -- scripts/release-suite.sh does' "$RI")" "1"
+    "$(cat "$RI" "$RI_PY" | grep -cF 'integration: this run does not certify a release -- scripts/release-suite.sh does')" "1"
 # Whether CI runs the suite under the limit the est gate grades -- release-suite.sh
 # --ci, reaching ctest --preset x64-ci -- is test-check-test-est.sh's, against the
 # real gate.

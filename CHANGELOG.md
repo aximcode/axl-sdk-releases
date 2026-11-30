@@ -3,6 +3,668 @@
 All notable changes to the AXL SDK are documented here. This project
 follows [Semantic Versioning](https://semver.org/).
 
+## 5.1.0 — 2026-11-30
+
+### Breaking
+
+- **A packed driver no longer loads without `axl_driver_support_packed()`.**
+  Every AXL loader -- the `axl_driver_load*` family, `axl_driver_ensure*`,
+  `axl_shared_driver_locate*`, `axl_image_load`/`axl_image_run`,
+  `axl_service_start_embedded`/`axl_service_reload`, AxlNet's NIC-driver
+  loads -- still recognises an image packed by `axl-efi-pack` (`axl-cc
+  --compress`, CMake `COMPRESS`, the SDK's release tools), but now unpacks
+  it only in an image that called `axl_driver_support_packed()`. Elsewhere a
+  packed image is refused (`AXL_ERR`) with one warning, `cannot load <name>:
+  packed image, and packed-image support is not enabled -- call
+  axl_driver_support_packed() first`, and neither it nor its stub is loaded.
+  The unpacker used to be on the common load path, so every image that
+  loaded any driver or application linked the LZMA decoder (about 11 KB):
+  an image that loads only raw drivers is now that much smaller (x64 DEBUG,
+  a probe calling `axl_driver_load` alone: 106,496 -> 95,232 B). A launcher
+  that loads packed drivers or applications adds one call at start-up:
+  `axl_driver_support_packed();`. Staged service upgrades
+  (`axl_service_start_staged`) enable it themselves.
+
+- **A running service's loop lines no longer reach the console.** While an
+  `AXL_SERVICE_DRIVER` image runs -- from the end of setup to the start of
+  teardown, and again after a teardown that failed -- a line it logs above
+  `TPL_APPLICATION` (its loop, a timer, an event notify) goes only to a log
+  of its own (the newest 8 KB of whole lines, each with its date and time),
+  which `status` shows: such a line could land in the middle of whatever the
+  Shell was printing. Lines it logs at `TPL_APPLICATION` -- a foreground
+  command calling into it, as the Shell's `ls` calls a filesystem driver --
+  still print, and are kept too -- except one logged inside a call into its
+  own console tap or device (a console share or renderer behind it, serving
+  the Shell's own write), which is only kept. setup's and teardown's lines,
+  the failure report and the leak verdict still print. A consumer whose
+  launcher does not use `axl_service_main` and wants its running lines
+  visible either shows them with `axl_service_log_print()` (its own `status`)
+  or sets the descriptor's new `log_to_console = true` for the old
+  behaviour -- a resident web server that logs each request, for one. A
+  console already redirected to a serial port (`axl_log_set_console_serial()`)
+  is left as it is.
+
+- **`axl_log_ring_attach()` returns `int` (was `void`).** `AXL_OK`, or
+  `AXL_ERR` for a NULL ring or a full log-handler table -- which used to
+  attach nothing, silently. A caller that ignores the result builds
+  unchanged; one that stores it in a `void (*)(AxlLogRing *)` pointer must
+  change the pointer's type.
+
+- **`axl_console_tap_uninstall()` and `axl_console_mirror_uninstall()`
+  return `int` (were `void`).** `AXL_OK` when the tap or mirror is gone, and
+  for NULL as before; `AXL_BUSY` from inside a key-notify callback, with
+  nothing changed (call again once the callback returns); `AXL_INVALID` for
+  a handle that is not the installed one. A caller that ignores the result
+  builds unchanged; one that stores either function in a
+  `void (*)(AxlConsoleTap *)` / `void (*)(AxlConsoleMirror *)` pointer must
+  change the pointer's type. `axl_console_device_uninstall()` refuses the
+  same in-callback case with `AXL_BUSY`.
+
+### Added
+
+- **`axl_driver_support_packed()`** (`<axl/axl-driver.h>`): the opt-in
+  that links packed-image unpacking into AXL's loaders, modelled on
+  libarchive's `archive_read_support_filter_xz()`. Idempotent, returns
+  `AXL_OK`. `gate.check-pack-optin` holds the split: an image calling only
+  `axl_driver_load` (or only `axl_image_load`, or every public loader) links
+  no `Lzma*` and no `axl_pack_unpack`, and one that also calls this links
+  both.
+
+- **`run-qemu.sh --tpm` and `--tpm-state DIR`: a TPM 2.0 for the guest.** A
+  swtpm the run starts (`SWTPM`, else `swtpm` on `PATH`, else
+  `/usr/bin/swtpm`; an explicit `SWTPM` is the only place looked), its state
+  in the run's temp dir or in DIR, kept across runs (the same seeds, so the
+  same EK), wired as `tpm-tis` (`tpm-tis-device` on AARCH64). On a test
+  pool's lease it uses the lease's own TPM when the lease's QEMU reports one
+  (`test/pool/classes.toml`'s `tpm` class), whose state is the snapshot's.
+  `test-tpm` and `test-tpm-seal` use it, and lease that class.
+
+- **`run-qemu.sh --sendmouse "rel:DX,DY"` and `--sendmouse "wheel:N"`.**
+  Relative moves (device counts) and wheel notches (N > 0 down, N < 0 up),
+  in command-line order with the absolute `fx,fy[,click]` steps, on a
+  `virtio-mouse-pci` added for them and bound to the display, so a wheel
+  event cannot land on the absolute tablet. Every `--gpu`/`--screenshot`
+  display device now carries `id=axl_display`.
+
+- **`run-qemu.sh --mount` runs on a test pool's lease, and `--background`
+  prints `MOUNT_DIR=`.** Inside a lease of a class with a mount of its own
+  (axlvmpool's `mount = true`; `test/pool/classes.toml`'s `mount`), the
+  guest's `fs1:` is the lease's own directory, filled from DIR when the run
+  starts; a foreground run then copies back what the guest added, changed or
+  removed -- only that, so what the host wrote into DIR meanwhile stays. A
+  `--background` run, booted or leased, prints `MOUNT_DIR=` (the directory
+  the guest's `fs1:` is: DIR when booted, the lease's when leased) beside
+  `SERIAL_LOG=`, for a caller that reads the volume while the guest runs.
+  `test-json-corpus`, `test-tar`, `test-tar-ctrlc` and
+  `test-sshd-sftp-virtiofs` lease it instead of booting.
+
+- **`sshd --log-port console` (`AxlLogPort console`)**: the log goes to
+  the first serial port the console draws on, chosen by what the port is
+  rather than its number. A port another driver holds can be enumerated
+  before the console's -- a test pool's guest agent on a virtio-serial port
+  is port 0 on q35, ahead of COM1 -- and then `--log-port 0` names the held
+  port and the start is refused. With no port the console draws on,
+  `console` stops the start, saying so.
+
+- **`axl_serial_is_held()`.** True when another agent -- a debug agent, a
+  Serial-Over-LAN redirector, a test pool's guest agent on a virtio-serial
+  port -- holds a serial port EXCLUSIVE, by the firmware's open records. A
+  console port is never held. `axl_serial_next()` still lists a held port.
+
+- **The `.rpm` is signed.** rpm 6 (Fedora 45, and the RHEL after it)
+  refuses an unsigned package, so `dnf install ./axl-sdk-*.rpm` failed there
+  with "does not verify: no signature". The release now signs it
+  (`scripts/sign-rpm.sh`) with an RSA-4096 key whose public half is
+  published beside it as `RPM-GPG-KEY-axl-sdk` (fingerprint
+  `E131E7489C913F66E734C20BC0A80A50C8E0B09E`). Import it once
+  (`sudo rpm --import RPM-GPG-KEY-axl-sdk`, README). The `.deb` is unchanged.
+
+- **A running service's own log, and `status` shows it.**
+  `axl_service_log_text()` returns a snapshot of it (with a count of lines
+  kept, for "what was logged since"), `axl_service_log_print()` prints its
+  newest lines, and `axl_service_main`'s `status` -- and `sshd status`,
+  `9p status` -- print the newest 10 under the state line (`-n N`, `-n 0`
+  for none), as `systemctl status` shows a unit's journal. The log stays
+  readable while the service is stopping. A launcher supervising in the
+  foreground (`start` without `--detach`, `9p serve`; `axl_service_supervise()`)
+  follows the log onto the screen, as `journalctl -f` does, so its running
+  lines still appear -- whole and timestamped. `AxlService.log_to_console`
+  keeps the old behaviour. sshd's own in-memory log is now this one:
+  `sshd log` prints it, with each line's date and time.
+
+- **`axl_service_status_print()`: `status` for a launcher with its own
+  verbs.** One state line -- running, `degraded (why)`, `stopping (...)` or
+  stopped -- under the label given, then the service's newest log lines,
+  returning `status`'s exit code. `axl_service_main`'s `status` and
+  `9p status` print through it.
+
+- **`AxlLogEntry.realtime`: a ring entry keeps the record's time of day**
+  beside its monotonic timestamp (`has_realtime` is false when the clock
+  could not be read).
+
+- **`AXL_STRINGIFY()`: a macro's value as a string literal**, for an args
+  `default_value` taken from a number.
+
+- **`axl_signal_reraise()`: a program that handles Ctrl-C can still stop the
+  script that ran it.** The analogue of a POSIX handler re-raising SIGINT on
+  itself: call it when the interrupt is what ends the program, and the
+  runtime hands the Ctrl-C back to the Shell as it exits. Without it, a
+  program with a handler lets its calling script go on (bash's rule).
+
+- **`AxlShellResult.interrupted`: whether a Ctrl-C ended the line.**
+  `axl_shell_execute_status` takes the line's Ctrl-C for the line rather
+  than leaving it to end the caller, and says so here.
+
+- **`axl_timer_resolution_relax()`: let the firmware tick slow while the
+  machine is idle.** The other direction of `axl_timer_resolution_begin()`:
+  the tick slows to the period asked for while no image holds a begin, and
+  gives way to any begin at once. An idle OVMF guest's cost is almost all
+  per tick -- its timer interrupt alone makes 8 VM exits a tick -- so an idle
+  x64 QEMU guest went from 1,777 to 498 exits a second (1.7% to 0.5% of a
+  host core; 7% to 1% with the host busy). The agent's new `POST /park` holds
+  one until its next request (protocol 3, `/info` reports `was_parked`), and
+  the test pool parks every guest on its way to IDLE.
+
+- **`run-qemu.sh --no-ps2`: an idle x64 guest at a third to a half of the CPU.** An
+  idle OVMF guest's PS/2 keyboard driver reads the i8042 status port 250
+  times a second, and each read is an exit to QEMU: 1.6-2.9% of a host core
+  for a guest doing nothing. `--no-ps2` (`-machine i8042=off`) takes the
+  controller away -- 0.9% -- for guests nobody types on. Keys then need
+  `--usb-keyboard`, and `--sendkey` without one is refused rather than lost.
+  A no-op on AARCH64, whose `virt` machine has no PS/2. The test pool's
+  resident classes use it.
+
+- **`netinfo wait`: go on once the network is up, not after a guess.** A
+  script that kicks DHCP (`ifconfig -s eth0 dhcp`) used to follow it with a
+  fixed `stall` -- three seconds of busy-wait whether the lease took 200 ms or
+  never came. `netinfo wait [-t SECONDS] [--nic N]` returns as soon as the NIC
+  has its address (printing it), idle while it waits, and says so with status 1
+  when none arrived in time.
+
+- **`sleep`: a pause that leaves the CPU idle.** The UEFI Shell's `stall N`
+  is `gBS->Stall`, a busy-wait -- the CPU (a virtual machine's vCPU too) runs
+  flat out for the whole wait. `sleep` waits on a timer event
+  (`axl_wait_ms`): measured on QEMU, `sleep 3` held the guest at 1-3% of a
+  core where `stall 3000000` held it at 99%. GNU `sleep(1)`'s operands --
+  `3`, `0.5`, `250ms`, `1m 30s` (summed); suffixes s, ms, m, h, d; no
+  exponent or `inf` forms -- and its error messages; exit 130 when a Ctrl-C
+  ends the wait early. As a wait it prints no clean teardown memory verdict
+  in a debug build (`--verdict` does); a leak report it always prints.
+
+- **`axl_mem_set_verdict_quiet`: a program incidental to a script stays out
+  of its verdicts.** A debug build's teardown prints `mem: no leaks detected`;
+  a wait between a test's steps would put that line into a log a harness
+  reads as the program under test's -- vouching for one that printed none, or
+  pushing an exact count of verdicts past what the test expects. Quiet leaves
+  out the clean verdict only: a leak report is printed regardless. `sleep`
+  and `netinfo wait` use it.
+
+- **`axl_ws_try_send` and `AXL_WS_WRITABLE`: a WebSocket send that refuses
+  instead of shedding.** `axl_ws_send` and the broadcast drop the oldest
+  unsent frames when a client falls behind, which silently corrupts a
+  stream a gap breaks (a VT terminal). `axl_ws_try_send` queues a frame only
+  if it fits the connection's 512 KB budget now and otherwise returns
+  `AXL_BUSY` with nothing queued and nothing dropped; frames it queued are
+  never shed by the lossy senders. A refused connection gets one
+  `AXL_WS_WRITABLE` event (per-connection handlers) once its queue drains to
+  half the budget. `AXL_WS_WRITABLE` is a new `AxlWsEvent` value, delivered
+  only to a connection that called `axl_ws_try_send`.
+
+- **The CMake package builds static libraries: `axl_add_library`, and
+  `LIBRARIES` on `axl_add_app` / `axl_add_driver`.** A project with one
+  library linked by many images had no way to say so: every image had to
+  list and recompile the library's sources, and an archive could not even
+  be passed through `OPTIONS` (it reaches the compile too, and `axl-cc -c`
+  refuses an archive). `axl_add_library(name srcs... INCLUDES dirs)`
+  compiles each source once, with header tracking, and archives them; an
+  image that names it in `LIBRARIES` links the archive after its own
+  objects -- pulling only the members it uses -- and compiles with the
+  library's `INCLUDES`, wherever in the project the library is declared.
+  New one-step flag channels: `COMPILE_OPTIONS` and `INCLUDES` reach only
+  the compile, `LINK_OPTIONS` only the link (`OPTIONS` still reaches both).
+  A `LIBRARIES` entry that is not an `axl_add_library()` target is refused
+  at configure, by name. One side effect for existing projects: the compile
+  and link commands now expand CMake lists, so an `OPTIONS` entry holding an
+  escaped `\;` is passed as two arguments.
+
+- **`axl-cc --archive -o libfoo.a a.o b.o`**: a static library with the
+  toolchain's own `ar`, recreated rather than updated, so an object dropped
+  from the list leaves no stale member (`ar rcs` keeps one).
+
+- **`AxlConsoleShare` (`axl/axl-console-share.h`): one console, shared live
+  with any number of remote sessions.** The console binding `sshd` was built
+  on, lifted out of `tools/` and made transport-agnostic: a session is any
+  all-or-nothing write function that may refuse (`AXL_BUSY`) -- an SSH
+  channel, a WebSocket via `axl_ws_try_send`. The share takes the console
+  over, flushes its output to every session whole, skips a session whose
+  transport is full and later repaints it from the screen model (never a
+  torn sequence), reassembles input split across packets and queues a paste
+  the 63-key ring cannot take (Ctrl-C jumps it), fits each session's
+  terminal size (a larger one gets a scroll region, a smaller one a notice;
+  0 x 0 follows the console), repaints every session and reports the size
+  when the console is reshaped, cuts repaints only between whole UTF-8
+  characters and whole escape sequences (each piece can be a WebSocket TEXT
+  message), and counts console operations in flight so it never snapshots
+  one halfway. Release and free are retryable. `sshd` now runs on it.
+
+- **`axl_http_request_auth`: a handler reads the identity the route's auth
+  callback resolved.** Only a WebSocket handler could (`axl_ws_conn_auth`),
+  so an HTTP handler that needed the caller's name or role authenticated a
+  second time -- for HTTP Basic, a second password-hash derivation per
+  request. The server now keeps the callback's `AxlAuthInfo` with the
+  request (an upload's handler finds it on every call); the accessor
+  returns it, or `AXL_NOT_FOUND` on an open route and in middleware.
+  `AxlHttpRequest` gains two fields for it (`auth`, `auth_set`), so its size
+  changed: rebuild against the new header. Code that builds an
+  `AxlHttpRequest` itself must zero it, as the server does.
+
+- **The WebSocket outbound budget is public: `AXL_WS_OUT_MAX_BYTES`,
+  `AXL_WS_OUT_MAX_FRAMES`, `AXL_WS_FRAME_HEADER_MAX` and
+  `AXL_WS_WRITABLE_ROOM`.** The budget lived only in the server's source, so
+  a consumer sizing its writes to what `AXL_WS_WRITABLE` promises had to copy
+  the numbers -- and a copy that drifted could leave a writer refused after
+  every WRITABLE. `AXL_WS_WRITABLE_ROOM` is the largest payload a try_send
+  from the WRITABLE handler is guaranteed to fit (half the byte budget, less
+  the largest server frame header); the server's own limits are defined from
+  these constants.
+
+- **`scripts/qemu-patches/0003-e1000-keep-frame-queued-on-full-rx-ring.patch`:
+  QEMU's e1000 no longer drops a frame when the guest's rx ring is full.**
+  Stock QEMU 10.0.0 loses it, and with iPXE's 8 rx descriptors a host->guest
+  TCP burst lost its tail every time: a paced 1 MiB ssh upload stalled ~1.5 s
+  in retransmit timeouts. The patch holds such frames until the guest frees a
+  descriptor, at most 64, dropping the OLDEST at the bound so a connection
+  storm cannot build a standing queue; the e1000's QOM property
+  `x-rx-hold-drops` counts what the bound dropped. Optional:
+  `test-e1000-upload-stall-qemu.sh` skips on a QEMU without it
+  (`docs/DEBUGGING.md`, *Locally carried QEMU patches*).
+
+- **`scripts/qemu-patches/0004-virtio-net-bound-the-rx-hold.patch`:
+  QEMU's virtio-net holds at most 64 frames per queue for a full rx ring.**
+  It never dropped one, but held up to the net layer's 10000: an AARCH64
+  guest flooded while its ring was full (slirp retransmitting a storm's
+  half-open SYNs after a pool restore) built a queue ~100 s deep and its
+  agent went unanswered for 232 s. Now the OLDEST held frame is dropped at
+  the bound, as 0003's e1000 hold, counted in `x-rx-hold-drops`; a SYN
+  behind a 2000-frame burst reaches the guest in ~640 ms. Applied after
+  0003. Optional: `test-virtio-net-rx-hold-qemu.sh` (AARCH64; it shares
+  `test-e1000-upload-stall-qemu.sh`'s body, `lib/nic-rx-hold-lib.sh`)
+  skips on a QEMU without it.
+
+### Fixed
+
+- **The x64 legacy BIOS window is no longer UNMAPPED in the region map.**
+  Firmware may leave `[0xE0000, 0x100000)` out of both the UEFI memory map
+  and the GCD map (or mark it GCD NonExistent) -- a PowerEdge R6725 does --
+  although the chipset always decodes it. The region map called it
+  UNMAPPED, so `axl_mem_phys_is_accessible` refused it, and a consumer's
+  gated `$RCI` search skipped the window and reported a signature that was
+  present at `0xF0050` as missing. On x64 the window is now RESERVED
+  wherever it would otherwise be UNMAPPED; a type the firmware does give it
+  is kept. Like any RESERVED span it is readable and, under the default
+  policy, writable.
+
+- **AxlSerial and sshd no longer write into a port another driver holds.**
+  A held port is not a console (its holder disconnected the terminal), so
+  `axl_serial_open()` -- whose claim covers only this image -- granted it,
+  and sshd's `AxlLogPort auto` took it as the first free port and wrote its
+  log into the holder's stream; `--report-geometry` wrote its size record to
+  the first port, held or not. `axl_serial_open()` and
+  `axl_serial_open_shared()` now return `AXL_BUSY` for a held port; sshd's
+  `auto` passes one by (`sshd -v`: "every serial port carries the console or
+  is held by another driver"), `--log-port N` naming one stops the start
+  ("serial port N is held by another driver"), and `--report-geometry` uses
+  the first port no other driver holds.
+
+- **axl-cc no longer leaves a directory in /tmp when it is interrupted.** It
+  made `/tmp/axl-cc-<pid>` and removed it by hand on each exit path, so a
+  compile killed part-way (a build's timeout, a Ctrl-C) left it behind: 120
+  had collected on one machine. Its scratch directory is now made with
+  `mktemp` in `$TMPDIR` (default `/tmp`) and removed on every exit. A
+  `TMPDIR` naming a directory that does not exist (or cannot be written) is
+  now an error that says so, where axl-cc used `/tmp` regardless.
+
+- **A line logged inside a console tap or device call no longer lands inside
+  the write.** An image that installs `axl_console_tap` or
+  `axl_console_device` -- sshd's console share, fbcon -- serves the Shell's
+  every console write through its own ops, and a line one of them logged (a
+  share's session falling behind, a renderer's warning) went straight back
+  through the same wrapper while the Shell's string was still being emitted:
+  it landed between the encoder's 256-byte chunks, the cursor the console
+  reports was left counting the line before the string, and an op that logs
+  on every write recursed without bound. Such a line is now held and written
+  whole, after the string: as the tap's call returns, and for the device
+  (which ConSplitter calls from inside its own loop over the consoles) before
+  the image's next console line or at its uninstall. A running service keeps
+  it off the console, like its loop's lines. The hold keeps about 1.4 KB of
+  lines between writes; past that, one line says how many were not shown.
+
+- **Freeing one of two attached log rings no longer breaks the other.**
+  `axl_log_ring_free()` removed the first handler registered for any ring,
+  not its own: with two rings attached, freeing the second unhooked the
+  first and left the second's entry pointing at freed memory, which the next
+  log record wrote through.
+
+- **An abortive close (`AXL_TEARDOWN_RESET`) no longer waits.** It used to
+  poll for the close token for up to a second per socket before releasing
+  it; it now releases the socket at once, as lwIP's `tcp_abort` and a Linux
+  close with `SO_LINGER{0}` do. On EDK2 the wait already ended after one
+  poll (the firmware completes an abortive Close() inside the call), so
+  nothing changes there; on a firmware that did not, a server resetting N
+  connections from its own callbacks stalled its loop for N seconds. A
+  firmware that has still not completed the token once the socket is
+  released now costs an abandoned close context, logged at ERROR in the
+  `tcp` domain, instead of a possible use-after-free -- the old guard caught
+  that only when the release itself failed.
+
+- **A full `AxlHttpServer` or `Axl9pServer` no longer stalls its own loop
+  turning clients away.** Each client refused from the accept callback (no
+  free slot, a failed TLS setup or buffer allocation, the server being freed)
+  was closed GRACEFULLY, and a just-accepted socket has no loop to defer its
+  close to, so the close waited inline for the FIN exchange: 500 ms per peer
+  that connects and holds its end open, up to 3 s for one that never ACKs,
+  with nothing else on the loop dispatched. Twenty such peers against a full
+  server measured a 0.58 s gap in a 100 ms heartbeat per arrival on both
+  arches; it is now one tick. **Behaviour change:** a client refused on
+  arrival now gets a TCP RST instead of a FIN. Nothing was ever sent on that
+  socket, so the RST discards nothing (lwIP's `tcp_abort` and Linux's
+  `SO_LINGER{0}` make the same choice). No 503 is sent.
+
+- **`AxlHttpServer` and `Axl9pServer` no longer stall their loop closing an
+  arrival whose first receive could not be armed.** The same stall by
+  another road: when `axl_tcp_recv_async` failed for a just-accepted
+  connection (a loop out of sources, an event that could not be created),
+  the server closed it GRACEFULLY, on a socket with no loop to defer the
+  close to, and waited inline for the FIN exchange. Both servers now apply
+  one rule in their connection teardown: a connection that has never armed
+  a receive is reset, whatever close was asked for (nothing was read or
+  sent on it, so the RST loses nothing). That covers the HTTP server's TLS
+  setup failures too, which now take the same teardown. A connection that
+  did receive closes as before -- a keep-alive or `Connection: close`
+  response still ends with a FIN. Twenty such arrivals stalled a 100 ms
+  heartbeat by up to 0.58-0.64 s (HTTP and 9P, both arches); the largest
+  gap is now one tick (100-103 ms).
+
+- **`axl_malloc` refuses a size over `PTRDIFF_MAX` instead of wrapping it
+  (security).** The header, the `size_t` rounding and the tail fence added to
+  a request near `SIZE_MAX` wrapped, so `axl_malloc(SIZE_MAX)` returned a
+  header-sized block and reported success: a short buffer for any caller that
+  sizes an allocation from untrusted input. A size just short of that wrap
+  hung the firmware's own pool allocator instead. Every request over
+  `PTRDIFF_MAX` now returns NULL, as glibc's `malloc` does; `axl_calloc`,
+  `axl_realloc`, `axl_strdup` and `axl_memdup` all allocate through it.
+  `axl_arena_alloc` had the same wrap (`offset + size`): it returned a pointer
+  and moved the arena's offset backwards over live allocations; it now
+  returns NULL and leaves the arena as it was. The same bound now guards
+  every firmware pool request (`axl_backend_alloc`), so `axl_shm_open` with a
+  size near `SIZE_MAX` -- which passed its own check and then hung the
+  firmware -- returns NULL too, and `axl_alloc_pages`/`_at` refuse a page
+  count past it. `axl_string`'s reserve and growth asked for a block that
+  wrapped the same way; it now gets NULL instead of a short buffer.
+
+- **`sh install.sh --help` no longer runs commands.** Its help text was an
+  unquoted heredoc, so the backticked `axl use` / `axl uninstall` in it were
+  command substitutions: asking for help ran whatever `axl` and `uninstall`
+  were on PATH. The text it prints is unchanged.
+
+- **`install.sh --version X --toolchain ARCH` installs the toolchain when X is
+  already installed.** It used to say "already at X -- nothing to do" and skip
+  the toolchain step. It now asks the SDK's installer whether the requested
+  toolchain is in place (the new `axl-install-toolchain --check ARCH`, which
+  prints and writes nothing) and runs the step when it is not; "nothing to do"
+  is printed only when that is true, so a repeat `axl update` still does
+  nothing. `--use VERSION --toolchain ARCH` now takes the step too (it never
+  did, on either path), and `--host-tools --toolchain` is refused up front.
+  An SDK installed before `--check` existed cannot answer, so the step runs on
+  every update that carries an arch, and asks for `sudo` each time to re-mark
+  the receipt under `/opt`, until that SDK is updated. A toolchain tree with
+  `gcc` but no `g++` counts as not in place, so updates keep repairing it, and
+  exit 1 while the repair fails.
+
+- **`EFI_TCP4_CONFIG_DATA.ControlOption` is a pointer in the shipped UEFI
+  headers.** The UEFI 2.11 spec HTML the headers are generated from drops
+  its `*` (its own prose says "If set to NULL", and the TCP6 struct and
+  EDK2's `Tcp4.h` declare a pointer), so the struct was 72 bytes with an
+  `EFI_TCP4_OPTION` embedded by value instead of EDK2's 32 with a pointer at
+  offset 24. Zeroed, as AXL uses it, the firmware read the first eight bytes
+  as a NULL pointer and nothing went wrong; anyone setting TCP options
+  through `<uefi/axl-uefi.h>` (Nagle, buffer sizes, keep-alive) handed
+  TcpDxe their option values as an address. The manifest's new
+  `pointer_members` fixup restores the `*` at generation time and the
+  generator fails if the spec ever gains it (the fixup is then stale); a
+  compile-time check pins the type, offset and size.
+
+- **`axl_async_free` drains work still running on an AP.** It polled once
+  and freed its queue, so on a multi-core machine work still in flight lost
+  its done callback -- the drain the header promises, and the teardown
+  order `axl_ssh_auth_complete` documents -- and work an AP had not yet
+  started read the freed queue. It now waits for every submitted item and
+  runs each done callback before returning. Single-core machines (and the
+  one-vCPU unit tests, which is why nothing caught it) ran everything inside
+  submit and were never affected. A drain still waiting after 10 s logs one
+  warning naming how many items are pending. A queue being freed takes no
+  new work: a done callback the drain runs that submits the next item (a
+  chain) gets `AXL_ASYNC_INVALID`, as does a submit after a free from a
+  done callback.
+
+- **`axl_async_free` from one of the queue's own done callbacks no longer
+  corrupts the heap.** The callback runs inside a dispatch that still holds
+  the queue -- the loop's idle poll, or `axl_async_submit` on a single-core
+  machine -- so freeing there ran that done callback a second time on a
+  multi-core machine and then faulted in the task pool's poll, and on a
+  single-core one wrote to the freed queue. The free is now deferred until
+  that dispatch returns, which completes it.
+
+- **A nested wait inside a task's completion no longer completes it twice.**
+  `axl_task_pool_poll` left a slot marked done while its `on_complete` ran,
+  so a wait nested in the callback -- a loop dispatched from an AxlAsync
+  done callback, whose idle source polls the pool, or a direct poll -- ran
+  the same completion again (for AxlAsync: the done callback twice, and its
+  pending count taken down twice). The slot is now claimed before the
+  callback runs and released after it, as the library promises nested
+  waits are safe. Multi-core machines only: single-core runs completions
+  inside submit.
+
+- **A log line from a TPL_NOTIFY notify no longer hangs the machine.** Every
+  log record stamps itself with the firmware clock, and `GetTime` is callable
+  only up to TPL_CALLBACK (UEFI 2.11 Table 7.1); EDK2's RTC driver takes its
+  lock at TPL_CALLBACK, so a read from TPL_NOTIFY wedged x64 OVMF. A clock
+  read above TPL_CALLBACK (`axl_time_realtime`, and the log's stamp) is now
+  served from the last completed reading advanced by the monotonic time
+  since -- as a read nested inside an interrupted one now is too, where it
+  used to be served frozen -- and the runtime takes one reading as the image
+  starts, so there is one to serve. Setting the clock and the wake-alarm
+  calls above TPL_CALLBACK return `AXL_ERR` without reaching firmware.
+
+- **The console take-over device and tap no longer cap key-notify
+  registrations at 16.** Each UEFI Shell registers 8, so under a nested Shell
+  (a Shell run from a Shell, or the test pool's console hand-over) one more
+  registration was refused; ConSplitter's binding then could never be
+  released, `sshd stop` refused to unload ("the console take-over is still in
+  place"), and a Ctrl-C typed over ssh broke no script. Registrations are now
+  an unbounded list, an identical (key, function) pair returns the existing
+  handle (as EDK2's keyboard drivers do), and the registry allocates and
+  frees only outside its raised sections. sshd.efi +512 bytes packed.
+
+- **`axl_malloc`/`axl_free` are safe from an event notify that interrupts
+  another allocation.** The allocator's bookkeeping -- the live list behind
+  the leak report, the counters, the free quarantine -- had no guard, and
+  library code allocates from `TPL_CALLBACK` and `TPL_NOTIFY` notifies: one
+  landing mid-update orphaned a live block from the leak report or left a
+  dangling back-link (both reproduced deterministically, x64 and aarch64).
+  Each update now runs in a raise to `TPL_HIGH_LEVEL` a few instructions
+  long, with the pool call and all logging outside it. A call above
+  `TPL_NOTIFY`, where the firmware pool may not be called and which used to
+  hang the machine, is refused instead (`axl_malloc` returns NULL,
+  `axl_free` leaves the block live, and `axl_alloc_pages`,
+  `axl_alloc_pages_at` and `axl_free_pages` likewise) and reported by the
+  next call that can log, by the leak report, or at exit; and the allocator
+  no longer logs above `TPL_CALLBACK`, where a file sink or a consumer's log
+  handler may not run. Cost: about 50 ns per alloc/free pair on x64 under
+  KVM.
+
+- **A Ctrl-C now stops the Shell script that ran an AXL program.** The
+  Shell's script runner checks its break event after each line, and an AXL
+  program that observed a Ctrl-C had consumed it -- so a script went on as if
+  nothing had happened, and a loop of AXL tools (`sleep.efi`, `tar`, a
+  foreground `9p serve`) could not be stopped from the keyboard. An
+  interrupted application now signals the break again as it ends, by bash's
+  rule ("wait and cooperative exit"): always without a handler; with an
+  `axl_signal_install` handler only when it calls the new
+  `axl_signal_reraise()`, whatever its exit code (`tar` and `axbench` do). The
+  interactive Shell clears the event before each command it reads, so the
+  prompt is unaffected; driver images are untouched. A program that runs
+  Shell lines takes a line's Ctrl-C for that line, as POSIX `system(3)` (the
+  test pool's agent would otherwise have quit), and a break pending for the
+  caller before the call is still pending after it. **Behaviour change for
+  scripts:** a script that ran a no-handler AXL tool past a Ctrl-C now stops
+  there. `test-sleep-break-qemu.sh` and `test-shell-status-qemu.sh` pin it.
+
+- **An AXL program no longer eats what is typed ahead while it runs under the
+  Shell.** Its event loop read every console key to catch a serial Ctrl-C,
+  and threw the rest away -- so a command typed for the prompt during a
+  `sleep.efi`, or a paste, was lost. It now reads the console for that only
+  without a Shell (a boot target); a Shell turns the byte into its break,
+  which the loop already waits on.
+
+- **A wait of 2^32 ms or more no longer wraps.** `axl_wait_ms` -- and every
+  wait helper with a timeout -- armed a 32-bit timer: 2^32 + 50 ms became a
+  50 ms wait, and an exact multiple of 2^32 ms a 0 ms one that never fired.
+  Long timeouts are now armed in chunks; `sleep 1194h` sleeps 1194 hours.
+
+- **x64: the monotonic clock uses the TSC frequency the platform states,
+  not only one measured at boot.** The frequency was measured once per boot
+  against `gBS->Stall` and published for every later process. A measurement
+  made while the CPU was contended overstates it -- the clock then runs
+  slow (a pooled test guest booted under load ran its timing tests 2.2x
+  long, every restore) -- and the error stayed for the whole boot; in a
+  restored VM snapshot, for every restore. AXL now reads it where the
+  platform states it: a hypervisor's TSC leaf (CPUID 0x40000010, as
+  FreeBSD reads it), KVM's paravirtual clock (as a Linux KVM guest does;
+  its time page is registered for the one read, and the MSR then put back),
+  then, on bare-metal Intel, CPUID 0x15 when it gives the crystal (Linux's
+  known-frequency case). A stated frequency wins over a published one.
+  Measuring remains the fallback -- AMD bare metal, a 0x15 without its
+  crystal; confidential (TDX/SEV) guests skip the paravirtual clock. The
+  frequency's upper bound is now 18 GHz (was 100 GHz), the most the clock's
+  nanosecond conversion holds in 64 bits.
+
+- **Closing a TCP socket from inside its own receive callback, while that
+  callback waits in a nested loop, no longer wedges the loop.** The receive
+  callback takes its loop sources off the socket while it runs, so a close
+  made then -- an HTTP handler that runs `axl_loop_iterate_until` while a
+  timer closes its connection -- missed them and closed their event under
+  the loop. Every `WaitForEvent` after that failed, and the loop spun at
+  100% CPU with no source, timers included, ever firing again. The close now
+  removes the running receive's sources too.
+
+- **A WebSocket handler that outlives its connection no longer parses into
+  the next one.** A handler running a nested loop can see its connection
+  reset and its slot handed to a newcomer; when it returned, the server
+  checked only that the slot was in use, and went on parsing the closed
+  connection's frames out of the slot's buffer -- now holding the
+  newcomer's bytes -- delivering the newcomer a frame no client sent, then
+  re-arming its receive. The server now tells the slot's connections apart.
+  Over TLS the same handler's return went on to re-arm the newcomer's
+  receive, which discarded a record the newcomer had sent meanwhile and broke
+  its TLS stream; that is fixed the same way.
+
+- **A loop whose wait set holds an event closed while still registered
+  recovers instead of spinning.** `gBS->WaitForEvent` refuses the whole set
+  then, and the loop took every refusal for "nothing fired" and waited
+  again -- 100% CPU, no source ever dispatched (how the TCP close above
+  showed). The loop now finds the bad event, logs the source by id
+  (`loop: source N's event is not valid (closed while registered?) --
+  removing the source`), removes it, and carries on; a signal its search
+  consumes is not lost. The console key event and the Shell break event the
+  loop waits on are not its own -- a console tap or device closes its key
+  event when removed -- so a stale one is reported once and no longer waited
+  on.
+
+- **Cancelling a TCP receive while its own callback runs ends it.** A
+  cancellable that fired during the callback (in a nested loop it ran)
+  delivered `AXL_CANCELLED`, and then the callback's `return true` re-armed
+  the receive anyway, so data arrived after the receive was reported over.
+  The callback's return no longer re-arms a receive cancelled under it. And a
+  receive the callback armed itself is no longer cancelled by the old
+  receive's cancellable, whose source stayed registered until the callback
+  returned.
+
+- **A WebSocket send from the connection's own `AXL_WS_DISCONNECT` handler
+  is refused.** `axl_ws_send` and `axl_ws_try_send` returned `AXL_OK` and
+  queued the frame onto a transport closed (and, over TLS, a context freed)
+  right after the handler returned; they now return `AXL_ERR`, and a
+  broadcast from that handler skips the closing connection.
+
+- **A WebSocket send whose transport fails no longer fires DISCONNECT inside
+  its caller, and no longer reports success.** `axl_ws_try_send`,
+  `axl_ws_send` and the broadcast tore the connection down synchronously --
+  DISCONNECT included -- when the transport refused the frame, then returned
+  `AXL_OK`. A caller whose DISCONNECT handler frees its per-connection state
+  (an `AxlConsoleShare` session, a terminal's client) then used that state
+  after the send returned: a use-after-free. The send now returns `AXL_ERR`
+  and the teardown follows from the loop, as a close asked for inside
+  CONNECT already did.
+
+- **`run-qemu.sh` no longer deletes its own run directory from a forked
+  child.** A child bash forks keeps its parent's traps until it resets them,
+  and a signal in that window ran the parent's EXIT trap in the child: under
+  load, `run-qemu.sh` went on in a removed temp directory
+  (`clean.log: No such file`). EXIT traps now act only in the process that
+  set them (`axl_trap_exit`, in the new `scripts/axl-trap.sh`, which ships
+  beside `axl-common.sh` in the host tools). And a `--background` launch
+  whose guest died early could print `QEMU_PID=` for a dead guest and exit 0:
+  the background owner removed the directory while the launcher still read
+  the serial log in it; it now waits for the hand-over to be final.
+
+### Changed
+
+- **Lint moves to LLVM 22 (`clang-tidy-22`), in CI and locally.**
+  `AXL_CLANG_TIDY_VERSION` is 22 and CI's lint job installs
+  `clang-tidy-22` and `clang-22` (as its `clang`). Three things LLVM 22
+  reports are dealt with: the `{ 0 }` terminator of an `AxlConfigDesc`
+  table now names a real enumerator, **`AXL_CFG_NONE`** (0, added to
+  `AxlConfigType`; additive -- nothing reads a terminator's type);
+  `clang-analyzer-security.VAList` is disabled in `.clang-tidy`, because
+  LLVM 22 does not recognise C23's `va_start` and flags every correct
+  variadic function (LLVM PR #192024, fixed after 22.x); and
+  `read_body_to_close` states the bound on its initial bytes that the
+  analyzer needs to see the buffer is always allocated before use.
+
+- **`run-qemu.sh` names its guests: `qemu-x64/<name>` in `ps` and `top -c`.**
+  A box running a dozen guests showed a dozen identical
+  `qemu-system-x86_64 ...` lines. Each QEMU's argv[0] is now
+  `qemu-x64/NAME` (`qemu-aa64/` on AARCH64): `--name NAME`, else
+  `AXL_QEMU_NAME` (the integration tests export their own names; pool guests
+  show `pool/<class>`), else the app's basename. The comm stays the
+  binary's, so `pgrep qemu-system`, `pidof` and `killall` still find it.
+  **A script that finds QEMU with `pgrep -f` / `pkill -f` on `qemu-system`
+  no longer does:** match the comm instead, or pass `--no-name` to keep the
+  binary's path. A booted `--background` run also reports the binary it ran
+  as `QEMU_BIN=`.
+
+- **The console VT encoder sends an SGR only when the pen changes.** The
+  UEFI Shell sets the attribute around every character it prints, and the
+  encoder sent an SGR for each call: `type` of a 972 KB file reached a remote
+  terminal as 20.4 MB, about 21 bytes on the wire per byte of text, and a
+  session fell behind (and was repainted) about 20 times sooner than its
+  text alone would cause. Every remote console -- sshd, `AxlConsoleShare`,
+  `AxlConsoleMirror` -- gets it; repaints already rebuild the pen, so a
+  joining or recovering session is unaffected. A consumer whose sink can
+  DROP bytes must now call `axl_console_vt_enc_reset` after a gap: a dropped
+  pen change is no longer repaired by the next character's SGR.
+
+- **`sshd --read-only`: a terminal smaller than the console is no longer
+  told that what it types reaches the console.** Its notice now ends after
+  the line asking for a larger terminal; a read-only server never fed its
+  sessions' input.
+
+- **`run-qemu.sh --background` hands over a guest that forwards no port in
+  ~0.2 s, not a flat 2 s.** It polled for QEMU refusing a host forward after
+  every launch; with no `hostfwd=` on the command line no refusal is
+  possible, so it no longer waits. A guest that forwards a port keeps the
+  bounded wait, and one that died at its start is no longer waited for.
+
 ## 5.0.0 — 2026-11-10
 
 ### Breaking

@@ -3,7 +3,13 @@
 **/
 
 #include "axl-test.h"
+#include <axl/axl-log.h>
 #include <axl/axl-mem.h>
+#include <axl/axl-runtime.h>   /* axl_tpl_raise: the refusal tests */
+#include <axl/axl-str.h>       /* axl_snprintf, axl_strcmp */
+#include <uefi/axl-uefi.h>     /* a TPL_NOTIFY event to preempt with */
+
+#include "../../src/mem/axl-mem-internal.h"   /* preemption seam + audit */
 
 static inline int
 test_memcmp(const void *a, const void *b, size_t n)
@@ -126,6 +132,118 @@ test_memdup(void)
 // ---------------------------------------------------------------------------
 // axl_new / axl_new_array macro tests
 // ---------------------------------------------------------------------------
+
+/* The first ERROR the "mem" domain emits, verbatim (the dispatcher forbids
+   allocating here, so a static buffer). */
+static char g_huge_msg[192];
+static bool g_huge_seen;
+
+static void
+huge_msg_handler(
+    int                level,
+    const char        *domain,
+    const char        *message,
+    const AxlRealtime *stamp,
+    void              *data
+    )
+{
+    (void)level; (void)domain; (void)stamp; (void)data;
+    if (g_huge_seen || message == NULL) {
+        return;
+    }
+    g_huge_seen = true;
+    axl_strlcpy(g_huge_msg, message, sizeof(g_huge_msg));
+}
+
+/* A request over PTRDIFF_MAX is refused (NULL), never rounded into a small
+   block. Before 2026-11-16 the size_t alignment and the header added to the
+   request wrapped, so axl_malloc(SIZE_MAX) returned a HEADER-sized block and
+   reported success -- a short buffer for any caller sizing an allocation
+   from untrusted input -- and a size just short of that wrap hung the
+   firmware's own pool allocator. Each size below fails a different way
+   without the bound. */
+static void
+test_huge_sizes(void)
+{
+    static const struct {
+        size_t      size;
+        const char *what;
+    } huge[] = {
+        { SIZE_MAX,       "SIZE_MAX (the alignment wraps)" },
+        { SIZE_MAX - 7,   "SIZE_MAX-7 (aligns to 0)" },
+        { SIZE_MAX - 8,   "SIZE_MAX-8 (aligned; the header wraps)" },
+        { SIZE_MAX - 64,  "SIZE_MAX-64 (the header and fence wrap)" },
+        { SIZE_MAX - 256, "SIZE_MAX-256 (the FIRMWARE's pool wrapped)" },
+        { (size_t)PTRDIFF_MAX + 1, "PTRDIFF_MAX+1 (the bound, glibc's)" },
+    };
+    char label[96];
+    for (size_t i = 0; i < sizeof(huge) / sizeof(huge[0]); i++) {
+        void *p = axl_malloc(huge[i].size);
+        axl_snprintf(label, sizeof(label), "malloc(%s): NULL", huge[i].what);
+        test_check(p == NULL, label);
+        axl_free(p);   /* the old wrap's small block, so a RED run leaks nothing */
+    }
+
+    void *c = axl_calloc(1, SIZE_MAX);
+    test_check(c == NULL, "calloc(1, SIZE_MAX): NULL");
+    axl_free(c);
+
+    /* The bound itself, by what it SAYS: a loosened bound would send
+       PTRDIFF_MAX+1 to the firmware, which also returns NULL (an ordinary
+       out-of-memory) -- only the refusal line tells the two apart. */
+    g_huge_msg[0] = '\0';
+    g_huge_seen = false;
+    test_check(axl_log_add_domain_handler("mem", AXL_LOG_ERROR, huge_msg_handler, NULL) == AXL_OK,
+               "huge: capture handler installed");
+    size_t refuse_line = __LINE__ + 1;
+    void *b = axl_malloc((size_t)PTRDIFF_MAX + 1);
+    axl_log_remove_handler(huge_msg_handler);
+    axl_free(b);
+    char want[160];
+    axl_snprintf(want, sizeof(want),
+                 "axl_malloc(%zu) refused at %s:%zu: larger than any block",
+                 (size_t)PTRDIFF_MAX + 1, __FILE__, refuse_line);
+    test_check(b == NULL && axl_strcmp(g_huge_msg, want) == 0,
+               "malloc(PTRDIFF_MAX+1): refused, said exactly");
+
+    /* The largest size the bound lets through still returns -- NULL, from
+       the firmware, never a hang (the header added to it is over the
+       bound, which axl_backend_alloc enforces for every pool request). */
+    void *edge = axl_malloc((size_t)PTRDIFF_MAX);
+    test_check(edge == NULL, "malloc(PTRDIFF_MAX): NULL, and returned");
+    axl_free(edge);
+
+    /* A refused request is not a call that could have run: the injected
+       failure belongs to the next real one. */
+    axl_mem_fail_next_alloc(1);
+    void *r1 = axl_malloc(SIZE_MAX);
+    void *r2 = axl_malloc(16);
+    test_check(r1 == NULL && r2 == NULL,
+               "huge: a refused request leaves the fault-injection countdown for the next call");
+    axl_free(r1);
+    axl_free(r2);
+    axl_mem_fail_next_alloc(0);
+
+    /* No page-count case here: EDK2's AllocatePages already refuses a count
+       past its address space, so a test of axl_alloc_pages' own bound would
+       pass with or without it (see the bound's comment in axl-mem.c). */
+
+    uint8_t *keep = axl_malloc(16);
+    test_check(keep != NULL, "realloc huge: a block to grow");
+    if (keep != NULL) {
+        keep[0] = 0x5A;
+        keep[15] = 0xA5;
+        void *r = axl_realloc(keep, SIZE_MAX);
+        test_check(r == NULL, "realloc(p, SIZE_MAX): NULL");
+        if (r == NULL) {
+            test_check(keep[0] == 0x5A && keep[15] == 0xA5,
+                       "realloc(p, SIZE_MAX): p kept intact");
+            axl_free(keep);
+        } else {
+            axl_free(r);
+        }
+    }
+}
 
 static void
 test_new_macros(void)
@@ -286,6 +404,86 @@ test_leak_dump(void)
                "release: dump_leaks emits no report");
     test_check(g_leak_hdr[0] == '\0',
                "release: dump_leaks leaves the capture buffer untouched");
+#endif
+}
+
+#ifdef AXL_MEM_DEBUG
+/* Every line of a live report, for the multi-chunk test. Stores only. */
+#define LEAK_LINES_MAX  256
+static char   g_leak_lines[LEAK_LINES_MAX][128];
+static size_t g_leak_nlines;
+
+static void
+leak_lines_handler(
+    int                level,
+    const char        *domain,
+    const char        *message,
+    const AxlRealtime *stamp,
+    void              *data
+    )
+{
+    (void)level; (void)domain; (void)stamp; (void)data;
+    if (message != NULL && g_leak_nlines < LEAK_LINES_MAX) {
+        axl_strlcpy(g_leak_lines[g_leak_nlines], message,
+                    sizeof(g_leak_lines[0]));
+    }
+    g_leak_nlines++;
+}
+#endif // AXL_MEM_DEBUG
+
+/* The report is copied out of the list a chunk at a time (it may not log
+   while holding it), so a report longer than one chunk must still list
+   every block once, in order, with its index running on across chunks. */
+static void
+test_leak_dump_chunks(void)
+{
+#ifdef AXL_MEM_DEBUG
+    enum { N = 40 };              /* two and a half chunks of 16 */
+    void   *blk[N];
+    int     line[N];
+    char    want[128];
+    size_t  i;
+    size_t  exact = 0;
+    bool    ended = false;
+
+    for (i = 0; i < N; i++) {
+        blk[i]  = axl_malloc(1000 + i);
+        line[i] = __LINE__ - 1;
+    }
+
+    g_leak_nlines = 0;
+    test_check(axl_log_add_domain_handler("mem", AXL_LOG_WARNING,
+                                          leak_lines_handler, NULL) == AXL_OK,
+               "leak chunks: capture handler installed");
+    axl_mem_dump_leaks();
+    axl_log_remove_handler(leak_lines_handler);
+
+    /* Newest first: the last block allocated is entry [0]. Lines are
+       header, entries, end -- so entry k is line k + 1. */
+    for (i = 0; i < N; i++) {
+        size_t k = N - 1 - i;
+        axl_snprintf(want, sizeof(want), "  [%zu] %zu bytes at %p - %s:%d",
+                     k, (size_t)(1000 + i), blk[i], __FILE__, line[i]);
+        if (k + 1 < g_leak_nlines && k + 1 < LEAK_LINES_MAX
+            && axl_strcmp(g_leak_lines[k + 1], want) == 0) {
+            exact++;
+        } else if (exact == i) {
+            axl_printf("      first mismatch: want \"%s\"\n", want);
+        }
+    }
+    if (g_leak_nlines >= 1 && g_leak_nlines <= LEAK_LINES_MAX) {
+        ended = axl_strcmp(g_leak_lines[g_leak_nlines - 1],
+                           "=== end leak report ===") == 0;
+    }
+    test_check(exact == N,
+               "leak chunks: all 40 blocks listed, in order, across chunks");
+    test_check(ended, "leak chunks: report ends with its end line");
+
+    for (i = 0; i < N; i++) {
+        axl_free(blk[i]);
+    }
+#else
+    test_skip_n(3, "mem release: leak report (AXL_MEM_DEBUG not set)");
 #endif
 }
 
@@ -507,6 +705,355 @@ test_quarantine(void)
 }
 
 // ---------------------------------------------------------------------------
+// Preemption at raised TPL
+//
+// Library code allocates from event notifies at TPL_CALLBACK and
+// TPL_NOTIFY (AxlLoop callbacks, the console input registry), and such a
+// notify can land in the middle of a foreground allocation. A timer
+// interrupt lands there only by chance, so the test makes it certain: the
+// seam's hook SIGNALS a TPL_NOTIFY event from the middle of a list update.
+// Unguarded, the firmware dispatches that notify before SignalEvent
+// returns -- inside the update, exactly as an interrupt would. Guarded, the
+// notify waits for AxlMem to restore the TPL.
+// ---------------------------------------------------------------------------
+
+#ifdef AXL_MEM_DEBUG
+
+typedef struct {
+    EFI_EVENT           event;
+    AxlMemPreemptPoint  point;    ///< which half-update to fire in
+    bool                fired;    ///< the hook signalled
+    bool                audit_mid; ///< _axl_mem_audit() from inside the update
+    void               *got;      ///< what the notify allocated
+} PreemptCtx;
+
+static PreemptCtx preempt_ctx;
+
+/* The notify: a TPL_NOTIFY context allocating, as a loop callback does. */
+static
+void
+EFIAPI
+preempt_notify(
+    EFI_EVENT  event,
+    void      *context
+    )
+{
+    PreemptCtx *ctx = (PreemptCtx *)context;
+    void       *scratch;
+
+    (void)event;
+    /* A free at TPL_NOTIFY too -- into the quarantine, evicting -- as the
+       console key-notify registry does from its own notify. */
+    scratch  = axl_malloc(16);
+    axl_free(scratch);
+    ctx->got = axl_malloc(40);
+}
+
+/* One-shot: disarms before signalling, so the notify's own allocation
+   does not fire it again. Runs inside AxlMem's critical section, so it
+   only signals (legal at TPL_HIGH_LEVEL) and stores. */
+static
+void
+preempt_hook(
+    AxlMemPreemptPoint  point
+    )
+{
+    if (point != preempt_ctx.point) {
+        return;
+    }
+    _axl_mem_set_preempt_hook(NULL);
+    preempt_ctx.fired     = true;
+    preempt_ctx.audit_mid = _axl_mem_audit();
+    gBS->SignalEvent(preempt_ctx.event);
+}
+
+/* Arm the hook for @a point and create the notify event. */
+static
+bool
+preempt_arm(
+    AxlMemPreemptPoint  point
+    )
+{
+    preempt_ctx.point = point;
+    preempt_ctx.fired     = false;
+    preempt_ctx.audit_mid = true;
+    preempt_ctx.got       = NULL;
+    if (EFI_ERROR(gBS->CreateEvent(EVT_NOTIFY_SIGNAL, TPL_NOTIFY,
+                                   preempt_notify, &preempt_ctx,
+                                   &preempt_ctx.event))) {
+        return false;
+    }
+    _axl_mem_set_preempt_hook(preempt_hook);
+    return true;
+}
+
+static
+void
+preempt_disarm(
+    void
+    )
+{
+    _axl_mem_set_preempt_hook(NULL);
+    gBS->CloseEvent(preempt_ctx.event);
+}
+
+#endif // AXL_MEM_DEBUG
+
+static void
+test_preempt(void)
+{
+#ifdef AXL_MEM_DEBUG
+    AxlMemStats  before;
+    AxlMemStats  after;
+    void        *a;
+
+    /* The audit is the detector every assertion below relies on, so it
+       is proved both ways: it passes on an idle allocator, and (below)
+       it FAILS when called from inside a half-done insert, where the list
+       is torn by construction. */
+    test_check(_axl_mem_audit(), "preempt: audit passes on an idle allocator");
+
+    /* A notify allocating while the foreground is half-way through linking
+       a new block. Unguarded, the notify's block is linked under the old
+       head and then orphaned when the foreground moves the head: a live
+       allocation the leak report can never list. */
+    axl_mem_get_stats(&before);
+    if (!preempt_arm(AXL_MEM_PREEMPT_LIST_INSERT)) {
+        test_skip_n(8, "preempt: CreateEvent failed");
+        return;
+    }
+    a = axl_malloc(24);
+    preempt_disarm();
+    test_check(preempt_ctx.fired && preempt_ctx.got != NULL,
+               "preempt insert: notify fired mid-update and allocated");
+    test_check(!preempt_ctx.audit_mid,
+               "preempt insert: control -- the audit sees the half-done insert");
+    test_check(_axl_mem_audit(),
+               "preempt insert: list and counters consistent after a notify "
+               "allocated mid-insert");
+    /* Freed notify-block first: on a torn list this order leaves the list
+       whole again rather than dangling, so a RED run reports instead of
+       wedging the rest of the binary. */
+    axl_free(preempt_ctx.got);
+    axl_free(a);
+    axl_mem_get_stats(&after);
+    test_check(after.count == before.count && after.bytes == before.bytes,
+               "preempt insert: counters return to baseline");
+
+    /* A notify allocating while the foreground is half-way through
+       unlinking the head. Unguarded, the foreground then writes NULL over
+       the back-link the notify just set. */
+    a = axl_malloc(24);           /* the head, which is what we free */
+    if (!preempt_arm(AXL_MEM_PREEMPT_LIST_REMOVE)) {
+        axl_free(a);
+        test_skip_n(4, "preempt: CreateEvent failed");
+        return;
+    }
+    axl_free(a);
+    preempt_disarm();
+    test_check(preempt_ctx.fired && preempt_ctx.got != NULL,
+               "preempt remove: notify fired mid-update and allocated");
+    test_check(!preempt_ctx.audit_mid,
+               "preempt remove: control -- the audit sees the half-done remove");
+    test_check(_axl_mem_audit(),
+               "preempt remove: list and counters consistent after a notify "
+               "allocated mid-remove");
+    axl_free(preempt_ctx.got);
+    axl_mem_get_stats(&after);
+    test_check(after.count == before.count && after.bytes == before.bytes,
+               "preempt remove: counters return to baseline");
+#else
+    test_skip_n(9, "mem release: preemption seam (AXL_MEM_DEBUG not set)");
+#endif
+}
+
+/* Above TPL_NOTIFY the firmware pool may not be called at all (UEFI 2.11
+   Table 7.3; EDK2 takes its pool lock at TPL_NOTIFY and ASSERTs on a raise
+   from above it). AxlMem refuses rather than hand the firmware a call that
+   hangs, and reports the refusal on the next call made where logging is
+   legal -- logging at TPL_HIGH_LEVEL hangs too. */
+static void
+test_tpl_refusal(void)
+{
+    AxlMemStats  before;
+    AxlMemStats  mid;
+    AxlMemStats  after;
+    unsigned     prev;
+    void        *keep;
+    void        *refused;
+    void        *legal;
+    int          line;
+    size_t       hits_while_raised;
+    size_t       hits_at_notify;
+    void        *at_notify;
+    size_t       hits_after_first;
+    size_t       hits_after_second;
+    char         got[sizeof(test_log_quiet_first_msg)];
+    char         want[512];
+
+    keep = axl_malloc(16);
+    axl_mem_get_stats(&before);
+
+    test_log_quiet_begin("mem");
+
+    prev = axl_tpl_raise(AXL_TPL_HIGH_LEVEL);
+    refused = axl_malloc(16);
+    line    = __LINE__ - 1;
+    axl_free(keep);                       /* refused too: still live */
+    axl_tpl_restore(prev);
+    axl_mem_get_stats(&mid);
+
+    /* No line yet: the refusal was made where nothing may log. */
+    hits_while_raised = test_log_quiet_hits;
+
+    /* Allocation is legal at TPL_NOTIFY, AxlMem's logging is not (a record
+       reaches every sink, and a file sink may not run above TPL_CALLBACK).
+       So a call at TPL_NOTIFY succeeds and the report waits. */
+    prev = axl_tpl_raise(AXL_TPL_NOTIFY);
+    at_notify = axl_malloc(8);
+    axl_free(at_notify);
+    axl_tpl_restore(prev);
+    hits_at_notify = test_log_quiet_hits;
+
+    legal = axl_malloc(8);                /* the first legal call reports */
+    axl_free(legal);
+    hits_after_first = test_log_quiet_hits;
+    axl_strlcpy(got, test_log_quiet_first_msg, sizeof(got));
+
+    legal = axl_malloc(8);                /* ...and only the first */
+    axl_free(legal);
+    hits_after_second = test_log_quiet_hits;
+
+    test_log_quiet_abort();
+
+    test_check(refused == NULL, "tpl: axl_malloc above TPL_NOTIFY returns NULL");
+    if (refused != NULL) {
+        axl_free(refused);
+    }
+    test_check(mid.count == before.count && mid.bytes == before.bytes,
+               "tpl: refused free leaves the block live and counted");
+    test_check(hits_while_raised == 0, "tpl: nothing logged while raised");
+    test_check(at_notify != NULL, "tpl: axl_malloc at TPL_NOTIFY is allowed");
+    test_check(hits_at_notify == 0,
+               "tpl: the report waits out a call at TPL_NOTIFY");
+    axl_snprintf(want, sizeof(want),
+                 "refused 2 call(s) above TPL_NOTIFY; first: axl_malloc at %s:%d",
+                 __FILE__, line);
+    if (axl_strcmp(got, want) != 0) {
+        axl_printf("      got:  %s\n      want: %s\n", got, want);
+    }
+    test_check(hits_after_first == 1 && axl_strcmp(got, want) == 0,
+               "tpl: first legal call reports the refusals, exactly");
+    test_check(hits_after_second == 1, "tpl: the report is not repeated");
+
+    axl_free(keep);                       /* now legal */
+    axl_mem_get_stats(&after);
+    test_check(after.count == before.count - 1,
+               "tpl: the refused block frees normally once the TPL drops");
+}
+
+
+/* A refusal still pending when the program dumps its leaks, or ends, must
+   not be lost: axl_mem_dump_leaks() prints it first. And a refused FREE
+   names where the block was allocated as exactly that -- the free's own
+   location is not known. */
+static void
+test_tpl_refusal_dump(void)
+{
+    unsigned  prev;
+    void     *blk;
+    int       line;
+    size_t    hits;
+    char      got[sizeof(test_log_quiet_first_msg)];
+    char      want[512];
+
+    blk  = axl_malloc(24);
+    line = __LINE__ - 1;
+
+    test_log_quiet_begin("mem");
+    prev = axl_tpl_raise(AXL_TPL_HIGH_LEVEL);
+    axl_free(blk);                        /* refused: the block stays live */
+    axl_tpl_restore(prev);
+    axl_mem_dump_leaks();                 /* the only call that can log */
+    hits = test_log_quiet_hits;
+    axl_strlcpy(got, test_log_quiet_first_msg, sizeof(got));
+    test_log_quiet_abort();
+
+#ifdef AXL_MEM_DEBUG
+    axl_snprintf(want, sizeof(want),
+                 "refused 1 call(s) above TPL_NOTIFY; first: axl_free of a "
+                 "block allocated at %s:%d", __FILE__, line);
+#else
+    (void)line;
+    axl_snprintf(want, sizeof(want),
+                 "refused 1 call(s) above TPL_NOTIFY; first: axl_free");
+#endif
+    if (axl_strcmp(got, want) != 0) {
+        axl_printf("      got:  %s\n      want: %s\n", got, want);
+    }
+    test_check(hits >= 1 && axl_strcmp(got, want) == 0,
+               "tpl: dump_leaks prints a pending refusal first, exactly");
+
+    axl_free(blk);                        /* legal now */
+}
+
+/* The page allocator calls the firmware too, and is refused the same way:
+   AllocatePages / FreePages are no more legal above TPL_NOTIFY than the
+   pool is. Unrefused, the old code hung here. */
+static void
+test_tpl_refusal_pages(void)
+{
+    unsigned  prev;
+    uint64_t  page = 0;
+    uint64_t  got_addr = 0;
+    int       rc_alloc;
+    int       rc_at;
+    int       rc_ok;
+    size_t    hits;
+    char      got[sizeof(test_log_quiet_first_msg)];
+
+    rc_ok = axl_alloc_pages(1, &page);    /* a real page, to free at HIGH */
+
+    test_log_quiet_begin("mem");
+    prev     = axl_tpl_raise(AXL_TPL_HIGH_LEVEL);
+    rc_alloc = axl_alloc_pages(1, &got_addr);
+    rc_at    = axl_alloc_pages_at(page, 1);
+    axl_free_pages(page, 1);              /* refused: the page stays ours */
+    axl_tpl_restore(prev);
+    axl_mem_dump_leaks();
+    hits = test_log_quiet_hits;
+    axl_strlcpy(got, test_log_quiet_first_msg, sizeof(got));
+    test_log_quiet_abort();
+
+    test_check(rc_ok == AXL_OK, "tpl pages: a page allocates normally");
+    test_check(rc_alloc == AXL_ERR && got_addr == 0,
+               "tpl pages: axl_alloc_pages above TPL_NOTIFY is refused");
+    test_check(rc_at == AXL_ERR,
+               "tpl pages: axl_alloc_pages_at above TPL_NOTIFY is refused");
+    if (axl_strcmp(got, "refused 3 call(s) above TPL_NOTIFY; first: "
+                        "axl_alloc_pages") != 0) {
+        axl_printf("      got:  %s\n", got);
+    }
+    test_check(hits >= 1
+               && axl_strcmp(got, "refused 3 call(s) above TPL_NOTIFY; "
+                                  "first: axl_alloc_pages") == 0,
+               "tpl pages: all three refusals reported, exactly");
+
+    /* The refused free left the page allocated; a legal free must succeed,
+       which it could not if the firmware had already released it. */
+    if (rc_ok == AXL_OK) {
+        test_check(axl_alloc_pages_at(page, 1) == AXL_ERR,
+                   "tpl pages: the refused free left the page allocated");
+        axl_free_pages(page, 1);
+        test_check(axl_alloc_pages_at(page, 1) == AXL_OK,
+                   "tpl pages: a legal free then releases it");
+        axl_free_pages(page, 1);
+    } else {
+        test_skip_n(2, "tpl pages: no page to free");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -521,13 +1068,19 @@ test_mem_main(int argc, char **argv)
     test_realloc();
     test_strdup();
     test_memdup();
+    test_huge_sizes();
     test_new_macros();
     test_container_macros();
     test_debug_features();
     test_stats();
     test_leak_dump();
+    test_leak_dump_chunks();
     test_oom_allocator_primitives();
     test_quarantine();
+    test_preempt();
+    test_tpl_refusal();
+    test_tpl_refusal_dump();
+    test_tpl_refusal_pages();
 
     return test_print_results();
 }

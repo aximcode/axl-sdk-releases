@@ -57,7 +57,8 @@ static void s9p_reap_impl(S9pConn *conn, bool abortive);
    in axl-http-conn.c:
 
    - false (s9p_reap, every LIVE-server path -- peer closed, recv/send
-     error, malformed frame, Tclunk of the last fid): a graceful FIN. The
+     error, malformed frame, Tclunk of the last fid): a graceful FIN --
+     unless the connection never armed a receive (see below). The
      server keeps running and keeps pumping the loop, so the deferred
      finalize completes normally on a later tick and the un-ACKed tail of
      the last reply still reaches the client.
@@ -84,6 +85,14 @@ s9p_reap_impl(S9pConn *conn, bool abortive)
        `active`, and a slot cannot be handed to a new client in the middle of a
        callback (accepts are dispatched by the loop, not from here). */
     conn->active = false;
+
+    /* A connection that never armed a receive is RESET whatever the caller
+       asked -- the rule do_reset_connection (axl-http-conn.c) states in full:
+       its socket has no loop yet, so a graceful close would wait inline for
+       the FIN exchange and stall the server's loop, and nothing was read or
+       sent on it, so the RST loses nothing. The way here is s9p_on_accept's
+       first s9p_arm_recv failing. */
+    abortive |= !conn->recv_ever_armed;
 
     s9p_fid_reset_all(conn);
     if (conn->sock != NULL) {
@@ -373,7 +382,8 @@ s9p_arm_recv(S9pConn *conn)
         s9p_reap(conn);
         return;
     }
-    conn->rx_armed = true;
+    conn->rx_armed        = true;
+    conn->recv_ever_armed = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -521,13 +531,16 @@ s9p_on_recv(AxlTcp *sock, AxlStatus status, void *data)
 // s9p_on_accept -- async accept completion
 // ---------------------------------------------------------------------------
 
-/* The two REJECTION paths below (buffer-alloc failure, pool full) stay
-   GRACEFUL, matching axl-http-server.c's equivalents. They fire on a server
-   that is still running and still pumping its loop, so the deferred finalize
-   completes on a later tick like any other connection drop -- and they leave
-   the LISTEN port untouched, which is the only port a stranded child could
-   hold hostage here. Only the two teardown paths (the !running branch, and
-   axl_9p_server_free) need the abortive close. */
+/* Every client turned away here -- the server shutting down, a buffer
+   allocation failing, the pool full -- is closed with a RESET. Nothing was
+   ever sent on the socket, so the RST discards nothing; and a graceful close
+   from this callback STALLS THE LOOP: a just-accepted socket has no loop of
+   its own until its first receive is armed, so its close cannot be deferred
+   and waits inline for the FIN exchange (up to AXL_TCP_FIN_WAIT2_GRACE_US for
+   a peer that holds its end open). A full server flooded with connect-and-hold
+   peers dispatched nothing else for that long per arrival
+   (test-server-reject-stall-qemu.sh). The same choice as axl-http-server.c's
+   on_accept_ready, and as lwIP's tcp_abort or Linux's SO_LINGER{0}. */
 static bool
 s9p_on_accept(AxlTcp *client, AxlStatus status, void *data)
 {
@@ -537,13 +550,8 @@ s9p_on_accept(AxlTcp *client, AxlStatus status, void *data)
         return true;   /* per-accept error -- keep listening */
     }
     if (!srv->running) {
-        /* Abortive, unlike the two rejection paths below: `running` goes
-           false only in axl_9p_server_free, so this client is being
-           discarded by a server whose loop is about to be freed. A FIN
-           here would defer its finalize onto that loop -- the same
-           stranded source and stranded firmware PCB the listener's own
-           RESET exists to prevent. Nothing was ever sent on this socket,
-           so the RST discards nothing. */
+        /* `running` goes false only in axl_9p_server_free, so this client
+           is being discarded by a server whose loop is about to be freed. */
         axl_tcp_close(client, AXL_TEARDOWN_RESET);
         return false;   /* server torn down -- stop accepting */
     }
@@ -562,7 +570,7 @@ s9p_on_accept(AxlTcp *client, AxlStatus status, void *data)
             axl_free(conn->txbuf);
             conn->rbuf = NULL;
             conn->txbuf = NULL;
-            axl_tcp_close(client, AXL_TEARDOWN_GRACEFUL);
+            axl_tcp_close(client, AXL_TEARDOWN_RESET);
             return true;   /* keep accepting -- next client may find a slot */
         }
 
@@ -584,7 +592,7 @@ s9p_on_accept(AxlTcp *client, AxlStatus status, void *data)
     }
 
     axl_debug("9p: no free connection slots, rejecting client");
-    axl_tcp_close(client, AXL_TEARDOWN_GRACEFUL);
+    axl_tcp_close(client, AXL_TEARDOWN_RESET);
     return true;
 }
 

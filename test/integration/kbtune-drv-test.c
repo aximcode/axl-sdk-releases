@@ -33,6 +33,10 @@ main(int argc, char **argv)
     (void)argv;
     axl_printf("=== kbtune-drv lifecycle test ===\r\n");
 
+    /* As kbtune does: the release wraps kbtune-drv.efi when packing pays. */
+    check(axl_driver_support_packed() == AXL_OK,
+          "axl_driver_support_packed returns AXL_OK");
+
     /* 1. Load (installs the ConIn/ConInEx wrap) + resolve the vtable. A wedge
           here — a bad wrap install — is caught by the harness timeout. */
     void *iface = NULL;

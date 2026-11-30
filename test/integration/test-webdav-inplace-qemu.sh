@@ -1,13 +1,11 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=85 local-only=0 guest=none
-# guest=none: not converted yet (pool design §6.7 step 8 item 6): it reads
-#   the boot disk's FAT image back with mtools.
+# test-meta: arch=x64 needs= est=85 local-only=0 guest=standard
 # test-webdav-inplace-qemu.sh — serve_fs PUT in place
 # (AXL_SERVE_FS_PUT_IN_PLACE / _IF_SHORT), end to end.
 #
 # Boots AxlTestNet.efi serve-davfs, whose 8083 server holds the in-place
 # mounts -- /ipat (atomic) and /ips (IF_SHORT) over a near-full RAM disk,
-# /ipa (IN_PLACE) and /ipno (IN_PLACE + NO_OVERWRITE) over FS0:\davroot --
+# /ipa (IN_PLACE) and /ipno (IN_PLACE + NO_OVERWRITE) over its davroot --
 # and drives them with curl beside the 8080 server over the same
 # directory. Split out of test-webdav-fs-qemu.sh, which it shares the
 # fixture with, to keep each under CI's per-test limit.
@@ -33,29 +31,19 @@ declare -A _NATIVE_ARCH_MAP=([X64]=x64 [AARCH64]=aa64)
 _native_arch="${_NATIVE_ARCH_MAP[$TEST_ARCH]:-x64}"
 test_add_efi "$(test_build_dir "$_native_arch")/AxlTestNet.efi"
 
-cat << 'NSHEOF' | test_set_startup
-@echo -off
-fs0:
-cd \
-echo Connecting drivers...
-connect -r
-stall 1000000
-echo Configuring network via DHCP...
-ifconfig -s eth0 dhcp
-stall 3000000
-echo Starting WebDAV file server...
-AxlTestNet.efi serve-davfs
-NSHEOF
+source "$(dirname "$0")/lib/webdav-disk.sh"
+webdav_use_nsh
 
 # A read-only file a PUT in place may not replace (403); a collection with a
 # long name, reached through its 8.3 alias; and a file shaped like a PUT's
 # temp that no PUT owns -- the control for the final on-disk check.
-mkdir -p "$TEST_STAGING/davroot/longdirectoryname"
-printf 'read only\n' > "$TEST_STAGING/davroot/rofile.txt"
-printf 'stale\n' > "$TEST_STAGING/davroot/~AP00002.TMP"
+mkdir -p "$DAV_STAGING/davroot/longdirectoryname"
+printf 'read only\n' > "$DAV_STAGING/davroot/rofile.txt"
+printf 'stale\n' > "$DAV_STAGING/davroot/~AP00002.TMP"
 
 test_build_image
-if ! mattrib -i "$TEST_DISK" +r ::/davroot/rofile.txt; then
+webdav_disk
+if ! mattrib -i "$TEST_DISK2" +r ::/davroot/rofile.txt; then
     echo "FAIL: cannot set the read-only attribute on the staged files"
     exit 1
 fi
@@ -74,6 +62,7 @@ if ! test_wait_boot "READY" 60; then
     tail -20 "$TEST_CLEAN_LOG"
     exit 1
 fi
+webdav_volume
 echo "  Server ready"
 sleep 2
 
@@ -162,7 +151,7 @@ TEMP_RE='^~AP[0-9A-F]{5}\.TMP$'
 #     IN_PLACE_IF_SHORT, both over AXLIPRD: big.bin (1,200,000 'A') on a
 #     volume with less than 1,100,000 bytes free, so a second copy of a
 #     body near its size does not fit. /ipa (IN_PLACE) and /ipno (IN_PLACE
-#     + NO_OVERWRITE) serve FS0:\davroot.
+#     + NO_OVERWRITE) serve the volume's davroot.
 BASE4="http://127.0.0.1:${HOST_PORT4}"
 # sha <file-or-> : the sha256 of stdin or a file, hex only.
 sha() { sha256sum "$@" | cut -d' ' -f1; }
@@ -278,7 +267,7 @@ sleep 2
 sz=$(curl "${C[@]}" -o /dev/null -w '%{size_download}' "${BASE}/dav/ipart.txt" 2>/dev/null || echo 0)
 nz=$(curl "${C[@]}" "${BASE}/dav/ipart.txt" 2>/dev/null | tr -d '\0' | wc -c || true)
 test_clean_log
-lg=$(grep -oE "PUT in place: 'FS0:.davroot.ipart\.txt' is partially written \([0-9]+ of 600000 bytes\); its old content is gone" "$TEST_CLEAN_LOG" || true)
+lg=$(grep -oE "PUT in place: '${DAV_VOL}.davroot.ipart\.txt' is partially written \([0-9]+ of 600000 bytes\); its old content is gone" "$TEST_CLEAN_LOG" || true)
 ln=$(grep -oE '\([0-9]+ of' <<< "$lg" | tr -dc '0-9' || true)
 [[ -z "$l" && "$sz" -gt 0 && "$sz" -lt 600000 && "$nz" == 0 && "$ln" == "$sz" ]] \
     && pass "IN_PLACE hang-up: no temp, partial file ($sz zero bytes), error names it with that count" \
@@ -383,10 +372,8 @@ r=$(curl "${C[@]}" -X PROPFIND -H "Depth: 1" "${BASE}/dav/" 2>/dev/null || true)
 
 # No PUT left a temp on the volume: read the disk itself once the guest is
 # down. The staged ~AP00002.TMP is the control -- the listing must see it.
-kill "$TEST_QEMU_PID" 2>/dev/null || true
-wait "$TEST_QEMU_PID" 2>/dev/null || true
-TEST_QEMU_PID=0
-left=$(mdir -i "$TEST_DISK" -/ -b ::/davroot 2>/dev/null | grep -E '/~AP[0-9A-F]{5}\.TMP$' || true)
+test_release_disk2
+left=$(mdir -i "$TEST_DISK2" -/ -b ::/davroot 2>/dev/null | grep -E '/~AP[0-9A-F]{5}\.TMP$' || true)
 [[ "$left" == "::/davroot/~AP00002.TMP" ]] \
     && pass "no PUT temp left on the volume (only the staged stale one)" \
     || fail "PUT temps on the volume: '$(tr '\n' ' ' <<< "$left")' (want only ::/davroot/~AP00002.TMP)"

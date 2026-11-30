@@ -18,6 +18,10 @@
 //     union, table. "table" pulls the scalar typedef out of the
 //     UEFI spec's Table 2-4 (Common UEFI Data Types) rather than
 //     a <pre> block.
+//   - "pointer_members" (struct only, needs a "why") lists members
+//     the spec HTML transcribed BY VALUE that are really pointers;
+//     the generator adds the `*` and FAILS if a named member is
+//     missing or already a pointer, so a stale fixup cannot linger.
 //   - Unknown struct members in extracted types are automatically
 //     rewritten to `void *`, so you can add a type referencing a
 //     UEFI struct we haven't pulled in yet and it will still
@@ -304,7 +308,13 @@
 
     {"name": "EFI_TCP4_ACCESS_POINT",         "kind": "struct"},
     {"name": "EFI_TCP4_OPTION",               "kind": "struct"},
-    {"name": "EFI_TCP4_CONFIG_DATA",          "kind": "struct"},
+    // The spec HTML drops the `*`: its prose says "If set to NULL", the
+    // EFI_TCP6_CONFIG_DATA twin and EDK2's Tcp4.h declare a pointer, and
+    // TcpDxe dereferences it. By value the struct is 72 bytes, not 32.
+    // test/unit/axl-test-net.c pins the type and layout.
+    {"name": "EFI_TCP4_CONFIG_DATA",          "kind": "struct",
+     "pointer_members": ["ControlOption"],
+     "why": "UEFI 2.11 spec HTML omits the * on ControlOption"},
     {"name": "EFI_TCP4_CONNECTION_STATE",     "kind": "enum"},
     {"name": "EFI_TCP4_COMPLETION_TOKEN",     "kind": "struct"},
     {"name": "EFI_TCP4_CONNECTION_TOKEN",     "kind": "struct"},

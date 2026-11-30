@@ -2,6 +2,8 @@
 # test-portalloc-selftest.sh — host-only checks for the host-port allocator in
 # scripts/axl-common.sh and its test_port wiring in common-test.sh (no QEMU).
 # Not a QEMU integration test; excluded from discovery by name.
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 cd "$(dirname "$0")"
 PROJECT_DIR="$(cd ../.. && pwd)"
@@ -25,7 +27,7 @@ check_true() {
 
 # Private lock dir + range per selftest run, so this never perturbs (or is
 # perturbed by) a real suite running concurrently on the same host.
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); axl_trap_exit 'rm -rf "$tmp"'
 export AXL_PORT_LOCK_DIR="$tmp/locks"
 
 # --- basic allocation ---------------------------------------------------
@@ -141,6 +143,24 @@ bash -c "source '$COMMON'; axl_report_hostfwd_failure '$log' 'selftest'" \
   >/dev/null 2>&1 || rc=$?
 check_true "hostfwd-failure detector fires on QEMU's bind-refusal line" \
   "$([[ $rc -ne 0 ]] && echo true)"
+out=$(bash -c "source '$COMMON'; axl_report_hostfwd_failure '$log' 'selftest'" 2>&1) || true
+check "...names the port from QEMU's -netdev refusal, and says the netdev went" \
+  "$(grep -cxF '  Host port 18000 is held by:' <<< "$out")|$(grep -c 'QEMU rejects the ENTIRE -netdev' <<< "$out")" "1|1"
+# Two forwards, the FIRST refused: the port named is the refused rule's (the
+# one QEMU quotes), not the last hostfwd= on the -netdev line.
+printf "%s\n" \
+  "qemu-system-x86_64: -netdev user,id=net0,hostfwd=tcp::18010-:80,hostfwd=tcp::18011-:81: Could not set up host forwarding rule 'tcp::18010-:80'" \
+  > "$log"
+out=$(bash -c "source '$COMMON'; axl_report_hostfwd_failure '$log' 'selftest'" 2>&1) || true
+check "...of two forwards, names the refused one's port" \
+  "$(grep -cxF '  Host port 18010 is held by:' <<< "$out")|$(grep -c 'Host port 18011' <<< "$out")" "1|0"
+# A running QEMU's answer to HMP hostfwd_add (a pooled run-qemu.sh's forward
+# on a leased guest): the bare line, the rule bound to an address.
+printf "%s\n" "Could not set up host forwarding rule 'tcp:127.0.0.1:18001-:7000'" > "$log"
+out=$(bash -c "source '$COMMON'; axl_report_hostfwd_failure '$log' 'selftest'" 2>&1) && rc=0 || rc=$?
+check "...and a hostfwd_add refusal: fires, the port named, the forward (not a netdev) refused" \
+  "$rc|$(grep -cxF '  Host port 18001 is held by:' <<< "$out")|$(grep -cxF "  The leased guest's QEMU refused the forward (hostfwd_add): nothing ran." <<< "$out")|$(grep -c 'QEMU rejects the ENTIRE -netdev' <<< "$out")" \
+  "1|1|1|0"
 printf "boot ok\nlistening on port 7000\n" > "$log"
 rc=0
 bash -c "source '$COMMON'; axl_report_hostfwd_failure '$log' 'selftest'" \

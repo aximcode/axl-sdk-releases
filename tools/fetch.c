@@ -332,6 +332,8 @@ run_fetch(AxlArgs *a)
 
 AXL_TOOL_MAIN(fetch)
 {
+    /* Packed images load: its network bring-up loads drivers from disk. */
+    axl_driver_support_packed();
     return axl_args_run(argc, argv, &(AxlArgsNode){
         .name         = "Fetch",
         .help         = "HTTP client (curl-like) for UEFI",

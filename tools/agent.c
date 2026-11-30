@@ -9,6 +9,7 @@
  * a POSIX one.
  *
  * Usage: agent [--port N] [--out DIR] [--latency firmware|window|always]
+ *              [--shell PATH]
  *
  *   --port N      TCP port to listen on (default 8080)
  *   --out DIR     a WRITABLE directory for the capture files (default: the
@@ -26,6 +27,10 @@
  *                 trips for 1 ms of firmware tick -- which makes OVMF's USB
  *                 keyboard drop keys, see axl-net.h; pass firmware on a
  *                 machine someone types on)
+ *   --shell PATH  the Shell image POST /console runs (default: the first of
+ *                 `\EFI\BOOT\Shell.efi` on the agent's own boot volume --
+ *                 where a Shell launcher stages it -- and a `Shell.efi`
+ *                 axl_driver_locate finds)
  *
  * When the Shell has no current directory -- at start, or after a line
  * unmapped its volume -- the agent changes to the capture directory before
@@ -51,12 +56,59 @@
  *   frees everything and returns 0 to the Shell (a DEBUG build prints its
  *   leak verdict as it does).
  *
+ * POST /park[?tick_ms=N] -> 200 text/plain `parked tick_us=<n>\n`
+ *   Lets the firmware tick slow to every N ms (1..100, default 50) while
+ *   nothing else on the machine asks for a tick (axl_timer_resolution_relax):
+ *   for a machine its client knows is idle -- a pool parks a guest it holds
+ *   IDLE, since an idle OVMF guest's cost is almost all per tick. While
+ *   parked the agent drops its own --latency policy to `firmware`, so the
+ *   relax applies at once in every mode; <n> is the tick in force as it
+ *   answers (the found tick when N is at or under it, a finer one another
+ *   image holds, or the found tick if the firmware refused N ms). Every
+ *   other request the server dispatches -- `/ping`, an unknown path or
+ *   method (404), a handler's refusal -- ends the park BEFORE it is handled
+ *   and restores the --latency policy, so whatever a client does next runs
+ *   as it would have unparked; only that request waits on the slow tick (up
+ *   to N ms for its first frame). (A request the HTTP server rejects before
+ *   dispatch -- a malformed head, an oversized body -- reaches no agent
+ *   code and leaves the park in place.) A second /park replaces the first
+ *   without the tick passing through the found period. 400
+ *   `agent: tick_ms must be 1..100\n` or `agent: unknown parameter <name>\n`
+ *   (the first name that is not tick_ms), with nothing parked -- a park
+ *   held before ends too; 500 `agent: cannot relax the firmware tick\n` (no
+ *   Timer Architectural Protocol, the registry full), likewise. A line
+ *   never runs parked.
+ *
+ * POST /console -> 200 text/plain `console\n`, then the CONSOLE is handed
+ *   over: ~50 ms after answering, the agent prints `AXL-AGENT-CONSOLE` on
+ *   its own line and runs a fresh Shell (`--shell`, started `-nostartup`)
+ *   in the foreground, on the machine's console, on the firmware's tick
+ *   (a /park sent in those ~50 ms is ended first).
+ *   Whoever types on the console (a pool's serial input) drives that Shell;
+ *   a typed `exit` ends it, the agent prints `AXL-AGENT-CONSOLE-END` and
+ *   serves again. While the Shell runs the agent serves NOTHING: a request
+ *   sent meanwhile gets no answer (its connection may be accepted by the
+ *   firmware's TCP) until the Shell exits, and is then served in turn -- a
+ *   client that cannot wait owns its timeout, as for a line that hangs. A
+ *   Ctrl-C typed in that Shell is the Shell's (it stops a script it runs)
+ *   and never ends the agent. A typed `reset` resets the machine. The two
+ *   Shells share their environment: what the console's sets stays, except
+ *   `nonesting`, which the agent puts back as it was (a Shell sets it as it
+ *   starts, and a nesting agent Shell reads every outcome `unknown`). The
+ *   request's body is ignored. 400 `agent: /console takes no query\n`; 409
+ *   as /exec's, after `shell_exiting`, or `agent: the console is already
+ *   being handed over\n` (a second /console in the ~50 ms before); 500 `agent: no Shell to hand the
+ *   console to\n` (none of the places above holds one) or `agent: cannot
+ *   schedule the console\n` -- each with nothing handed over.
+ *
  * GET /info  -> 200 application/json, one object:
- *     {"agent":2,"version":"<axl version>","arch":"X64"|"AARCH64",
+ *     {"agent":4,"version":"<axl version>","arch":"X64"|"AARCH64",
  *      "nonest":true|false,"tick_us":<n>,"shell_exiting":true|false,
- *      "port":<n>}
+ *      "port":<n>,"was_parked":true|false}
  *   `agent` is the protocol version: a change a client must know about
- *   bumps it. `nonest` and `tick_us` are read when asked (`set nonesting`
+ *   bumps it (3: POST /park; 4: POST /console). `was_parked`: this
+ *   request found the agent parked (and ended the park, so `tick_us` never
+ *   shows a parked tick). `nonest` and `tick_us` are read when asked (`set nonesting`
  *   changes the one, another image's timer request the other).
  *
  * POST /exec[?output=console], body = ONE command line, UTF-8, 1..4000
@@ -175,7 +227,8 @@
 
 #include <axl.h>
 
-#define AGENT_PROTOCOL    2   /* 2: POST /exec?output=console */
+#define AGENT_PROTOCOL    4   /* 2: POST /exec?output=console; 3: POST /park; 4: POST /console */
+#define AGENT_CONSOLE_DELAY_MS 50u   /* the /console answer goes out first */
 #define AGENT_PORT        8080
 #define AGENT_LINE_MAX    4000u
 #define AGENT_STREAM_MAX  (1024u * 1024u)
@@ -190,6 +243,11 @@ typedef struct {
     char     canary[AGENT_PATH_MAX + 48];   /* the canary script (see canary_check) */
     bool     shell_exiting;    /* sticky: an `exit` ran, the canary said so */
     AxlNetLatency latency;     /* the agent's own policy (--latency), between lines */
+    AxlTimerResolutionId park; /* the relax POST /park holds; 0 when not parked */
+    bool     was_parked;       /* the request being served found it parked */
+    const char *shell_arg;     /* --shell, or NULL: the Shell POST /console runs */
+    char     console_shell[AGENT_PATH_MAX];   /* the one it found, for the run */
+    bool     console_pending;  /* a hand-over is scheduled, not yet started */
 } Agent;
 
 /* One captured stream, as the response reports it. */
@@ -512,6 +570,121 @@ on_ping(
     return AXL_OK;
 }
 
+/* End the park, if one is held, and put the agent's own --latency policy
+   back. */
+static void
+unpark(void)
+{
+    if (g_agent.park == 0) {
+        return;
+    }
+    if (axl_timer_resolution_end(g_agent.park) != AXL_OK) {
+        axl_printerr("agent: cannot end the park\n");
+    }
+    g_agent.park = 0;
+    if (axl_net_set_latency(&g_agent.latency) != AXL_OK) {
+        axl_printerr("agent: cannot restore its latency policy after a park\n");
+    }
+}
+
+/* Middleware: every dispatched request but POST /park ends the park
+   BEFORE it is handled -- the 404s too, which no handler sees -- so nothing
+   a client does next runs on the slow tick. Requests are served one at a time,
+   so was_parked belongs to the request being served. */
+static int
+park_gate(
+    AxlHttpRequest  *req,
+    AxlHttpResponse *resp,
+    void            *data
+    )
+{
+    (void)resp;
+    (void)data;
+    g_agent.was_parked = g_agent.park != 0;
+    if (axl_strcmp(req->method, "POST") != 0 || axl_strcmp(req->path, "/park") != 0) {
+        unpark();
+    }
+    return AXL_OK;
+}
+
+/* The tick_ms of a /park query, or 0 after a 400 is filled in. */
+static uint32_t
+park_tick_ms(
+    const AxlHttpRequest *req,
+    AxlHttpResponse      *resp
+    )
+{
+    const char *q  = req->query;
+    uint32_t    ms = 50;
+    while (q != NULL && q[0] != '\0') {
+        if (q[0] == '&') {
+            q++;   /* an empty pair (`a&&b`, a leading `&`): nothing in it */
+            continue;
+        }
+        if (axl_strncmp(q, "tick_ms=", 8) != 0) {
+            size_t n = 0;
+            while (q[n] != '\0' && q[n] != '=' && q[n] != '&' && n < 40) {
+                n++;
+            }
+            char msg[96];
+            axl_snprintf(msg, sizeof(msg), "agent: unknown parameter %.*s\n", (int)n, q);
+            reply_text(resp, 400, msg);
+            return 0;
+        }
+        ms = 0;
+        size_t i = 8;
+        for (; q[i] >= '0' && q[i] <= '9' && ms <= 100; i++) {
+            ms = ms * 10 + (uint32_t)(q[i] - '0');
+        }
+        if (i == 8 || (q[i] != '\0' && q[i] != '&') || ms < 1 || ms > 100) {
+            reply_text(resp, 400, "agent: tick_ms must be 1..100\n");
+            return 0;
+        }
+        q = q[i] == '&' ? q + i + 1 : NULL;
+    }
+    return ms;
+}
+
+static int
+on_park(
+    AxlHttpRequest  *req,
+    AxlHttpResponse *resp,
+    void            *data
+    )
+{
+    (void)data;
+    uint32_t ms = park_tick_ms(req, resp);
+    if (ms == 0) {
+        unpark();   /* a refusal leaves nothing parked */
+        return AXL_OK;
+    }
+    /* Off its own fast tick, or the relax could not apply (--latency always
+       holds a 1 ms begin for as long as the listening socket lives). */
+    AxlNetLatency fw;
+    axl_net_latency_defaults(&fw);
+    if (axl_net_set_latency(&fw) != AXL_OK) {
+        axl_printerr("agent: cannot drop to the firmware tick to park\n");
+    }
+    /* The new relax before the old one ends: a second /park never passes
+       through the found tick. */
+    AxlTimerResolutionId id = 0;
+    if (axl_timer_resolution_relax(ms * 1000u, &id, NULL) != AXL_OK) {
+        unpark();
+        if (axl_net_set_latency(&g_agent.latency) != AXL_OK) {
+            axl_printerr("agent: cannot restore its latency policy\n");
+        }
+        return reply_text(resp, 500, "agent: cannot relax the firmware tick\n");
+    }
+    if (g_agent.park != 0 && axl_timer_resolution_end(g_agent.park) != AXL_OK) {
+        axl_printerr("agent: cannot end the previous park\n");
+    }
+    g_agent.park = id;
+    char msg[48];
+    axl_snprintf(msg, sizeof(msg), "parked tick_us=%u\n", axl_timer_period_us());
+    axl_http_response_set_text(resp, msg);
+    return AXL_OK;
+}
+
 static bool
 quit_now(
     void *data
@@ -536,6 +709,125 @@ on_quit(
         return reply_text(resp, 500, "agent: cannot schedule the quit\n");
     }
     axl_http_response_set_text(resp, "bye\n");
+    return AXL_OK;
+}
+
+/* Whether @p path names a file (not a directory). */
+static bool
+is_file(
+    const char *path
+    )
+{
+    AxlFsEntry e;
+    return axl_file_info(path, &e) == AXL_OK && !axl_fs_entry_is_dir(&e);
+}
+
+/* The Shell POST /console runs, into g_agent.console_shell (the header's
+   --shell). False when there is none. */
+static bool
+find_console_shell(void)
+{
+    char *out = g_agent.console_shell;
+    size_t n  = sizeof(g_agent.console_shell);
+    if (g_agent.shell_arg != NULL) {
+        axl_snprintf(out, n, "%s", g_agent.shell_arg);
+        return is_file(out);
+    }
+    if (axl_app_boot_path("\\EFI\\BOOT\\Shell.efi", out, n) == AXL_OK && is_file(out)) {
+        return true;
+    }
+    return axl_driver_locate("Shell.efi", out, n) == AXL_OK;
+}
+
+/* Idle, once: the loop has run one iteration since the console came back,
+   so a Ctrl-C typed in that Shell -- which the Shell the agent runs in sees
+   too -- has been drained (a foreground loop that does not intercept still
+   reads the break, see axl-loop.c) and cannot end the agent. Ctrl-C ends
+   the agent again from here on. */
+static bool
+console_rearm_break(
+    void *data
+    )
+{
+    (void)data;
+    axl_loop_set_intercept_break(g_agent.loop, true);
+    return false;
+}
+
+/* The hand-over itself (POST /console), on a timeout so its answer went
+   out first. Runs in the agent's TPL_APPLICATION context: a Shell is an
+   image, which no TPL_CALLBACK may start. */
+static bool
+console_now(
+    void *data
+    )
+{
+    (void)data;
+    g_agent.console_pending = false;
+    /* A /park that came in the ~50 ms since the answer must not hold the
+       slow tick under the Shell -- nor latch past it. */
+    unpark();
+    /* The machine as a booted guest's: the firmware's tick (see on_exec). */
+    AxlNetLatency fw;
+    axl_net_latency_defaults(&fw);
+    if (axl_net_set_latency(&fw) != AXL_OK) {
+        axl_printerr("agent: cannot drop to the firmware tick for the console\n");
+    }
+    axl_loop_set_intercept_break(g_agent.loop, false);
+    /* The Shells share their environment, and a Shell sets `nonesting` as
+       it starts: the console's, started without -nonest, would leave the
+       agent's own Shell nesting -- every later outcome `unknown`, and a
+       Shell banner per line (measured). Put back as it was. */
+    char *nonesting = axl_getenv("nonesting");
+    axl_printf("AXL-AGENT-CONSOLE\n");
+    int code = 0;
+    if (axl_image_run(g_agent.console_shell, "-nostartup", &code) != AXL_OK) {
+        axl_printerr("agent: cannot run %s for the console\n", g_agent.console_shell);
+    }
+    if (nonesting != NULL) {
+        if (axl_setenv("nonesting", nonesting, true) != AXL_OK) {
+            axl_printerr("agent: cannot put the Shell's nonesting back after the console\n");
+        }
+        axl_free(nonesting);
+    } else {
+        axl_unsetenv("nonesting");
+    }
+    axl_printf("AXL-AGENT-CONSOLE-END\n");
+    if (axl_net_set_latency(&g_agent.latency) != AXL_OK) {
+        axl_printerr("agent: cannot restore its latency policy after the console\n");
+    }
+    if (axl_loop_add_idle(g_agent.loop, console_rearm_break, NULL) == 0) {
+        axl_loop_set_intercept_break(g_agent.loop, true);
+    }
+    return false;
+}
+
+static int
+on_console(
+    AxlHttpRequest  *req,
+    AxlHttpResponse *resp,
+    void            *data
+    )
+{
+    (void)data;
+    if (g_agent.shell_exiting) {
+        return reply_text(resp, 409,
+                          "agent: the Shell is exiting (an exit ran): restore or reset the machine\n");
+    }
+    if (req->query != NULL && req->query[0] != '\0') {
+        return reply_text(resp, 400, "agent: /console takes no query\n");
+    }
+    if (g_agent.console_pending) {
+        return reply_text(resp, 409, "agent: the console is already being handed over\n");
+    }
+    if (!find_console_shell()) {
+        return reply_text(resp, 500, "agent: no Shell to hand the console to\n");
+    }
+    if (axl_loop_add_timeout(g_agent.loop, AGENT_CONSOLE_DELAY_MS, console_now, NULL) == 0) {
+        return reply_text(resp, 500, "agent: cannot schedule the console\n");
+    }
+    g_agent.console_pending = true;
+    axl_http_response_set_text(resp, "console\n");
     return AXL_OK;
 }
 
@@ -573,6 +865,8 @@ on_info(
     axl_json_bool(&w, g_agent.shell_exiting);
     axl_json_key(&w, "port");
     axl_json_uint(&w, g_agent.port);
+    axl_json_key(&w, "was_parked");
+    axl_json_bool(&w, g_agent.was_parked);
     axl_json_obj_end(&w);
     axl_json_writer_finish(&w);
     int rc = reply_json(resp, s, s != NULL && !axl_json_writer_error(&w));
@@ -993,6 +1287,7 @@ static void
 usage(void)
 {
     axl_printf("usage: agent [--port N] [--out DIR] [--latency firmware|window|always]\n"
+               "             [--shell PATH]\n"
                "Runs Shell command lines sent over HTTP (POST /exec); see tools/agent.c.\n");
 }
 
@@ -1018,7 +1313,10 @@ serve(
                "GET",  "/info", on_info, NULL,
                "POST", "/exec", on_exec, NULL,
                "POST", "/quit", on_quit, NULL,
-               NULL) != AXL_OK) {
+               "POST", "/park", on_park, NULL,
+               "POST", "/console", on_console, NULL,
+               NULL) != AXL_OK
+        || axl_http_server_use(server, park_gate, NULL) != AXL_OK) {
         axl_printerr("agent: cannot create the HTTP server\n");
         axl_http_server_free(server, AXL_TEARDOWN_RESET);
         return 1;
@@ -1051,13 +1349,16 @@ main(
     if (axl_version_handle("agent", argc, argv)) {
         return 0;
     }
+    /* Packed images load: --shell names any image, and the network bring-up
+       loads drivers from disk. */
+    axl_driver_support_packed();
     g_agent.port = AGENT_PORT;
     const char   *out_arg = NULL;
     AxlNetLatency lat     = { .mode = AXL_NET_LATENCY_ALWAYS };
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         bool takes_val = axl_strcmp(a, "--port") == 0 || axl_strcmp(a, "--out") == 0
-                         || axl_strcmp(a, "--latency") == 0;
+                         || axl_strcmp(a, "--latency") == 0 || axl_strcmp(a, "--shell") == 0;
         if (axl_strcmp(a, "-h") == 0 || axl_strcmp(a, "--help") == 0) {
             usage();
             return 0;
@@ -1078,6 +1379,8 @@ main(
             }
         } else if (axl_strcmp(a, "--out") == 0) {
             out_arg = v;
+        } else if (axl_strcmp(a, "--shell") == 0) {
+            g_agent.shell_arg = v;
         } else if (axl_strcmp(v, "firmware") == 0) {
             lat.mode = AXL_NET_LATENCY_FIRMWARE;
         } else if (axl_strcmp(v, "window") == 0) {

@@ -152,6 +152,38 @@ between them. `_axl_cleanup` has a reentrancy guard: if
    the end of its unload stub, and a `--minimal-runtime` image after
    `main` returns (see `axl-libc-heap-internal.h`).
 
+### After the teardown: the Ctrl-C back to the Shell
+
+An application that observed the Shell's break signals its
+`ExecutionBreak` event again once the teardown is done -- CRT0 after
+`main` returns, `axl_exit` after its cleanup (a nested `axl_exit` from
+inside the teardown included). Reading the event consumed it, and the
+Shell's script runner checks it after each line: without this, a
+script running the program (a loop of AXL tools) would go on as if no
+Ctrl-C had come. With it the script stops, as for any Shell command;
+the interactive Shell clears the event before each command it reads.
+
+Which programs hand it back is bash's rule ("wait and cooperative
+exit"): an interrupted one with no handler always does (the break is
+what ended it); one with an `axl_signal_install` handler only when it
+calls `axl_signal_reraise()` -- the analogue of re-raising SIGINT on
+itself -- whatever its exit code. A handler that dealt with the
+interrupt (a tool whose exit 1 means "cancelled", for a script that
+branches on `%lasterror%`) lets the script go on. `tar` and `axbench`
+end on the interrupt and call it. Never from a driver image (resident
+code does not own the Shell's break): a shared driver's `run_fn` that
+opted in to intercepting the break and observed one ends no script.
+
+A program that runs Shell lines itself (`axl_shell_execute`,
+`axl_shell_execute_status`) takes a line's Ctrl-C for that line, as
+POSIX `system(3)`, and is not ended by it. One that starts an image
+directly (`axl_image_run`) does not: like a process group under a
+terminal, the parent sees the child's Ctrl-C too, and ends by the same
+rule. Not covered: a `--minimal-runtime` image (no `_axl_cleanup`), and
+a Ctrl-C that only `axl_readline` saw (it ends the read without marking
+the program interrupted). `test-sleep-break-qemu.sh` and `test-shell-status-qemu.sh`
+pin it.
+
 ## Caller attribution
 
 Every tier-1 resource allocation records the caller's file/line at

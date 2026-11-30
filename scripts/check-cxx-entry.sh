@@ -19,6 +19,8 @@
 # Usage: check-cxx-entry.sh --tree BUILD-DIR --binutils-prefix PREFIX --like SRC
 #   (CTest gate.check-cxx-entry passes all three: the arch tree, its
 #   binutils, and the C++ TU whose compile the fixture borrows)
+source "$(dirname "${BASH_SOURCE[0]}")/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -46,7 +48,7 @@ for t in nm objdump; do
 done
 
 W="$(mktemp -d -t axl-cxxentry.XXXXXXXX)"
-trap 'rm -rf "$W"' EXIT
+axl_trap_exit 'rm -rf "$W"'
 fail=0
 for variant in DRIVER SHARED SERVICE; do
     obj="$W/$variant.o"
@@ -67,7 +69,7 @@ for variant in DRIVER SHARED SERVICE; do
     [[ "$variant" == DRIVER ]] && syms="_AxlEntry DriverEntry"
     if ! nmout=$("${CROSS}nm" "$obj" 2>&1); then
         echo "check-cxx-entry: CANNOT RUN — ${CROSS}nm failed on the object"
-        printf '%s\n' "$nmout" | head -3 | sed 's/^/    /'
+        head -3 <<< "$nmout" | sed 's/^/    /'
         fail=1; continue
     fi
     for sym in $syms; do
@@ -81,7 +83,7 @@ for variant in DRIVER SHARED SERVICE; do
     done
     if ! odout=$("${CROSS}objdump" -h "$obj" 2>&1); then
         echo "check-cxx-entry: CANNOT RUN — ${CROSS}objdump failed on the object"
-        printf '%s\n' "$odout" | head -3 | sed 's/^/    /'
+        head -3 <<< "$odout" | sed 's/^/    /'
         fail=1; continue
     fi
     n=$(awk '$2 == ".init_array" { print $3 }' <<< "$odout")

@@ -17,6 +17,8 @@
 #
 # Usage: ./test/integration/test-tool-version-qemu.sh [--arch X64|AARCH64]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 ARCH="X64"
@@ -75,7 +77,7 @@ for t in "${ALL[@]}"; do
 done
 [[ "${#VERSIONED[@]}" -ge 20 ]] || { echo "ERROR: only ${#VERSIONED[@]} tools found"; exit 1; }
 
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); axl_trap_exit 'rm -rf "$TMP"'
 NSH="$TMP/startup.nsh"
 LOG="$TMP/serial.log"
 

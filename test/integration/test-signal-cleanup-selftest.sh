@@ -20,7 +20,7 @@
 #   the kill lands decides which false diagnosis it prints, so the check below
 #   is "no [profile] line after the kill", not one message.
 #
-# Both now end through axl_die_by_signal (scripts/axl-common.sh): the EXIT
+# Both now end through axl_die_by_signal (scripts/axl-trap.sh): the EXIT
 # trap runs once and the script dies by the signal. test-runner-selftest.sh
 # holds common-test.sh's handler to the same contract.
 #
@@ -38,6 +38,8 @@
 # anything.
 #
 # Usage: ./test/integration/test-signal-cleanup-selftest.sh
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -58,7 +60,7 @@ harness_cleanup() {
     fi
     rm -rf "$OUTD" "$DUMMY"
 }
-trap harness_cleanup EXIT
+axl_trap_exit harness_cleanup
 
 say_fail() { echo "  FAIL: $*"; fail=$((fail + 1)); }
 
@@ -83,6 +85,13 @@ wait_guest_up() {      # up to 30 s
 wait_no_guest() {      # up to $1 s
     for _ in $(seq 1 $(( $1 * 10 ))); do
         [[ "$(guests)" -eq 0 ]] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+wait_held() {         # up to 10 s for the SEAM=hold mark $1
+    for _ in $(seq 1 100); do
+        [[ -e "$1" ]] && return 0
         sleep 0.1
     done
     return 1
@@ -151,6 +160,19 @@ printf() {
 trap() {
     _seam_fire guard _rq_guard_guest && _seam_term_once_up
     builtin trap "$@"
+}
+# SEAM=hold: a --background launcher held just before its handover, from
+# axl_report_hostfwd_failure's read of the serial log (the last step before
+# it): the window a signal must land in, 3 s -- the case signals the
+# launcher (or its owner) inside it. A run with no host forward used to wait
+# ~2 s there anyway; now it hands over at once, so only a hold makes the
+# window wide enough to aim at.
+grep() {
+    if _seam_fire hold axl_report_hostfwd_failure; then
+        local _seam_i
+        for (( _seam_i = 0; _seam_i < 30; _seam_i++ )); do sleep 0.1; done
+    fi
+    command grep "$@"
 }
 SEAMS_EOF
 
@@ -267,21 +289,25 @@ wait_no_guest 10 || say_fail "the guest outlived a direct TERM of run-qemu.sh ($
 # --- 2b. run-qemu.sh --background, sent a TERM BEFORE its handover -----------
 # A background guest outlives run-qemu.sh by design -- once its caller has the
 # QEMU_PID= line. Before that line the caller cannot know the guest exists, so
-# a signal in that window (~2 s of hostfwd checking after the launch) must take
-# the guest down. It did not: `timeout` runs QEMU in a process group of its
-# own and the owner subshell defers its trap while timeout runs, so a TERM to
+# a signal in that window (held open by SEAM=hold: a run with no host forward
+# now hands over at once) must take the guest down. It did not: `timeout`
+# runs QEMU in a process group of its own and the owner subshell defers its
+# trap while timeout runs, so a TERM to
 # a profile-qemu.sh still inside `$(run-qemu.sh --background ...)` left the
 # guest running to its --timeout (found 2026-11-08, by an interrupted
 # run-selftests.sh). The control: no QEMU_PID= line was printed, so the TERM
 # really landed before the handover.
 f0=$fail
 new_base
-AXL_QEMU_TMPDIR="$BASE" "$RUN_QEMU" --background --timeout 60 "$DUMMY" \
+BASH_ENV="$SEAMS" SEAM=hold SEAM_MARK="$OUTD/seam-hold-b" \
+    AXL_QEMU_TMPDIR="$BASE" "$RUN_QEMU" --background --timeout 60 "$DUMMY" \
     >"$OUTD/b.out" 2>"$OUTD/b.err" &
 rpid=$!
 if ! wait_guest_up; then
     say_fail "control: run-qemu.sh --background never showed a guest, so nothing below means anything"
 fi
+wait_held "$OUTD/seam-hold-b" \
+    || say_fail "control: the launcher was never held before its handover (SEAM=hold did not fire), so the TERM could miss the window"
 kill -TERM "$rpid" 2>/dev/null
 wait "$rpid"; rc=$?
 if grep -q '^QEMU_PID=' "$OUTD/b.out"; then
@@ -304,12 +330,15 @@ for _ in $(seq 1 50); do [[ -z "$(ls -A "$BASE")" ]] && break; sleep 0.1; done
 # and takes the guest down itself if the launcher is gone first.
 f0=$fail
 new_base
-AXL_QEMU_TMPDIR="$BASE" "$RUN_QEMU" --background --timeout 60 "$DUMMY" \
+BASH_ENV="$SEAMS" SEAM=hold SEAM_MARK="$OUTD/seam-hold-k" \
+    AXL_QEMU_TMPDIR="$BASE" "$RUN_QEMU" --background --timeout 60 "$DUMMY" \
     >"$OUTD/k.out" 2>"$OUTD/k.err" &
 rpid=$!
 if ! wait_guest_up; then
     say_fail "control: run-qemu.sh --background (SIGKILL) never showed a guest, so nothing below means anything"
 fi
+wait_held "$OUTD/seam-hold-k" \
+    || say_fail "control: the launcher was never held before its handover (SEAM=hold did not fire), so the SIGKILL could miss the window"
 kill -KILL "$rpid" 2>/dev/null
 wait "$rpid" 2>/dev/null
 if grep -q '^QEMU_PID=' "$OUTD/k.out"; then
@@ -330,18 +359,19 @@ for _ in $(seq 1 50); do [[ -z "$(ls -A "$BASE")" ]] && break; sleep 0.1; done
 # whose comm is timeout).
 f0=$fail
 new_base
-AXL_QEMU_TMPDIR="$BASE" "$RUN_QEMU" --background --timeout 60 "$DUMMY" \
+BASH_ENV="$SEAMS" SEAM=hold SEAM_MARK="$OUTD/seam-hold-o" \
+    AXL_QEMU_TMPDIR="$BASE" "$RUN_QEMU" --background --timeout 60 "$DUMMY" \
     >"$OUTD/o.out" 2>"$OUTD/o.err" &
 rpid=$!
 owner=""
-if wait_guest_up; then
+if wait_guest_up && wait_held "$OUTD/seam-hold-o"; then
     for pid in $(pgrep -f -- "$BASE" 2>/dev/null); do
         [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" == timeout ]] \
             && owner=$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null)
     done
 fi
 if [[ -z "$owner" ]] || grep -q '^QEMU_PID=' "$OUTD/o.out"; then
-    say_fail "control: no owner found before the handover (owner='${owner}'), so nothing below means anything"
+    say_fail "control: no owner found while the launcher was held before its handover (owner='${owner}'), so nothing below means anything"
 else
     kill -TERM "$owner" 2>/dev/null
     wait_no_guest 10 || say_fail "the guest outlived a TERM of its owner before the handover ($(guests) still running)"
@@ -445,7 +475,7 @@ wait_no_guest 10 || say_fail "the guest outlived a runner kill of a foreground t
 [[ $fail -eq $f0 ]] && echo "  PASS: a foreground test killed by the runner: reports it, guest gone, scratch gone"
 
 # --- 6. a bare `return` in a captured EXIT trap must not resume the script ---
-# axl_die_by_signal (scripts/axl-common.sh) used to eval a captured EXIT trap
+# axl_die_by_signal (scripts/axl-trap.sh) used to eval a captured EXIT trap
 # command INLINE, in itself. A bare `return` inside that command then
 # returned from axl_die_by_signal ITSELF -- skipping the kill below and
 # letting the interrupted script resume, the exact bug class this whole file

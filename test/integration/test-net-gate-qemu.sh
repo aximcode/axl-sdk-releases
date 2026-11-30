@@ -1,7 +1,9 @@
 #!/bin/bash
-# test-meta: arch=both needs=qemu.qmp est=95 local-only=0 builds=net-gate-probe,release-drivers,driver,sshd guest=none
+# test-meta: arch=both needs=axlvmpool est=95 local-only=0 builds=net-gate-probe,release-drivers,driver,sshd guest=none
 # guest=none: it types into the guest Shell (test_send_stdin) and drops the
 #   link over QMP; a leased guest takes no typed serial input.
+#   For the Rust pool (Mike, 2026-11-11): it is to give a lease serial input and
+#   an interactive serial Shell, and this test converts after the switch.
 # test-net-gate-qemu.sh -- the bring-up engine's link gate
 # (axl_net_auto_init_opts with a link wait), driven by net-gate-probe.efi,
 # which prints every progress event and the result as exact lines.
@@ -68,7 +70,7 @@ if ! "$PROJECT_DIR/scripts/axl-build.sh" ARCH="$NAT" \
 fi
 # shellcheck source=lib/qmp-lib.sh
 source "$(dirname "$0")/lib/qmp-lib.sh"
-axl_qmp_available || missing_tool "no python3 qemu.qmp on the host (needs=qemu.qmp)"
+axl_qmp_available || missing_tool "no pool CLI for QMP on the host (axlvmpool qmp; needs=axlvmpool)"
 test_add_efi "$TEST_BUILD_DIR/net-gate-probe.efi"
 RDRV="$TEST_BUILD_DIR/release-drivers/$NAT"
 cp "$RDRV/NetworkCommon.efi" "$RDRV/UsbRndis.efi" "$TEST_STAGING/"

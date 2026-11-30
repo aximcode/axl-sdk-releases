@@ -18,6 +18,8 @@
 # x86-only — uses --mount virtiofs which depends on OVMF VirtioFsDxe;
 # aa64 OVMF builds typically lack it. Mirrors test-spd-qemu.sh's policy.
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -61,7 +63,7 @@ fi
 # ----------------------------------------------------------------------
 FIX_DIR="$(mktemp -d)"
 NVME_IMG="$(mktemp)"
-trap 'rm -rf "$FIX_DIR" "$NVME_IMG"' EXIT
+axl_trap_exit 'rm -rf "$FIX_DIR" "$NVME_IMG"'
 # 8 MiB backing store for the emulated NVMe controller (16384 512-byte
 # LBAs) — gives nvme.json a concrete namespace size to assert.
 truncate -s 8M "$NVME_IMG"

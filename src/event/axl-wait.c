@@ -52,6 +52,8 @@ typedef struct {
     bool       timed_out;
     bool       cancelled;
     AxlCancellable *cancel;   ///< for on_wait_break
+    uint64_t   timeout_left_ms;   ///< timeout still to arm after the current timer
+    AxlSourceId timeout_source;   ///< the timer armed now (re-armed per chunk)
 } WaitCtx;
 
 typedef struct {
@@ -63,6 +65,12 @@ typedef struct {
    but has not supplied a specific period. 1 ms matches the granularity
    of the old `axl_backend_stall(1000)` idiom this API replaces. */
 #define AXL_WAIT_DEFAULT_TICK_US  1000ULL
+
+// ---------------------------------------------------------------------------
+// Static prototypes
+// ---------------------------------------------------------------------------
+
+static bool on_wait_timeout(void *data);
 
 // ---------------------------------------------------------------------------
 // Loop callbacks
@@ -78,11 +86,35 @@ on_wait_event(void *data)
     return AXL_SOURCE_REMOVE;
 }
 
+/* Arm the next timer of a wait's timeout: at most UINT32_MAX ms (what
+   axl_loop_add_timeout counts), the rest left for on_wait_timeout. */
+static AxlSourceId
+wait_arm_timeout(
+    WaitCtx *w)
+{
+    uint64_t chunk = w->timeout_left_ms > UINT32_MAX ? UINT32_MAX : w->timeout_left_ms;
+
+    w->timeout_left_ms -= chunk;
+    return axl_loop_add_timeout(w->loop, (uint32_t)chunk, on_wait_timeout, w);
+}
+
 static bool
 on_wait_timeout(void *data)
 {
     WaitCtx *w = (WaitCtx *)data;
 
+    /* A timeout past what one timer counts (2^32 ms) is armed in chunks;
+       this one is done, the next goes on. */
+    if (w->timeout_left_ms > 0) {
+        w->timeout_source = wait_arm_timeout(w);
+        if (w->timeout_source != 0) {
+            return AXL_SOURCE_REMOVE;
+        }
+        /* No source for the next chunk (the table full): the wait ends
+           early, so say so rather than time out in silence. */
+        axl_error("wait: cannot re-arm a long timeout (%llu ms left); ending the wait",
+                  (unsigned long long)w->timeout_left_ms);
+    }
     w->timed_out = true;
     axl_loop_quit(w->loop);
     return AXL_SOURCE_REMOVE;
@@ -145,7 +177,6 @@ _axl_event_wait_timeout_with_tick(
     AxlLoop       *loop;
     AxlEventHandle cancel_event;
     AxlSourceId    event_source;
-    AxlSourceId    timeout_source;
     AxlSourceId    tick_source;
     AxlSourceId    cancel_source;
     AxlSourceId    break_source;
@@ -196,7 +227,6 @@ _axl_event_wait_timeout_with_tick(
     w.cancel = cancel;
     break_source = 0;
     event_source = 0;
-    timeout_source = 0;
     tick_source = 0;
     cancel_source = 0;
 
@@ -204,13 +234,17 @@ _axl_event_wait_timeout_with_tick(
         event_source = axl_loop_add_event(loop, event, on_wait_event, &w);
     }
 
+    w.timeout_left_ms = 0;
+    w.timeout_source = 0;
     if (timeout_us > 0) {
         timeout_ms = timeout_us / 1000;
         if (timeout_ms == 0) {
             timeout_ms = 1;  /* round sub-ms timeouts up */
         }
-        timeout_source = axl_loop_add_timeout(loop, (uint32_t)timeout_ms,
-                                              on_wait_timeout, &w);
+        /* Not a 32-bit cast: 2^32 + 50 ms once became a 50 ms wait, and an
+           exact multiple of 2^32 a 0 ms one that never fires. */
+        w.timeout_left_ms = timeout_ms;
+        w.timeout_source = wait_arm_timeout(&w);
     }
 
     cancel_event = _axl_cancellable_event(cancel);
@@ -250,8 +284,8 @@ _axl_event_wait_timeout_with_tick(
     if (event_source != 0) {
         axl_loop_remove_source(loop, event_source);
     }
-    if (timeout_source != 0) {
-        axl_loop_remove_source(loop, timeout_source);
+    if (w.timeout_source != 0) {
+        axl_loop_remove_source(loop, w.timeout_source);
     }
     if (tick_source != 0) {
         axl_loop_remove_source(loop, tick_source);
@@ -368,9 +402,12 @@ axl_wait_ms(
         return AXL_OK;
     }
 
+    /* In microseconds below: past UINT64_MAX / 1000 ms (5.8e11 years) the
+       product would overflow, so the longest wait there is stands in. */
     rc = _axl_event_wait_timeout_with_tick(NULL, NULL, NULL,
                                            NULL, NULL, 0,
-                                           cancel, ms * 1000);
+                                           cancel,
+                                           ms > UINT64_MAX / 1000 ? UINT64_MAX : ms * 1000);
     /* Pure sleep has no condition or event, so the timeout firing IS
        the success case. The primitive can't tell sleep apart from a
        failed-to-satisfy wait, so map AXL_TIMEOUT → AXL_OK here.

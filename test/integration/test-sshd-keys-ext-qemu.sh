@@ -1,7 +1,15 @@
 #!/bin/bash
 # test-meta: arch=both needs=ssh,ssh-keygen,socat,tmux est=59 local-only=0 builds=sshd,key-dump guest=none
-# guest=none: it types on the guest's USB keyboard (QMP send-key) and into
-#   its Shell (test_send_stdin); a leased guest takes neither.
+# guest=none: it presses keys on a USB keyboard (QEMU monitor sendkey) on
+#   the standard machine (x64: with the i8042 off), and unplugs that keyboard
+#   (device_del) for its only-usb control. No class has that machine: the
+#   standard class has no USB keyboard, and gpu_kbd (X64 only) is the GPU
+#   machine. Needs a pool class -- standard (its --no-ps2 is the x64
+#   i8042 off already) + usb-kbd on axl_usb0 port 2.2, agent_latency =
+#   "firmware" (keys are lost at the 1 ms tick), both arches. Then the test presses keys over the lease's QMP
+#   (human-monitor-command) instead of its own -monitor socket, and plugs
+#   the keyboard back before its run ends (the restore needs the class's
+#   devices). Typed Shell input is served already (2026-11-13).
 # test-sshd-keys-ext-qemu.sh -- one part of the sshd key suite: the keys only
 # a CSI-u terminal can say, typed over ssh, reach the UEFI Shell EXACTLY as
 # the same key typed on a real USB keyboard; `edit` reads them alike; and the

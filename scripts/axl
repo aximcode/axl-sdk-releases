@@ -1057,7 +1057,7 @@ case "${1-}" in
             # against a web page to find out which case they were in.
             if [[ -n "$_mgr_v" && -n "$_sdk_v" \
                   && "$_mgr_v" != "unknown" && "$_sdk_v" != "unknown" ]] \
-               && [[ "$(printf '%s\n%s\n' "$_mgr_v" "$_sdk_v" | sort -V | head -1)" == "$_mgr_v" ]]; then
+               && [[ "$(printf '%s\n%s\n' "$_mgr_v" "$_sdk_v" | sort -V | sed -n 1p)" == "$_mgr_v" ]]; then
                 echo "The manager is OLDER than the SDK. A manager this old cannot"
                 echo "update itself -- it predates the code that does -- so it takes"
                 echo "one bootstrap, once per machine:"

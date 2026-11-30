@@ -35,7 +35,7 @@ source "$SCRIPT_DIR/common-test.sh"
 set +e
 set -uo pipefail
 
-WORK="$(mktemp -d -t axl-selfcont.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-selfcont.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 echo "=== SDK prefix is self-contained ==="
 echo ""
@@ -87,7 +87,7 @@ if [[ -z "$STRAY" ]]; then
     test_host_pass "the install wrote nothing into HOME"
 else
     test_host_fail "the install wrote nothing into HOME"
-    echo "$STRAY" | head -5 | sed 's/^/      /'
+    head -5 <<< "$STRAY" | sed 's/^/      /'
 fi
 
 # ── the generated files must not point outside ────────────────
@@ -136,7 +136,7 @@ for rel in lib/cmake/axl/axl-config.cmake lib/pkgconfig/axl.pc \
         test_host_pass "$rel points only at the prefix, the toolchains or the system"
     else
         test_host_fail "$rel points only at the prefix, the toolchains or the system"
-        echo "$BAD" | head -5 | sed 's/^/      stray: /'
+        head -5 <<< "$BAD" | sed 's/^/      stray: /'
     fi
 done
 
@@ -150,7 +150,7 @@ if [[ ! -e "$PREFIX" && -z "$LEFT" ]]; then
     test_host_pass "removing the prefix is a complete uninstall"
 else
     test_host_fail "removing the prefix is a complete uninstall"
-    echo "$LEFT" | head -5 | sed 's/^/      left behind: /'
+    head -5 <<< "$LEFT" | sed 's/^/      left behind: /'
 fi
 
 echo ""

@@ -15,11 +15,13 @@
 #
 # Usage: ./test/integration/test-tool-docs-gate.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 
-WORK="$(mktemp -d -t axl-tooldocsgate.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-tooldocsgate.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
@@ -44,7 +46,7 @@ if out="$(run_gate "$BASE")"; then
     pass "clean tree passes"
 else
     fail "clean tree FAILED -- the negative below is meaningless"
-    indent <<<"$out" | head -6
+    head -6 <<< "$out" | indent
 fi
 
 echo "=== 2. the call removed, the comment naming the generator kept ==="
@@ -71,7 +73,7 @@ elif grep -qxF -- "$WANT" <<<"$out"; then
     pass "the call removed FAILS the gate with the exact message"
 else
     fail "gate failed but not with the exact message"
-    indent <<<"$out" | head -4
+    head -4 <<< "$out" | indent
 fi
 
 echo ""

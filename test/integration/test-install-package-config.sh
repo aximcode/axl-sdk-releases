@@ -20,6 +20,8 @@
 #
 # Usage: ./test/integration/test-install-package-config.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,7 +37,7 @@ check() {   # check NAME GOT WANT
 }
 
 WORK="$(mktemp -d -t axl-pkgcfg.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # The aa64 C compiler the package names (its `set(AXL_C_COMPILER` line in the
 # aa64 branch -- the first of the two).

@@ -26,7 +26,7 @@ rm -f "${TMPDIR:-/tmp}/netload-make.$$"
 [[ -x "$TOOLS/netload.efi" ]] || { echo "ERROR: netload.efi not built"; exit 1; }
 FAKENIC="$(dirname "$TOOLS")/fake-nic-driver-info.efi"
 [[ -f "$FAKENIC" ]] || { echo "ERROR: fake-nic-driver-info.efi not built"; exit 1; }
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); axl_trap_exit 'rm -rf "$TMP"'
 NSH="$TMP/startup.nsh"; LOG="$TMP/serial.log"
 
 # Stage 3 dummy "drivers" (any .efi; they are only listed, not loaded, in
@@ -962,12 +962,12 @@ fi
 # ======================================================================
 # A guest-visible link-down virtio NIC: `romfile=` plus x-link-down and/or QMP
 # set_link -- why both, and why romfile= is load-bearing, is in
-# lib/linkdown-lib.sh, shared with test-sshd-start-nonet-qemu.sh.
+# lib/linkdown-lib.sh, shared with the sshd start and sweep link-down parts.
 source "$DIR/test/integration/lib/linkdown-lib.sh"
 ld_setup "$ARCH" "$TMP"
 
 if [[ "$LD_HAVE_XLD" -eq 0 && "$LD_HAVE_QMP" -eq 0 ]]; then
-  echo "SKIP: link-down tests need the QEMU x-link-down patch OR python3 qemu.qmp for QMP set_link (have neither) -- see local/docs/handoff-qemu-linkdown-optionA.md"
+  echo "SKIP: link-down tests need the QEMU x-link-down patch OR the pool CLI's QMP (axlvmpool qmp) for set_link (have neither) -- see scripts/qemu-patches/0002-virtio-net-add-x-link-down-property.patch"
   echo "SKIP: AUTO link-up preference (no link-down mechanism available)"
   echo "SKIP: firmware-all-down wording (no link-down mechanism available)"
 else

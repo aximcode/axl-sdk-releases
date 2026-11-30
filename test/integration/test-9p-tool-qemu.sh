@@ -66,7 +66,7 @@ P9_PORT=$(test_port 0)
 P9_PID=0
 python3 "$(dirname "$0")/p9-server.py" "$P9_PORT" &
 P9_PID=$!
-trap 'test_cleanup; [[ $P9_PID -gt 0 ]] && kill $P9_PID 2>/dev/null || true' EXIT
+axl_trap_exit 'test_cleanup; [[ $P9_PID -gt 0 ]] && kill $P9_PID 2>/dev/null || true'
 
 # The guest's commands live in test-9p-tool-qemu.nsh (%1 = the 9P port),
 # its files named relatively. Booted, test_use_nsh appends the reset -s.

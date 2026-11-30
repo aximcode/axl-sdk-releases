@@ -52,7 +52,7 @@ HOST_SERVER_PID=$!
 python3 "$(dirname "$0")/host-server.py" "$PLAIN_PORT" \
     --redirect-base "https://10.0.2.2:$HOST_PORT" &
 PLAIN_SERVER_PID=$!
-trap 'test_cleanup; [[ $HOST_SERVER_PID -gt 0 ]] && kill $HOST_SERVER_PID 2>/dev/null; [[ $PLAIN_SERVER_PID -gt 0 ]] && kill $PLAIN_SERVER_PID 2>/dev/null; rm -rf "$CERT_DIR"' EXIT
+axl_trap_exit 'test_cleanup; [[ $HOST_SERVER_PID -gt 0 ]] && kill $HOST_SERVER_PID 2>/dev/null; [[ $PLAIN_SERVER_PID -gt 0 ]] && kill $PLAIN_SERVER_PID 2>/dev/null; rm -rf "$CERT_DIR"'
 sleep 1
 echo "  Host HTTPS server PID: $HOST_SERVER_PID, port: $HOST_PORT"
 echo "  Host plain redirector PID: $PLAIN_SERVER_PID, port: $PLAIN_PORT"

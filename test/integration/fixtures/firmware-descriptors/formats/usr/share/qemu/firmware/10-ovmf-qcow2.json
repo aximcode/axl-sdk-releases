@@ -1,0 +1,28 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "mode": "split",
+        "executable": {
+            "filename": "/fw/q_CODE.fd",
+            "format": "qcow2"
+        },
+        "nvram-template": {
+            "filename": "/fw/q_VARS.fd",
+            "format": "qcow2"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "x86_64",
+            "machines": [
+                "pc-q35-*"
+            ]
+        }
+    ],
+    "features": [],
+    "tags": []
+}

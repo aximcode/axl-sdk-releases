@@ -73,7 +73,7 @@ http_boot() {
         sleep 1
         echo "  Host HTTP server PID: $HOST_SERVER_PID, port: $HOST_SERVER_PORT"
     fi
-    trap 'test_cleanup; [[ $HOST_SERVER_PID -gt 0 ]] && kill $HOST_SERVER_PID 2>/dev/null; [[ $HOST_TLS_PID -gt 0 ]] && kill $HOST_TLS_PID 2>/dev/null; [[ -n "$CERT_DIR" ]] && rm -rf "$CERT_DIR"; true' EXIT
+    axl_trap_exit 'test_cleanup; [[ $HOST_SERVER_PID -gt 0 ]] && kill $HOST_SERVER_PID 2>/dev/null; [[ $HOST_TLS_PID -gt 0 ]] && kill $HOST_TLS_PID 2>/dev/null; [[ -n "$CERT_DIR" ]] && rm -rf "$CERT_DIR"; true'
 
     # Boot QEMU with networking and port forwarding
     test_build_qemu_cmd

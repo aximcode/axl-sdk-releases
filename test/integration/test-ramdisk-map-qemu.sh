@@ -42,6 +42,8 @@
 #
 # Usage: ./test/integration/test-ramdisk-map-qemu.sh [--arch X64|AARCH64]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 ARCH="X64"
@@ -65,7 +67,7 @@ MKRD="$("$PROJECT_DIR/scripts/build-prefix.sh" --abs "$NATIVE")/tools/mkrd.efi"
 "$PROJECT_DIR/scripts/axl-build.sh" ARCH="$NATIVE" tools >/dev/null 2>&1 || true
 [[ -f "$MKRD" ]] || { echo "ERROR: $MKRD not built"; exit 1; }
 
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); axl_trap_exit 'rm -rf "$TMP"'
 NSH="$TMP/startup.nsh"
 LOG="$TMP/serial.log"
 # NB: avoid "-r" / "()" in echo markers — the shell's echo treats a bare

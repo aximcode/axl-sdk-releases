@@ -23,13 +23,15 @@
 #
 # Usage: ./test/integration/test-flag-parity-gate.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 GATE_REL="scripts/check-flag-parity.py"
 
-WORK="$(mktemp -d -t axl-paritygate.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-paritygate.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
@@ -72,7 +74,7 @@ expect_fail() {
     else
         fail "$1 (rc=$rc)"
         echo "      want line: $3"
-        sed 's/^/      got: /' <<< "$out" | head -8
+        head -8 <<< "$out" | sed 's/^/      got: /'
     fi
 }
 
@@ -85,7 +87,7 @@ if [[ $rc -eq 0 && "$out" == "$want" ]]; then
 else
     fail "clean tree (rc=$rc) -- every negative below is meaningless"
     echo "      want: $want"
-    sed 's/^/      got:  /' <<< "$out" | head -8
+    head -8 <<< "$out" | sed 's/^/      got:  /'
 fi
 
 echo

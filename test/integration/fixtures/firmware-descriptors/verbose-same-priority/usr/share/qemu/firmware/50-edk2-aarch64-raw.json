@@ -1,0 +1,28 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "mode": "split",
+        "executable": {
+            "filename": "/fw/silent-code.raw",
+            "format": "raw"
+        },
+        "nvram-template": {
+            "filename": "/fw/silent-vars.raw",
+            "format": "raw"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "aarch64",
+            "machines": [
+                "virt-*"
+            ]
+        }
+    ],
+    "features": [],
+    "tags": []
+}

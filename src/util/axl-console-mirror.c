@@ -110,18 +110,26 @@ axl_console_mirror_install(const AxlConsoleMirrorConfig *cfg, AxlConsoleMirror *
     return AXL_OK;
 }
 
-void
+int
 axl_console_mirror_uninstall(AxlConsoleMirror *m)
 {
-    if (m == NULL || g_mirror != m) {
-        return;
+    if (m == NULL) {
+        return AXL_OK;
+    }
+    if (g_mirror != m) {
+        return AXL_INVALID;
     }
     /* Tap first: it holds the encoder's ops context and keeps reporting until it is
-       uninstalled, so freeing the encoder before it would be a use-after-free. */
-    axl_console_tap_uninstall(m->tap);
+       uninstalled, so freeing the encoder before it would be a use-after-free. A
+       tap that refuses (a key notify is dispatching) leaves everything in place. */
+    int rc = axl_console_tap_uninstall(m->tap);
+    if (rc != AXL_OK) {
+        return rc;
+    }
     axl_console_vt_enc_free(m->enc);
     g_mirror = NULL;
     axl_free(m);
+    return AXL_OK;
 }
 
 int

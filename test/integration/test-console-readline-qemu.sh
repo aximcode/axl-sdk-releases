@@ -1,7 +1,10 @@
 #!/bin/bash
-# test-meta: arch=both needs=socat est=15 local-only=0 guest=none
-# guest=none: it types over --serial-socket into a --background guest; a
-#   leased guest takes no typed serial input.
+# test-meta: arch=both needs=socat est=15 local-only=0 guest=plain
+# guest=plain (2026-11-29): it types over --serial-socket into a --background
+#   app run, which run-qemu.sh's pooled --background serves (since 2026-11-14:
+#   the console handed to a Shell, the socket's bytes typed into the guest's
+#   serial input). Its header said a lease takes no typed input long after it
+#   did.
 # arch=both since 2026-08-19: verified passing on AARCH64 unchanged -- it already
 # printed 'PASS (AARCH64)', so the arch support was there and only the test-meta
 # said otherwise.
@@ -47,6 +50,8 @@
 #
 # Requires: socat, a staged SDK at out/ (from scripts/install.sh).
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 ARCH="X64"
@@ -84,7 +89,7 @@ cleanup() {
     exec 9>&- 2>/dev/null || true
     rm -rf "$TMP"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 if ! command -v socat >/dev/null 2>&1; then
     echo "ERROR: socat is required for this test" >&2; exit 2

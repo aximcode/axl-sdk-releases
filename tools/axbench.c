@@ -123,6 +123,7 @@ check_interrupt(void)
     axl_yield();   /* polls the shell break flag; sets the interrupted flag */
     if (axl_interrupted()) {
         progress("\r\n[axbench] interrupted (Ctrl-C) - aborting cleanly\r\n");
+        axl_signal_reraise();   /* the Ctrl-C ended the run: stop a calling script */
         axl_exit(130);
     }
 }

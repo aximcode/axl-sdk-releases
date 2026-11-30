@@ -44,7 +44,7 @@ source "$SCRIPT_DIR/common-test.sh"
 set +e
 set -uo pipefail
 
-WORK="$(mktemp -d -t axl-insec.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-insec.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 check() { if [[ "$1" -eq 0 ]]; then test_host_pass "$2"; else test_host_fail "$2"; fi; return 0; }
 
 # A curl that logs its arguments and serves files from a local release dir, so

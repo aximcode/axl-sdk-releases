@@ -1,7 +1,5 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=30 local-only=0 builds=vmedia,sshd guest=none
-# guest=none: its driver publishes AXLVM: as a copy of fs0:\vm\, and on a
-#   leased guest fs0: is not the test's disk.
+# test-meta: arch=both needs= est=7 local-only=0 builds=vmedia,sshd guest=standard
 # test-vmedia-reads-qemu.sh -- AXL reads files in chunks of at most 64 KB, so
 # media that corrupts LARGER single reads cannot spoil what AXL reads.
 #
@@ -11,7 +9,8 @@
 # correct 5 times in 5; a local USB copy and a RAM disk never failed.
 #
 # vmedia-fs-driver.efi reproduces that deterministically: it publishes AXLVM:,
-# a copy of fs0:\vm\, and inverts the byte in the MIDDLE of a file whenever a
+# a copy of the vm\ directory beside it (its own run's: fs0:\vm\ booted, the
+# lease's directory's pooled), and inverts the byte in the MIDDLE of a file whenever a
 # single Read of more than 64 KB covers it, printing one `VMFS: corrupted ...`
 # line each time.
 #
@@ -148,32 +147,9 @@ test_add_efi "$SSHD" "vm/sshd.efi"
 test_add_efi "$BLOB" "vm/ioerr-blob.bin"
 test_add_efi "$BIG_DRV" "vm/ioerr-drv.efi"
 
-{
-    echo "@echo -off"
-    echo "fs0:"
-    echo "cd \\"
-    echo "load fs0:\\vmedia-fs-driver.efi"
-    echo "echo SHA_BEGIN"
-    echo "vmedia-check.efi sha AXLVM:\\blob.bin"
-    echo "echo SHA_END"
-    echo "echo DRV_BEGIN"
-    echo "vmedia-check.efi load AXLVM:\\big-drv.efi"
-    echo "echo DRV_END"
-    echo "echo TOOL_BEGIN"
-    echo "AXLVM:\\sshd.efi --version"
-    echo "echo TOOL_END"
-    echo "echo RE_BEGIN"
-    echo "vmedia-check.efi readerr AXLVM:\\ioerr-blob.bin"
-    echo "echo RE_END"
-    echo "echo FR_BEGIN"
-    echo "vmedia-check.efi fread AXLVM:\\ioerr-blob.bin"
-    echo "echo FR_END"
-    echo "echo RF_BEGIN"
-    echo "vmedia-check.efi refuse AXLVM:\\ioerr-drv.efi"
-    echo "echo RF_END"
-    echo "echo VM_DONE"
-    echo "reset -s"
-} | test_set_startup
+# The commands: test-vmedia-reads-qemu.nsh, run from the directory holding
+# the staged files (fs0:\ booted, the lease's directory pooled).
+test_use_nsh
 
 test_build_image
 

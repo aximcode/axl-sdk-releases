@@ -1,0 +1,99 @@
+# which-gates parity corpus (harness/test_runner_select_gates.py): each line
+# is one invocation of scripts/which-gates.sh, `LOCALES | ARGS`, run by the
+# pre-port bash and by the shim in each LC_ALL named, and compared byte for
+# byte (stdout, stderr, status). ARGS are shell words (shlex). Every routing
+# arm is here at least once, in both renderings where the prose differs.
+# The prose of a source path asks symbol-estimate.py (~15 s a run), so those
+# run in C only: the locale moves ORDER, which the multi-path rows cover.
+#
+# options, refusals
+C | --help
+C | -h
+C | --bogus
+C | --files
+C | --porcelain --files
+C | no-such-ref
+C | HEAD no-such-ref
+C | no-such-ref --porcelain --files scripts/lint.sh
+C | --files ""
+C,en_US.UTF-8 | --files ./src/loop/README.md src/loop/README.md ./src/loop/README.md
+# the library, public headers, the qloop arm
+C | --porcelain --files src/data/axl-str.c
+C | --files src/data/axl-str.c
+C | --porcelain --files src/loop/axl-loop.c
+C | --files src/loop/axl-loop.c
+C | --porcelain --files src/net/axl-ssh-server.c
+C | --porcelain --files src/backend/axl-backend.h
+C | --porcelain --files src/util/axl-time.c
+C | --porcelain --files src/data/README.md
+C | --files src/data/README.md
+C | --porcelain --files include/axl/axl-str.h
+C | --files include/axl/axl-cxx.hpp
+C | --porcelain --files include/uefi/axl-uefi-extra.h
+# tools: a tool's cases, the agent, a tool no pytest file runs
+C | --porcelain --files tools/grep.c
+C | --files tools/grep.c
+C | --porcelain --files tools/agent.c
+C | --porcelain --files tools/mkrd.c
+# unit tests
+C | --porcelain --files test/unit/axl-test-mem.c
+C | --porcelain --files test/unit/axl-test.h
+# test infrastructure (S1, S2), a fixture source, the pool
+C | --porcelain --files test/integration/test-tools-qemu.sh
+C | --files test/integration/test-tools-qemu.sh
+C | --porcelain --files test/integration/lib/discover.sh
+C | --files test/integration/lib/run-one.sh
+C | --porcelain --files test/integration/common-test.sh
+C | --porcelain --files test/integration/volume-map-test.c
+C | --files test/integration/volume-map-test.c
+C | --porcelain --files test/pool/classes.toml
+# the pytest framework, a pytest file, its prose
+C | --porcelain --files test/integration/py/axltest/plugin.py
+C | --files test/integration/py/axltest/plugin.py
+C | --porcelain --files test/integration/py/tools/test_tools.py
+C | --porcelain --files test/integration/py/README.md
+# docs: a guide Sphinx includes, one it does not, Sphinx itself
+C | --porcelain --files docs/AXL-Design.md
+C | --files docs/ROADMAP.md
+C | --files docs/AXL-Test-Runner-Port-Design.md
+C | --porcelain --files docs/sphinx/conf.py
+C | --files docs/sphinx/index.rst
+# the build, the gate registration, vendored and example CMake
+C | --porcelain --files cmake/AxlIntegrationTests.cmake.in
+C | --porcelain --files cmake/AxlImages.cmake
+C | --files CMakeLists.txt
+C | --porcelain --files sdk/CMakeLists.txt
+C | --files sdk/examples/hello.c
+C | --porcelain --files sdk/examples/CMakeLists.txt
+C | --porcelain --files deps/mbedtls/CMakeLists.txt
+C | --porcelain --files deps/mbedtls
+C | --porcelain --files test/fuzz/CMakeLists.txt
+# scripts: gates' own implementations, lint, docs, shell, python
+C | --porcelain --files scripts/verify.sh
+C | --files scripts/which-gates.sh
+C | --porcelain --files scripts/lint.sh
+C | --files scripts/build-docs.sh
+C | --porcelain --files scripts/check-cxx-entry.sh
+C | --files scripts/check-test-est.py
+C | --porcelain --files scripts/compile-like.py
+C | --porcelain --files scripts/size-gate-inputs.sh
+C | --files scripts/axl-cc
+C | --porcelain --files packaging/install.sh
+C | --porcelain --files scripts/qloop-verdict.sh
+C | --files scripts/run-qemu.sh
+C | --porcelain --files .clang-tidy
+# release, CI, prose, a path that is not there
+C | --files .github/workflows/ci.yml
+C | --files README.md
+C | --files CHANGELOG.md
+C | --files VERSION
+C | --porcelain --files CLAUDE.md
+C | --porcelain --files no/such/file.c
+C | --files src/net/no-such-file.c
+# several at once: order (the locale), the union, both footer notes
+C,en_US.UTF-8 | --files CHANGELOG.md .github/workflows/ci.yml VERSION
+C,en_US.UTF-8 | --porcelain --files CHANGELOG.md .github/workflows/ci.yml u10.sh u1.sh
+C,en_US.UTF-8 | --porcelain --files tools/grep.c tools/mkrd.c src/loop/axl-loop.c include/axl/axl-str.h docs/sphinx/index.rst
+C,en_US.UTF-8 | --files scripts/lint.sh scripts/check-cxx-entry.sh docs/AXL-Design.md test/integration/lib/run-one.sh no/such.c
+C,en_US.UTF-8 | --porcelain --files test/integration/test-tools-qemu.sh test/integration/test-gate-scoping-selftest.sh scripts/axl-common.sh
+C,en_US.UTF-8 | --porcelain --files src/loop/README.md src/net/axl-ssh-server.c deps/mbedtls

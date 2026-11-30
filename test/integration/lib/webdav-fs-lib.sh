@@ -46,40 +46,30 @@ declare -A _NATIVE_ARCH_MAP=([X64]=x64 [AARCH64]=aa64)
 _native_arch="${_NATIVE_ARCH_MAP[$TEST_ARCH]:-x64}"
 test_add_efi "$(test_build_dir "$_native_arch")/AxlTestNet.efi"
 
-cat << 'NSHEOF' | test_set_startup
-@echo -off
-fs0:
-cd \
-echo Connecting drivers...
-connect -r
-stall 1000000
-echo Configuring network via DHCP...
-ifconfig -s eth0 dhcp
-stall 3000000
-echo Starting WebDAV file server...
-AxlTestNet.efi serve-davfs
-NSHEOF
+source "$(dirname "$0")/lib/webdav-disk.sh"
+webdav_use_nsh
 
 # A collection that cannot be removed whole: the read-only file in it
 # refuses deletion, which is how a replaced destination's leftover is made.
-mkdir -p "$TEST_STAGING/davroot/lockcol"
-printf 'locked\n' > "$TEST_STAGING/davroot/lockcol/ro.txt"
+mkdir -p "$DAV_STAGING/davroot/lockcol"
+printf 'locked\n' > "$DAV_STAGING/davroot/lockcol/ro.txt"
 # A read-only file a PUT may not replace (403), and two files shaped like a
 # PUT's temp but belonging to no live PUT -- a power loss's leftovers, which
 # are ordinary files: ~AP00001.TMP is deleted by the test, ~AP00002.TMP is
 # the control for the final on-disk check.
-printf 'read only\n' > "$TEST_STAGING/davroot/rofile.txt"
+printf 'read only\n' > "$DAV_STAGING/davroot/rofile.txt"
 if [[ "${WEBDAV_STALE_TEMP1:-0}" == 1 ]]; then
-    printf 'stale\n' > "$TEST_STAGING/davroot/~AP00001.TMP"
+    printf 'stale\n' > "$DAV_STAGING/davroot/~AP00001.TMP"
 fi
-printf 'stale\n' > "$TEST_STAGING/davroot/~AP00002.TMP"
+printf 'stale\n' > "$DAV_STAGING/davroot/~AP00002.TMP"
 # A directory larger than the 256 entries PROPFIND once held on its stack.
-mkdir -p "$TEST_STAGING/davroot/many"
-for i in $(seq 1 300); do : > "$TEST_STAGING/davroot/many/f$i.txt"; done
+mkdir -p "$DAV_STAGING/davroot/many"
+for i in $(seq 1 300); do : > "$DAV_STAGING/davroot/many/f$i.txt"; done
 
 test_build_image
-if ! mattrib -i "$TEST_DISK" +r ::/davroot/lockcol/ro.txt \
-    || ! mattrib -i "$TEST_DISK" +r ::/davroot/rofile.txt; then
+webdav_disk
+if ! mattrib -i "$TEST_DISK2" +r ::/davroot/lockcol/ro.txt \
+    || ! mattrib -i "$TEST_DISK2" +r ::/davroot/rofile.txt; then
     echo "FAIL: cannot set the read-only attribute on the staged files"
     exit 1
 fi
@@ -98,6 +88,7 @@ if ! test_wait_boot "READY" 60; then
     tail -20 "$TEST_CLEAN_LOG"
     exit 1
 fi
+webdav_volume
 echo "  Server ready"
 # READY is printed once every server listens; the first answer is the proof.
 for ((i = 0; i < 50; i++)); do
@@ -225,10 +216,8 @@ webdav_finish() {
     # 18b) No PUT left a temp on the volume. Read the disk itself once the guest
     #     is down. The staged ~AP00002.TMP is the control -- the listing must see
     #     it, or it sees nothing.
-    kill "$TEST_QEMU_PID" 2>/dev/null || true
-    wait "$TEST_QEMU_PID" 2>/dev/null || true
-    TEST_QEMU_PID=0
-    left=$(mdir -i "$TEST_DISK" -/ -b ::/davroot 2>/dev/null | grep -E '/~AP[0-9A-F]{5}\.TMP$' || true)
+    test_release_disk2
+    left=$(mdir -i "$TEST_DISK2" -/ -b ::/davroot 2>/dev/null | grep -E '/~AP[0-9A-F]{5}\.TMP$' || true)
     [[ "$left" == "::/davroot/~AP00002.TMP" ]] \
         && pass "no PUT temp left on the volume (only the staged stale one)" \
         || fail "PUT temps on the volume: '$(tr '\n' ' ' <<< "$left")' (want only ::/davroot/~AP00002.TMP)"

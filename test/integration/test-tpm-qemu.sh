@@ -1,9 +1,11 @@
 #!/bin/bash
-# test-meta: arch=x64 needs=swtpm est=21 local-only=0 guest=none
-# guest=none: its TPM is a swtpm process this test starts per run (a
-#   -chardev socket at a per-run path): a pooled guest's TPM would need a
-#   swtpm the pool starts with the class and restores with the snapshot --
-#   the TPM's state lives in swtpm, outside the guest's -- which it has not.
+# test-meta: arch=x64 needs=swtpm est=21 local-only=0 guest=tpm
+# guest=tpm (2026-11-30): the pool's TPM class (axlvmpool DESIGN §11 item 53),
+#   a swtpm TPM 2.0 whose state the guest's snapshot carries; run-qemu.sh
+#   --tpm-state runs on it (its own swtpm when booted). The two-run EK check
+#   means, leased, that a restored guest meets the same TPM (the second run
+#   restores the lease's snapshot), and booted, that a TPM power-cycle on one
+#   state directory keeps its seeds (run-qemu.sh starts a new swtpm each run).
 # test-tpm-qemu.sh — axl_tpm_* against a swtpm-backed TPM 2.0.
 #
 # Auxiliary single-binary test (opt-out of the test-axl.sh ratchet).
@@ -22,6 +24,8 @@
 #
 # Usage: ./test/integration/test-tpm-qemu.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,7 +36,9 @@ export TEST_SKIP_RATCHET=1
 EFI="$("$PROJECT_DIR/scripts/build-prefix.sh" --abs x64)/AxlTestPlatform.efi"
 "$PROJECT_DIR/scripts/axl-build.sh" ARCH=x64 tests 2>&1 | tail -1
 
+# Where run-qemu.sh --tpm looks: SWTPM, then PATH, then /usr/bin/swtpm.
 SWTPM="${SWTPM:-$(command -v swtpm || true)}"
+[[ -n "$SWTPM" || ! -x /usr/bin/swtpm ]] || SWTPM=/usr/bin/swtpm
 if [[ -z "$SWTPM" ]]; then
     echo "SKIP: swtpm not found (install swtpm, or set SWTPM=/path/to/swtpm)"
     exit 0
@@ -40,67 +46,39 @@ fi
 
 WORK="$(mktemp -d)"
 STATE="$WORK/state"        # persistent TPM state (shared across both boots)
-SOCK="$WORK/swtpm.sock"
-SWLOG="$WORK/swtpm.log"
 LOG="$WORK/qemu.log"
 mkdir -p "$STATE"
+axl_trap_exit 'rm -rf "$WORK"'
 
-cleanup() {
-    [[ -n "${SWPID:-}" ]] && kill "$SWPID" 2>/dev/null || true
-    rm -rf "$WORK"
-}
-trap cleanup EXIT
-
-# Start a fresh socket-backed swtpm on the shared state dir. A second
-# swtpm on the same dir reloads the persisted Endorsement Primary Seed,
-# so the EK it derives is identical — which is exactly the cross-boot
-# stability the test asserts.
-start_swtpm() {
-    "$SWTPM" socket \
-        --tpmstate "dir=$STATE" \
-        --ctrl "type=unixio,path=$SOCK" \
-        --tpm2 \
-        --flags startup-clear \
-        --log "file=$SWLOG,level=1" &
-    SWPID=$!
-    for _ in $(seq 1 100); do
-        [[ -S "$SOCK" ]] && return 0
-        if ! kill -0 "$SWPID" 2>/dev/null; then
-            echo "ERROR: swtpm exited before creating its socket:"
-            cat "$SWLOG" 2>/dev/null || true
-            exit 1
-        fi
-        sleep 0.05
-    done
-    echo "ERROR: swtpm did not create $SOCK in time"; exit 1
-}
-
-stop_swtpm() {
-    [[ -n "${SWPID:-}" ]] && kill "$SWPID" 2>/dev/null || true
-    wait "$SWPID" 2>/dev/null || true
-    SWPID=""
-    rm -f "$SOCK"
-}
-
-# Run AxlTestPlatform with the TPM wired in; its test_tpm takes the
-# present branch (GetCapability + EK read). Run twice against the SAME
-# swtpm state to prove the EK is stable across boots. The EK read derives
-# a primary in the endorsement hierarchy, which on a TCG-emulated CPU is
-# slower than the capability query — hence the generous timeout.
+# Run AxlTestPlatform with a TPM (run-qemu.sh --tpm-state: booted, a swtpm of
+# its own on STATE, which a second swtpm on the same directory reloads with
+# the persisted Endorsement Primary Seed, so the EK it derives is identical;
+# leased, the lease's TPM, the snapshot's in every run). Its test_tpm takes
+# the present branch (GetCapability + EK read). Run twice, to prove the EK is
+# stable across boots. The EK read derives a primary in the endorsement
+# hierarchy, which on a TCG-emulated CPU is slower than the capability query
+# -- hence the generous timeout.
 LOG2="$WORK/qemu2.log"
 
+# Each run's mode (pooled, or a boot: fg) from its TIMING line -- the runner's
+# timing log when it keeps one, else one of this test's own.
+TLOG="${AXL_TEST_TIMING_LOG:-$WORK/timing.log}"
+export AXL_TEST_TIMING_LOG="$TLOG"
+: >> "$TLOG"
 run_once() {
-    local out="$1"
+    local out="$1" off seg
+    off=$(stat -c %s "$TLOG")
     timeout 200s "$PROJECT_DIR/scripts/run-qemu.sh" --timeout 170 \
-        --qemu-arg -chardev --qemu-arg "socket,id=axl_tpmsock,path=$SOCK" \
-        --qemu-arg -tpmdev --qemu-arg "emulator,id=axl_tpm,chardev=axl_tpmsock" \
-        --qemu-arg -device --qemu-arg "tpm-tis,tpmdev=axl_tpm" \
-        "$EFI" > "$out" 2>&1 || true
+        --tpm-state "$STATE" "$EFI" > "$out" 2>&1 || true
+    seg=$(tail -c "+$(( off + 1 ))" "$TLOG")
+    RUN_MODE=none
+    if [[ "$seg" =~ TIMING:\ run-qemu\ mode=([a-z]+) ]]; then RUN_MODE="${BASH_REMATCH[1]}"; fi
 }
 
-# Boot 1, then a full TPM power-cycle (new swtpm, same state dir), boot 2.
-start_swtpm; run_once "$LOG";  stop_swtpm
-start_swtpm; run_once "$LOG2"; stop_swtpm
+# Boot 1, then a full TPM power-cycle (a new swtpm, the same state dir) --
+# or, leased, a restore of the same snapshot -- and boot 2.
+run_once "$LOG"; MODE1="$RUN_MODE"
+run_once "$LOG2"; MODE2="$RUN_MODE"
 grep -iE "tpm:|EK-PUB|EXCEPTION" "$LOG" || true
 
 fail=0
@@ -123,7 +101,14 @@ for line in "${expect[@]}"; do
         || { echo "  MISS: PASS: $line"; fail=1; }
 done
 
-# Acceptance: two boots against the same swtpm return identical EK bytes.
+# The two runs on the same TPM: both leased (the snapshot's) or both booted
+# (swtpm on STATE). One of each -- a pool failure that booted the second --
+# compares two TPMs, whose EKs differ by construction.
+if [[ "$MODE1" != "$MODE2" ]]; then
+    echo "  HIT: the two runs ran apart (mode=$MODE1, then mode=$MODE2): a lease's TPM and a booted swtpm's are different TPMs"
+    fail=1
+fi
+# Acceptance: two boots against the same TPM return identical EK bytes.
 ek1=$( { grep -oE "EK-PUB:[0-9]+:[0-9a-f]+" "$LOG"  || true; } | head -1)
 ek2=$( { grep -oE "EK-PUB:[0-9]+:[0-9a-f]+" "$LOG2" || true; } | head -1)
 if [[ -z "$ek1" ]]; then
@@ -131,7 +116,7 @@ if [[ -z "$ek1" ]]; then
 elif [[ "$ek1" != "$ek2" ]]; then
     echo "  HIT: EK differs across boots ('$ek1' vs '$ek2')"; fail=1
 else
-    echo "  PASS: EK identical across two boots ($ek1)"
+    echo "  PASS: EK identical across two runs, both mode=$MODE1 ($ek1)"
 fi
 
 # No tpm failures, and the absent branch must NOT have run (TPM detected).

@@ -36,6 +36,8 @@
 # validated here; AArch64 AAVMF is not yet validated for shell piping (matching
 # test-shell-pipe.sh's scope).
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -87,7 +89,7 @@ for req in grep hexdump cat sed clip paste; do
     [[ -f "$TOOLS/$req.efi" ]] || { echo "ERROR: $req.efi not built"; exit 1; }
 done
 
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); axl_trap_exit 'rm -rf "$TMP"'
 NSH="$TMP/startup.nsh"
 LOG="$TMP/serial.log"
 

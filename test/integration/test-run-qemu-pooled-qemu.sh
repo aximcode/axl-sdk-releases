@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=40 local-only=0 builds=sha256sum guest=plain
+# test-meta: arch=both needs= est=42 local-only=0 builds=sha256sum,net-latency-selftest guest=plain
 # test-run-qemu-pooled-qemu.sh -- scripts/run-qemu.sh's pooled mode on a REAL
 # leased guest (design §6.9; test-run-qemu-pooled.sh pins the rest host-only).
 #
@@ -19,14 +19,22 @@
 #     file, then an `echo`, which sets no status): it RAN -- the agent reads a
 #     script whose last status is 0xE as "not run", which made such a call
 #     boot instead -- with the output a boot prints;
+#   - --hostfwd auto:7777, foreground and --background (a second run in the
+#     lease): the host reaches the guest's echo server through the port the
+#     run said (lib/tcp-rtt.py), and the first run's port is forwarded by no
+#     QEMU once the second has started (on a lease, its restore dropped it);
+#   - a fixed host port another process holds: the refusal a boot reports;
 #   - each run says how it ran: `mode=pooled` leased, `mode=fg` booted.
 #
 # Usage: ./test/integration/test-run-qemu-pooled-qemu.sh [--arch X64|AARCH64]
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
+source "$PROJECT_DIR/scripts/axl-common.sh"   # axl_alloc_host_port
 export TEST_SKIP_RATCHET=1
 
 ARCH="X64"
@@ -55,14 +63,15 @@ same() {   # same NAME GOT WANT
 }
 
 WORK="$(mktemp -d -t axl-rqpq.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
-if ! "$PROJECT_DIR/scripts/axl-build.sh" ARCH="$NATIVE" sha256sum > "$WORK/build.log" 2>&1; then
-    echo "  FAIL: sha256sum did not build (ARCH=$NATIVE)"
+if ! "$PROJECT_DIR/scripts/axl-build.sh" ARCH="$NATIVE" sha256sum net-latency-selftest > "$WORK/build.log" 2>&1; then
+    echo "  FAIL: sha256sum and net-latency-selftest did not build (ARCH=$NATIVE)"
     tail -20 "$WORK/build.log"
     exit 1
 fi
 TOOL="$("$PROJECT_DIR/scripts/build-prefix.sh" --abs "$NATIVE")/tools/sha256sum.efi"
+NETLAT="$("$PROJECT_DIR/scripts/build-prefix.sh" --abs "$NATIVE")/net-latency-selftest.efi"
 printf 'pooled run-qemu.sh\n' > "$WORK/data.txt"
 DIGEST=$(sha256sum "$WORK/data.txt" | cut -d' ' -f1)
 
@@ -145,6 +154,104 @@ same "a --nsh without fs0: the output a boot prints (no current directory there)
 same "a --nsh whose last status is 0xE: the output a boot prints" \
     "$(cat "$WORK/notfound.out")" "$(cat "$WORK/notfound-b.out")"
 same "...which ran to its last line" "$(grep -cx 'after-not-found' "$WORK/notfound.out")" "1"
+
+echo "=== --hostfwd: the host reaches the guest's server through the forward ==="
+# net-latency-selftest.efi `always async 7777`: a line echo server on guest
+# port 7777 that serves ONE connection, printing LATENCY-READY once it listens
+# and LATENCY-DONE once its client quits; lib/tcp-rtt.py is that client.
+# rtt PORT: a few round trips through host port PORT. The forward's host side
+# accepts at once; a guest whose network is not up yet answers nothing, so
+# each reply is waited for up to 90 s (the connection reaches the server once
+# it listens) -- never retried then, as the server serves ONE connection. Only
+# a guest that REFUSED it (up, not listening yet: the echo comes back empty,
+# or reset) is tried again.
+rtt() {
+    local out="" end=$(( SECONDS + 150 ))
+    [[ "$1" =~ ^[1-9][0-9]*$ ]] || { echo "no port"; return; }
+    # Bounded as a whole: a port nothing listens on (no forward) refuses
+    # every attempt, for --connect-timeout each.
+    while (( SECONDS < end )); do
+        out=$(python3 "$SCRIPT_DIR/lib/tcp-rtt.py" 127.0.0.1 "$1" --count 5 --connect-timeout 10 \
+                  --io-timeout 90 2>&1) && break
+        [[ "$out" == *"was b''"* || "$out" == *"cannot connect"* || "$out" == *ConnectionResetError* ]] || break
+        sleep 1
+    done
+    sed -E 's/ median_ms=.*//' <<< "$out"
+}
+# qemu_listens PORT: how many QEMU processes listen on host port PORT.
+qemu_listens() { ss -Hltnp "sport = :$1" 2>/dev/null | grep -c 'qemu-system'; }
+# A foreground run: the port said on stderr before the guest's server starts,
+# the run's output after it ends (read as it is written).
+AXL_TEST_TIMING_LOG="$WORK/fwfg.timing" timeout 120 "$PROJECT_DIR/scripts/run-qemu.sh" \
+    --arch "$ARCH" --timeout 60 --net --hostfwd auto:7777 "$NETLAT" always async 7777 \
+    > "$WORK/fwfg.out" 2>&1 &
+FWFG=$!
+P1=""
+for (( k = 0; k < 600; k++ )); do
+    P1=$(sed -n 's/^\[run-qemu\] HOSTFWD_7777=//p' "$WORK/fwfg.out")
+    [[ -z "$P1" ]] || break
+    kill -0 "$FWFG" 2>/dev/null || break
+    sleep 0.1
+done
+same "a foreground run: the round trips through its auto port" "$(rtt "${P1:-0}")" "RTT n=5"
+wait "$FWFG"
+same "...the run ended 0 when its server did, ran $MODE" \
+    "$?|$(grep -c '^LATENCY-DONE period=' "$WORK/fwfg.out")|$(how fwfg)" "0|1|$MODE"
+[[ -n "${AXL_TEST_TIMING_LOG:-}" ]] && cat "$WORK/fwfg.timing" >> "$AXL_TEST_TIMING_LOG"
+# The first run's port kept from the allocator from here (its own claim went
+# with it): the next run must not draw it, or the check that no QEMU forwards
+# it any more would read the next run's forward.
+if [[ "$P1" =~ ^[0-9]+$ ]]; then
+    exec {P1FD}>"$AXL_PORT_LOCK_DIR/$P1.lock"
+    flock -n "$P1FD" || true
+fi
+# A --background run after it (on a lease, the second run of the lease: its
+# restore drops the first run's forward).
+printf '@echo -off\r\nnet-latency-selftest.efi always async 7777\r\n' > "$WORK/fwbg.nsh"
+AXL_TEST_TIMING_LOG="$WORK/fwbg.timing" timeout 120 "$PROJECT_DIR/scripts/run-qemu.sh" \
+    --arch "$ARCH" --background --timeout 120 --net --hostfwd auto:7777 --nsh "$WORK/fwbg.nsh" \
+    "$NETLAT" > "$WORK/fwbg.out" 2>&1
+BGQ=$(sed -n 's/^QEMU_PID=//p' "$WORK/fwbg.out")
+BGS=$(sed -n 's/^SERIAL_LOG=//p' "$WORK/fwbg.out")
+P2=$(sed -n 's/^HOSTFWD_7777=//p' "$WORK/fwbg.out")
+for (( k = 0; k < 600; k++ )); do
+    grep -aq 'LATENCY-READY' "$BGS" 2>/dev/null && break
+    kill -0 "${BGQ:-0}" 2>/dev/null || break
+    sleep 0.1
+done
+same "a --background run: HOSTFWD_7777= beside QEMU_PID=, the server up" \
+    "$([[ "$P2" =~ ^[0-9]+$ ]] && echo port)|$([[ -n "$BGQ" ]] && echo pid)|$(grep -ac 'LATENCY-READY mode=always' "$BGS" 2>/dev/null)" \
+    "port|pid|1"
+same "...a QEMU listens on its port (a control for the check below)" "$(qemu_listens "${P2:-0}")" "1"
+same "...and the first run's port is forwarded by no QEMU any more" "$(qemu_listens "${P1:-0}")" "0"
+[[ -n "${P1FD:-}" ]] && exec {P1FD}>&-   # its job done
+same "...the round trips through its port" "$(rtt "${P2:-0}")" "RTT n=5"
+for (( k = 0; k < 100; k++ )); do
+    grep -aq '^LATENCY-DONE' "$BGS" 2>/dev/null && break
+    sleep 0.1
+done
+same "...its server done" "$(grep -ac '^LATENCY-DONE period=' "$BGS" 2>/dev/null)" "1"
+[[ -n "$BGQ" ]] && kill "$BGQ" 2>/dev/null
+for (( k = 0; k < 100; k++ )); do grep -q '^TIMING: run-qemu' "$WORK/fwbg.timing" 2>/dev/null && break; sleep 0.1; done
+same "...it ran $MODE" "$(how fwbg | sed 's/^bg$/fg/')" "$MODE"
+[[ -n "${AXL_TEST_TIMING_LOG:-}" ]] && cat "$WORK/fwbg.timing" >> "$AXL_TEST_TIMING_LOG"
+# A fixed host port another process holds: the run fails as a booted one does.
+HP=""
+axl_alloc_host_port HP
+python3 -c 'import socket,sys,time
+s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("0.0.0.0", int(sys.argv[1]))); s.listen(1); time.sleep(120)' "$HP" &
+HOLDER=$!
+for (( k = 0; k < 50; k++ )); do [[ -n "$(ss -Hltn "sport = :$HP" 2>/dev/null)" ]] && break; sleep 0.1; done
+rq fwheld --net --hostfwd "$HP:7777" "$NETLAT" always async 7777
+AXL_RUN_QEMU_POOL=0 rq fwheld-b --net --hostfwd "$HP:7777" "$NETLAT" always async 7777
+kill "$HOLDER" 2>/dev/null
+wait "$HOLDER" 2>/dev/null
+REFUSAL="ERROR: run-qemu.sh — QEMU refused its network device: a host port is already in use."
+same "a host port taken: the refusal a boot reports, and nothing ran ($MODE)" \
+    "$(grep -cxF "$REFUSAL" "$WORK/fwheld.out")|$(grep -c 'LATENCY-' "$WORK/fwheld.out")|$(how fwheld)" "1|0|$MODE"
+same "...the booted control: the same" \
+    "$(grep -cxF "$REFUSAL" "$WORK/fwheld-b.out")|$(grep -c 'LATENCY-' "$WORK/fwheld-b.out")" "1|0"
 
 printf 'run-qemu-pooled-qemu (%s): %d passed, %d failed\n' "$ARCH" "$PASS" "$FAIL"
 [[ $FAIL -eq 0 && $PASS -gt 0 ]]

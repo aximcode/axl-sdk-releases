@@ -26,7 +26,7 @@ source "$SCRIPT_DIR/common-test.sh"
 set +e
 set -uo pipefail
 
-LOG="$(mktemp -t axl-pack-tools.XXXXXXXX)"; trap 'rm -f "$LOG"' EXIT
+LOG="$(mktemp -t axl-pack-tools.XXXXXXXX)"; axl_trap_exit 'rm -f "$LOG"'
 
 echo "=== shipped tools are wrapped (x64) ==="
 echo ""

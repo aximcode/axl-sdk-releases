@@ -10,11 +10,31 @@
 #
 # Options:
 #   --arch X64|AARCH64    Architecture (default: X64)
-#   --timeout SECS        QEMU timeout (default: 15). Honored in both
-#                         foreground and --background modes — the
-#                         background launcher wraps QEMU with `timeout`
-#                         so an abandoned process can't camp on
-#                         hostfwd ports forever.
+#   --timeout SECS        Bound on the guest's startup script (default: 15;
+#                         +10 on AARCH64). In the foreground it counts from
+#                         the sentinel the staged startup.nsh echoes first,
+#                         NOT from QEMU's start: the firmware boot before it
+#                         has its own bound, --boot-timeout, so a boot slowed
+#                         by host load cannot eat the script's time. A run
+#                         with no sentinel staged (--boot-target) has nothing
+#                         to split on: --timeout bounds its whole run. In
+#                         --background mode it is the guest's whole lifetime,
+#                         boot included (the launcher wraps QEMU with
+#                         `timeout` so an abandoned process can't camp on
+#                         hostfwd ports forever). Pooled: the lease's exec,
+#                         which boots nothing. On expiry the guest is killed
+#                         and the run reports what it printed (exit 0).
+#   --boot-timeout SECS   Bound on the firmware boot, QEMU's start to the
+#                         sentinel (default: 60; 120 on AARCH64, which is
+#                         TCG on an x86 host). A guest that never reaches it
+#                         is killed and the run FAILS (exit 1), saying so --
+#                         unless the Shell launcher started and the Shell
+#                         banner never followed: that is retried without the
+#                         launcher as soon as the banner is overdue (a
+#                         quarter of this bound). Foreground only (see
+#                         --timeout). A foreground run ended by a signal (a
+#                         caller's own `timeout`) says which phase it was in,
+#                         for how long, and how the console ended.
 #   --raw                 Show full serial log (including firmware boot)
 #   --screenshot FILE     Capture framebuffer screenshot (PNG/PPM)
 #   --gpu                 Wire a virtual GPU device into the machine
@@ -46,6 +66,8 @@
 #   --hostfwd H:G         Forward host port H to guest port G (repeatable).
 #                         H may be `auto` to have a verified-free host port
 #                         claimed for you and reported as HOSTFWD_<G>=<port>.
+#                         Pooled: added to the leased guest on 127.0.0.1
+#                         (see "Pooled mode").
 #   --extra FILE          Stage additional .efi file on disk (repeatable)
 #   --setvar NAME=VALUE    `set` a shell variable before the app (repeatable)
 #   --sendkey "K K ..."   With --screenshot: inject QEMU monitor key tokens
@@ -61,6 +83,11 @@
 #                         of exiting QEMU. Off by default. Bound a reset
 #                         loop with --timeout.
 #   --nsh FILE            Use custom startup.nsh instead of auto-generated
+#   --name NAME           The guest's process name: argv[0] qemu-x64/NAME
+#                         (qemu-aa64/ on AARCH64), for ps and top -c.
+#                         Default: AXL_QEMU_NAME, else AXL_TEST_PROFILE_NAME,
+#                         else the app's basename, else `shell`
+#   --no-name             Keep the QEMU binary's path as argv[0]
 #   --background          Launch QEMU in background, print PID. The caller
 #                         owns the guest from the QEMU_PID= line; if this
 #                         script dies before printing it, the guest goes too
@@ -104,6 +131,10 @@
 #                         ANSI-stripping post-filter. Mutually exclusive
 #                         with --background and --screenshot. Ctrl-A C
 #                         drops into the QEMU monitor; Ctrl-A X quits.
+#                         The guest console is fitted to the terminal:
+#                         the largest of the firmware's text modes it
+#                         holds (_rq_console_fit); with --nsh, the
+#                         host's scroll region follows the firmware's own.
 #   --mount DIR[:TAG]     Expose host directory DIR to the guest as a
 #                         virtiofs volume (UEFI fsN: after `map -r`).
 #                         Requires virtiofsd, /dev/shm, and an OVMF
@@ -123,19 +154,21 @@
 #
 # Pooled mode (docs/AXL-Test-Guest-Pool-Design.md §6.9). Inside a lease --
 # AXL_POOL_AGENT set: the test declared guest=<class> and the runner leased
-# it under `axlpool run` -- a run whose machine IS the lease's class does not
-# boot. It restores the leased guest to its clean snapshot (`axlpool restore`:
-# a fresh machine per call, as a boot gives), stages the app, the --extra
+# it under `axlvmpool lease` -- a run whose machine IS the lease's class does not
+# boot. It gives each call a fresh machine, as a boot does: the guest as the
+# pool granted it, or -- once anything has used it (the guest-used mark,
+# axl-common.sh axl_pool_guest_used) -- restored to its clean snapshot
+# (`axlvmpool restore`). It stages the app, the --extra
 # files and pci-ids.json5 into a directory of its own in the lease's share,
 # and runs the script a boot's startup.nsh would (@echo -off, the --setvar
 # lines, the sentinel, the app or the --nsh script) through the agent, its
-# output on the guest's console (`axlpool exec --console`).
+# output on the guest's console (`axlvmpool exec --console`).
 #   Same output: the console from the sentinel, ANSI-stripped and filtered as
 #   a boot's serial log is. --raw and --serial-log: the console from the
 #   run's start (there is no firmware boot to show).
 #   Same exit codes: 0, 1, 2, 8 (the CPU-spike check samples the leased
 #   guest's QEMU, AXL_POOL_QEMU_PID, with no boot warm-up), 9.
-#   The machine must be the lease's class's, fact for fact: `axlpool run`
+#   The machine must be the lease's class's, fact for fact: `axlvmpool lease`
 #   exports the class's run-qemu.sh options (test/pool/classes.toml, its args
 #   then its arch's) as AXL_POOL_CLASS_ARGS, one per line; they are parsed,
 #   after the `--net` every pooled guest has, by this script's own option
@@ -148,14 +181,90 @@
 #   one-off class (`extends`, its own args) is the run naming exactly those.
 #   The first fact that differs is said, and the run boots. So does a lease
 #   with no AXL_POOL_CLASS_ARGS.
+#   --background runs on the lease too (2026-11-14): the console is handed to
+#   a Shell (`axlvmpool console`), the share found in THAT Shell's mapping table
+#   by the device path the agent's `map -sfo` gives it, the run's script
+#   typed there by full path (`axlvmpool type`), and its sentinel waited for
+#   within --boot-timeout -- a booted --background guest runs its startup
+#   script on the console's Shell and leaves its prompt, and so does this.
+#   It prints QEMU_PID= (the run's stand-in, `axlvmpool console --watch`: it
+#   ends when the hand-over does -- a typed `exit`, a reset, QEMU gone -- or
+#   at --timeout, and killing it ends the run; the guest is restored by the
+#   next run or the release), GUEST_QEMU_PID= (the leased guest's QEMU, to
+#   sample; booted, the QEMU process under QEMU_PID='s `timeout`),
+#   SERIAL_LOG=, SERIAL_SOCKET=, FIRMWARE_DEBUG_LOG= (AARCH64, as booted) and
+#   TMPDIR=; no QEMU_BIN=.
+#   SERIAL_LOG is the console from the hand-over on, raw, written as it
+#   comes -- and EMPTY with --serial-socket, as a booted run's is (its serial
+#   goes to the socket). --timeout is the run's lifetime, as booted, but
+#   counted from the sentinel: a lease has no boot to spend it on.
+#   --serial-socket is a UNIX socket (socat) that behaves as QEMU's server
+#   socket: one listener for the run's life, one client at a time (a connect
+#   meanwhile waits in the backlog, as QEMU queues it); the first client
+#   reads the console from the hand-over (a booted guest waits for it,
+#   wait=on), a later one from its accept; a client's EOF, a half-close too,
+#   ends its connection (QEMU disconnects on one). A stale file at the path
+#   is removed first. What clients write is typed into the guest by ONE loop
+#   for the run, in order, one `axlvmpool type` call a read (~0.2 s apiece),
+#   only while the run is live; a refused one ends the run.
+#   A failure after the console was handed over (no sentinel, the app not
+#   found, the console log gone) restores the guest before the run boots, so
+#   the app is not left running on it as well.
+#   The run takes the lease's live-run marker (.rq-bg-live in the share,
+#   axl-common.sh's AXL_POOL_BG_MARKER) BEFORE its restore, under a lock on
+#   the share directory, and its owner holds it until nothing of the run is
+#   left: meanwhile any other pooled run-qemu.sh call in the lease boots,
+#   saying so, and common-test.sh's pooled test_run_* FAILS (a restore would
+#   end the run) -- each after waiting up to 5 s for it to clear, since a run
+#   its caller has just killed holds it while its owner stops (the wait
+#   comes after every other decision: a run that boots anyway does not pay
+#   it). The marker holds "<pid> <starttime>"; a hand-over to the owner that
+#   fails ends the attempt (the run boots, said). A marker whose pid is no longer a run-qemu.sh --background
+#   is stale and ignored. A --background --nsh ending in `reset -s` boots
+#   (its reset is the run's end, which a lease cannot give).
+#   --mount DIR pools on a mount class's lease (2026-11-29; axlvmpool item
+#   51): AXL_POOL_MOUNT_HOST_DIR, the guest's fs1: as a boot's --mount is
+#   (AXL_POOL_MOUNT_VOLUME; another volume, a lease with none, or DIR:TAG
+#   boots). After the restore the run fills it from DIR. A foreground run
+#   then makes the guest's changes in DIR -- added, changed, removed since
+#   the fill, nothing else, so the host's own writes to DIR meanwhile stay --
+#   and FAILS (exit 1) when it cannot; a pool failure copies nothing back.
+#   (Kind, size, mtime, ctime and mode decide "changed"; where both wrote a
+#   path the guest wins; a directory comes back as one, not its mode or
+#   times. A DIR that is, or is inside, the lease's mount boots.)
+#   A --background run's caller reads the mount live: it prints MOUNT_DIR=
+#   (booted, DIR itself) and copies nothing back; the console Shell must map
+#   the mount fs1: too.
+#   --tpm (and --tpm-state DIR) pools on a lease whose QEMU reports a
+#   tpm-tis (query-tpm over the lease's QMP: a TPM class's, axlvmpool item
+#   53), else boots, said. The lease's TPM is its snapshot's: every run meets
+#   the same seeds (the same EK), nothing a run writes reaches the next, and
+#   DIR is not used.
 #   What is not the machine but the way a run is driven boots exactly as
 #   before: --screenshot and the input options, --display/--vnc, -i,
-#   --mount, --background, --debugcon, --gdb, --serial-socket/
+#   --gdb,
 #   --monitor-socket/--qmp-socket, --reboot, --boot-target, --shell,
-#   --qcow2/--state-dir/--hostfwd-bind, --tap, --hostfwd; and no app; an
+#   --qcow2/--state-dir/--hostfwd-bind, --tap; and no app; an
 #   --arch other than the lease's; QEMU_DRYRUN; AXL_RUN_QEMU_POOL=0; the
 #   test's own pooled background run live (AXL_POOL_BG_LIVE, common-test.sh:
-#   the restore would end its server).
+#   the restore would end its server); a lease with no AXL_POOL_QMP, or a
+#   --hostfwd that is not HOST:GUEST port numbers, for a run that forwards.
+#   --hostfwd pools (2026-11-16): with --net, as booted, each forward is added
+#   to the leased guest after the restore (which drops every earlier run's)
+#   and before anything of the run starts -- HMP `hostfwd_add net0
+#   tcp:127.0.0.1:H-:G` through `axlvmpool qmp`, common-test.sh's shape. `auto`
+#   claims its port as booted and says it the same way: `[run-qemu]
+#   HOSTFWD_<G>=<port>` on stderr once every forward is in, and under
+#   --background `HOSTFWD_<G>=<port>` on stdout after SERIAL_LOG=. QEMU
+#   refusing one (a host port another process holds) fails the run as a
+#   booted refusal does: exit 1, the same `ERROR: run-qemu.sh[ --background]
+#   — QEMU refused its network device: ...` report, a TIMING line mode=pooled
+#   rc=1 -- never a boot, which would hide it. No answer (or another one) is a
+#   pool failure: the run boots. The forward stays on the guest until the next
+#   run's restore or the release (a foreground run's host port is held until
+#   then; booted, QEMU's exit frees it). A pool failure after a forward went
+#   in restores the guest again, and the boot forwards the SAME port, said
+#   once.
 #   A --nsh script pools only when its first non-blank line is `@echo -off`
 #   (a boot echoes every command before it; a comment first also boots). That line, a following `fs0:` and `cd \`, and a
 #   last `reset -s` are the boot's boilerplate, dropped. It boots when what
@@ -197,13 +306,14 @@ axl_handle_version "run-qemu" "$@" && exit 0
 
 ARCH="X64"
 TIMEOUT=15
+BOOT_TIMEOUT=""   # --boot-timeout; default by arch, set once ARCH is final
 RAW=false
 # Sentinel echoed at the top of the staged startup.nsh so the non-raw output
 # filter knows where the app's output begins. It used to anchor on the Shell's
 # "...to continue." startup-countdown prompt, but the AXL shell launcher skips
 # that countdown (-delay 0), so this explicit marker replaces it (the countdown
 # prompt is kept as a fallback anchor for a launcher-less direct-Shell boot).
-APP_OUTPUT_SENTINEL="___AXL_APP_OUTPUT_BEGIN___"
+APP_OUTPUT_SENTINEL="$AXL_APP_OUTPUT_SENTINEL"
 SCREENSHOT=""
 # --gpu wires a virtual GPU device into the QEMU machine so the guest
 # firmware (OVMF) initializes a GOP for axl_gfx_*.  Needed for any
@@ -221,6 +331,9 @@ NET=false
 NIC_MODEL=""        # default chosen later (virtio-net-pci); --nic-model overrides
 MAC_ADDR=""         # --mac XX:XX:XX:XX:XX:XX (HF4: replay a captured NIC MAC)
 CPU_SPEC=""         # --cpu SPEC (HF4: replay a captured CPU model, e.g. qemu64,family=6)
+NO_PS2=false        # --no-ps2: no i8042 PS/2 controller (X64; virt has none)
+USB_KEYBOARD=false  # --usb-keyboard: a USB keyboard on its own xHCI (implied by --holdkey, and by --sendkey on AARCH64)
+FIRMWARE_KIND=""    # --firmware default|debug (debug: find_debug_ovmf's DEBUG OVMF, X64)
 HOSTFWDS=()
 GUESTFWDS=()        # --guestfwd SPEC, each appended to the slirp netdev
 HOSTFWD_CHOSEN=()   # HOSTFWD_<guest>=<host> for each --hostfwd auto:<guest>
@@ -246,6 +359,8 @@ EXTRA_QEMU_ARGS=()
 REBOOT=false
 
 CUSTOM_NSH=""
+QEMU_NAME=""          # --name: the guest's process name (see _RQ_NAMED)
+QEMU_NAME_OFF=false   # --no-name: keep the binary's path as argv[0]
 BACKGROUND=false
 SERIAL_LOG=""
 SERIAL_LOG_RAW=""
@@ -287,7 +402,14 @@ INTERACTIVE=false
 # backend the bundled QEMU builds with today.
 DISPLAY_BACKEND=""
 MOUNT_DIR=""
-MOUNT_TAG="hostfs"
+MOUNT_TAG_DEFAULT="hostfs"   # a lease's mount has the pool's tag: only this pools
+MOUNT_TAG="$MOUNT_TAG_DEFAULT"
+# --tpm / --tpm-state DIR: a TPM 2.0 (tpm-tis; tpm-tis-device on AARCH64) over
+# a swtpm the run starts, its state in DIR (kept across runs) or the run's
+# temp dir. SWTPM_BIN is the swtpm found for it.
+TPM_ENABLED=false
+TPM_STATE=""
+SWTPM_BIN=""
 # --qcow2: the vars pflash and the boot disk on qcow2, so a snapshot captures
 # the UEFI variables and the disk (the guest pool restores both per lease).
 QCOW2=false
@@ -326,29 +448,163 @@ _rq_machine_sig() {
     [[ "$NET" == true ]] && nic="${NIC_MODEL:-virtio-net-pci}"
     [[ "$ENABLE_GPU" == true || -n "$SCREENSHOT" || -n "$DISPLAY_BACKEND" ]] && gpu=true
     printf '%s\n' "bridges=$BRIDGES" "nic=$nic" "nic-no-rom=${NIC_NO_ROM:-false}" \
-        "mac=$MAC_ADDR" "gpu=$gpu" "no-gpu=$NO_GPU" "cpu=$CPU_SPEC" "mem=$MEM"
+        "mac=$MAC_ADDR" "gpu=$gpu" "no-gpu=$NO_GPU" "cpu=$CPU_SPEC" "mem=$MEM" \
+        "firmware=$(_rq_firmware_kind)" "usb-keyboard=$(_rq_usb_keyboard)" \
+        "tablet=$(_rq_tablet)" "rel-mouse=$(_rq_rel_mouse)" "ps2=$(_rq_ps2)"
     for a in ${GUESTFWDS[@]+"${GUESTFWDS[@]}"}; do printf 'guestfwd=%s\n' "$a"; done
     for a in ${EXTRA_QEMU_ARGS[@]+"${EXTRA_QEMU_ARGS[@]}"}; do printf 'qemu-arg=%s\n' "$a"; done
 }
 
+# _rq_firmware_kind: the firmware a run boots, as a machine fact -- debug for
+# --firmware debug, or for an OVMF_CODE naming the very build find_debug_ovmf
+# finds (how a test asked for it before the option); custom:<path> for any
+# other OVMF_CODE (which no class names, so such a run boots); else default.
+_rq_firmware_kind() {
+    if [[ "$FIRMWARE_KIND" == debug ]]; then
+        echo debug
+    elif [[ -n "${OVMF_CODE:-}${OVMF_VARS:-}" ]]; then
+        # Both files are the firmware: a VARS of the caller's own beside the
+        # default CODE is another machine too (its variables boot differently).
+        if find_debug_ovmf 2>/dev/null && [[ "${OVMF_CODE:-}" == "$DEBUG_OVMF_CODE" \
+                && ( -z "${OVMF_VARS:-}" || "$OVMF_VARS" == "$DEBUG_OVMF_VARS" ) ]]; then
+            echo debug
+        else
+            echo "custom:${OVMF_CODE:-default}:${OVMF_VARS:-default}"
+        fi
+    else
+        echo default
+    fi
+}
+
+# _rq_usb_keyboard: whether the machine has the USB keyboard -- asked for, or
+# added because the run holds a key (UsbKbDxe's typematic repeat; the PS/2
+# path has none) or types on AARCH64 (virt has no PS/2 controller).
+_rq_usb_keyboard() {
+    if [[ "$USB_KEYBOARD" == true || -n "$HOLDKEY_SEQ" \
+          || ( -n "$SENDKEY_SEQ" && "$ARCH" == AARCH64 ) ]]; then
+        echo true
+    else
+        echo false
+    fi
+}
+
+# _rq_ps2: the PS/2 controller as a machine fact -- off (--no-ps2, X64), needed
+# (keys typed on X64 with no USB keyboard: they go to PS/2), else any. Not an
+# equality fact: a run that does not type takes a class with or without one
+# (_rq_machine_diff). AARCH64's virt has none either way: any.
+_rq_ps2() {
+    if [[ "$ARCH" == AARCH64 ]]; then
+        echo any
+    elif [[ "$NO_PS2" == true ]]; then
+        echo off
+    elif [[ -n "$SENDKEY_SEQ" && "$(_rq_usb_keyboard)" == false ]]; then
+        echo needed
+    else
+        echo any
+    fi
+}
+
+# _rq_tablet: whether the machine has the absolute virtio tablet run-qemu.sh
+# adds for a headless --sendmouse's absolute steps (their abs events reach
+# nothing without it).
+_rq_tablet() {
+    if [[ -z "$DISPLAY_BACKEND" && "$(_rq_mouse_has abs)" == true ]]; then echo true; else echo false; fi
+}
+# _rq_rel_mouse: whether the machine has the relative virtio mouse run-qemu.sh
+# adds for a headless --sendmouse's rel:/wheel: steps. (A live display adds
+# its own usb-mouse, but takes no --screenshot, so no step is injected there.)
+_rq_rel_mouse() {
+    if [[ -z "$DISPLAY_BACKEND" && "$(_rq_mouse_has rel)" == true ]]; then echo true; else echo false; fi
+}
+# _rq_mouse_has abs|rel: whether --sendmouse has an absolute step (fx,fy) or
+# a relative one (rel:DX,DY or wheel:N).
+_rq_mouse_has() {
+    local m
+    for m in $SENDMOUSE_SEQ; do
+        case "$m" in
+            rel:*|wheel:*) [[ "$1" == rel ]] && { echo true; return; } ;;
+            *)             [[ "$1" == abs ]] && { echo true; return; } ;;
+        esac
+    done
+    echo false
+}
+# _rq_mouse_bind: the relative virtio mouse's binding to the display (the
+# GPU run-qemu.sh adds for --gpu/--screenshot, id axl_display), when there is
+# one: a display= option, else nothing.
+_rq_mouse_bind=""
+# _rq_mouse_inject DELAY: --sendmouse's steps, in command-line order, through
+# _rq_ise (the caller's: one QMP input-send-event per argument, its
+# arguments object) -- an absolute move (and its click) to the tablet, a
+# relative move and each wheel notch to the relative mouse, DELAY seconds
+# after each step, then the settle before the capture. A relative step's
+# events name the display the mouse is bound to (the device block's note:
+# `device` names a console, and its bound handler takes the event first), so
+# a wheel's btn events, which the tablet takes too, reach the mouse; an
+# absolute step names nothing, as it always did, and only the unbound
+# tablet takes it. A notch is a press and a release of wheel-down (N > 0) or
+# wheel-up, a beat apart, so the firmware reports each as a frame of its own
+# (QEMU's virtio-mouse sends REL_WHEEL -1 / +1 on the press).
+_rq_mouse_inject() {
+    local delay="$1" m fx fy click vx vy dx dy n k btn dev_rel=""
+    [[ -n "$_rq_mouse_bind" ]] && dev_rel=',"device":"axl_display"'
+    for m in $SENDMOUSE_SEQ; do
+        case "$m" in
+            rel:*)
+                IFS=',' read -r dx dy <<< "${m#rel:}"
+                _rq_ise "{\"events\":[{\"type\":\"rel\",\"data\":{\"axis\":\"x\",\"value\":$dx}},{\"type\":\"rel\",\"data\":{\"axis\":\"y\",\"value\":$dy}}]$dev_rel}"
+                ;;
+            wheel:*)
+                n="${m#wheel:}" btn=wheel-down
+                if (( n < 0 )); then btn=wheel-up n=$(( -n )); fi
+                for (( k = 0; k < n; k++ )); do
+                    _rq_ise "{\"events\":[{\"type\":\"btn\",\"data\":{\"button\":\"$btn\",\"down\":true}}]$dev_rel}"
+                    sleep 0.15
+                    _rq_ise "{\"events\":[{\"type\":\"btn\",\"data\":{\"button\":\"$btn\",\"down\":false}}]$dev_rel}"
+                    sleep 0.15
+                done
+                ;;
+            *)
+                IFS=',' read -r fx fy click <<< "$m"
+                vx=$(awk "BEGIN{printf \"%d\", $fx*32767}")
+                vy=$(awk "BEGIN{printf \"%d\", $fy*32767}")
+                if [[ "$click" == click ]]; then
+                    _rq_ise "{\"events\":[{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":$vx}},{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":$vy}}]}" \
+                        "{\"events\":[{\"type\":\"btn\",\"data\":{\"button\":\"left\",\"down\":true}}]}" \
+                        "{\"events\":[{\"type\":\"btn\",\"data\":{\"button\":\"left\",\"down\":false}}]}"
+                else
+                    _rq_ise "{\"events\":[{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":$vx}},{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":$vy}}]}"
+                fi
+                ;;
+        esac
+        sleep "$delay"
+    done
+    sleep 1.5   # let the app process the motion + repaint before capture
+}
+
+
 # _rq_class_sig: _rq_machine_sig of the lease's class -- its options
-# (AXL_POOL_CLASS_ARGS, one per line) after the `--net` every pooled guest
-# has, parsed by this script's own loop in a run of its own -- with nothing
+# (AXL_POOL_CLASS_ARGS, one per line) after the `--net` its agent is reached
+# by, parsed by this script's own loop in a run of its own -- with nothing
 # of this run's environment that shapes a machine (NIC_NO_ROM, an env knob
 # too), and its complaints kept out of the caller's output (a failure is the
-# reason the run then boots with).
+# reason the run then boots with). A lease whose agent is on a SOCKET
+# (AXL_POOL_AGENT_SOCKET, no AXL_POOL_AGENT: a class reached on the serial
+# channel alone) has no NIC of the pool's: its NICs, if any, are the class's
+# own set (axlvmpool.toml `nics`), which no option names -- so no `--net`.
 _rq_class_sig() {
-    local -a cargs=()
+    local -a cargs=() net=(--net)
     [[ -n "$AXL_POOL_CLASS_ARGS" ]] && mapfile -t cargs <<< "$AXL_POOL_CLASS_ARGS"
-    env -u NIC_NO_ROM _AXL_RQ_MACHINE_SIG=1 bash "${BASH_SOURCE[0]}" --arch "$ARCH" --net \
-        ${cargs[@]+"${cargs[@]}"} 2> /dev/null
+    axl_agent_on_socket && net=()
+    env -u NIC_NO_ROM -u OVMF_CODE -u OVMF_VARS _AXL_RQ_MACHINE_SIG=1 \
+        bash "${BASH_SOURCE[0]}" --arch "$ARCH" ${net[@]+"${net[@]}"} ${cargs[@]+"${cargs[@]}"} 2> /dev/null
 }
 
 # _rq_machine_diff: the first fact in which the parsed run's machine differs
 # from the lease's class's, as "the run has X, the class Y" ("nothing" past
 # the end of either); nothing printed when they are the same. A run with no
-# NIC option and no --bridges is the bare machine, which every class has the
-# agent's NIC beside, so it compares as `--net`. Returns 2 when there is no
+# NIC option and no --bridges is the bare machine, which every class whose
+# agent is on TCP has the agent's NIC beside, so it compares as `--net` (a
+# socket agent's class has none: _rq_class_sig). Returns 2 when there is no
 # class to compare with (AXL_POOL_CLASS_ARGS unset) or its options cannot be
 # read. common-test.sh asks the same question of a pooled test's own QEMU
 # arguments (_AXL_RQ_MACHINE_SIG=compare).
@@ -359,10 +615,20 @@ _rq_machine_diff() {
     if ! csig=$(_rq_class_sig) || [[ -z "$csig" ]]; then return 2; fi
     mapfile -t theirs <<< "$csig"
     mapfile -t mine < <(
-        [[ "$NET" != true && "$BRIDGES" != true ]] && NET=true
+        # The bare machine is the class's with the agent's NIC -- when the
+        # agent HAS one (not a socket agent: _rq_class_sig).
+        [[ "$NET" != true && "$BRIDGES" != true ]] \
+            && ! axl_agent_on_socket && NET=true
         _rq_machine_sig
     )
     for (( i = 0; i < ${#mine[@]} || i < ${#theirs[@]}; i++ )); do
+        # ps2: a run that asks for none takes only a class with none; one
+        # that types on it refuses a class with none; anything else fits.
+        if [[ "${mine[i]:-}" == ps2=* && "${theirs[i]:-}" == ps2=* ]]; then
+            case "${mine[i]#ps2=}/${theirs[i]#ps2=}" in
+                off/off | any/* | needed/any) continue ;;
+            esac
+        fi
         if [[ "${mine[i]:-}" != "${theirs[i]:-}" ]]; then
             printf 'the run has %s, the class %s\n' "${mine[i]:-nothing}" "${theirs[i]:-nothing}"
             return 0
@@ -374,6 +640,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --arch)       ARCH="$2"; shift 2 ;;
         --timeout)    TIMEOUT="$2"; shift 2 ;;
+        --boot-timeout) BOOT_TIMEOUT="$2"; shift 2 ;;
         --raw)        RAW=true; shift ;;
         --screenshot) SCREENSHOT="$2"; shift 2 ;;
         --gpu)        ENABLE_GPU=true; shift ;;
@@ -398,6 +665,9 @@ while [[ $# -gt 0 ]]; do
         --nic-model)  NIC_MODEL="$2"; NET=true; shift 2 ;;
         --mac)        MAC_ADDR="$2"; NET=true; shift 2 ;;
         --cpu)        CPU_SPEC="$2"; shift 2 ;;
+        --firmware)   FIRMWARE_KIND="$2"; shift 2 ;;
+        --usb-keyboard) USB_KEYBOARD=true; shift ;;
+        --no-ps2)     NO_PS2=true; shift ;;
         --nic-no-rom) NIC_NO_ROM=true; NET=true; shift ;;
         --hostfwd)    HOSTFWDS+=("$2"); shift 2 ;;
         --guestfwd)   GUESTFWDS+=("$2"); NET=true; shift 2 ;;
@@ -414,11 +684,27 @@ while [[ $# -gt 0 ]]; do
         --sendkey-settle) SENDKEY_SETTLE_MS="$2"; shift 2 ;;
         --screenshot-after) SCREENSHOT_AFTER="$2"; shift 2 ;;
         --screenshot-after-count) SCREENSHOT_AFTER_COUNT="$2"; shift 2 ;;
-        --sendmouse)  SENDMOUSE_SEQ+=" $2"; shift 2 ;;
+        --sendmouse)
+            # rel:DX,DY and wheel:N are checked here: they reach QMP as JSON
+            # numbers, which QEMU's lexer refuses with a leading zero (the
+            # step then does nothing, silently), and N notches take 0.3 s
+            # each -- so plain integers, |DX|,|DY| <= 99999, 1 <= |N| <= 999.
+            # An absolute step as it always was.
+            case "$2" in
+                rel:*|wheel:*)
+                    if ! [[ "$2" =~ ^rel:-?(0|[1-9][0-9]{0,4}),-?(0|[1-9][0-9]{0,4})$ \
+                            || "$2" =~ ^wheel:-?[1-9][0-9]{0,2}$ ]]; then
+                        echo "ERROR: --sendmouse '$2': want FX,FY[,click], rel:DX,DY or wheel:N (DX, DY integers, |DX|,|DY| <= 99999; N an integer, 1 <= |N| <= 999)" >&2
+                        exit 1
+                    fi ;;
+            esac
+            SENDMOUSE_SEQ+=" $2"; shift 2 ;;
         --holdkey)    HOLDKEY_SEQ+=" $2"; shift 2 ;;
         --qemu-arg)   EXTRA_QEMU_ARGS+=("$2"); shift 2 ;;
         --reboot)     REBOOT=true; shift ;;
         --nsh)        CUSTOM_NSH="$2"; shift 2 ;;
+        --name)       QEMU_NAME="$2"; shift 2 ;;
+        --no-name)    QEMU_NAME_OFF=true; shift ;;
         --boot-target) BOOT_TARGET=true; shift ;;
         --shell)      SHELL_OVERRIDE="$2"; shift 2 ;;
         --background) BACKGROUND=true; shift ;;
@@ -446,6 +732,8 @@ while [[ $# -gt 0 ]]; do
         -i|--interactive) INTERACTIVE=true; shift ;;
         --qcow2) QCOW2=true; shift ;;
         --state-dir) STATE_DIR="$2"; shift 2 ;;
+        --tpm) TPM_ENABLED=true; shift ;;
+        --tpm-state) TPM_ENABLED=true; TPM_STATE="$2"; shift 2 ;;
         --mount)
             # Accept "DIR" or "DIR:tag" — tag is the UEFI volume label
             # virtiofs advertises (defaults to "hostfs"); rarely needed.
@@ -462,10 +750,29 @@ Usage: run-qemu.sh [OPTIONS] <file.efi> [args...]
 
 Options:
   --arch X64|AARCH64       Architecture (default: X64)
-  --timeout SECS           QEMU timeout in seconds (default: 15;
-                           honored in --background mode too — wraps
-                           QEMU with timeout(1) to prevent hostfwd
-                           port leaks)
+  --timeout SECS           Bound on the guest's startup script, counted from
+                           the sentinel the staged startup.nsh echoes first
+                           -- not from QEMU's start (default: 15; +10 on
+                           AARCH64). The boot before it has --boot-timeout.
+                           With no sentinel staged (--boot-target) it bounds
+                           the whole run. --background: the guest's whole
+                           lifetime, boot included (QEMU wrapped in
+                           timeout(1) so an abandoned guest cannot hold its
+                           hostfwd ports). Pooled: the lease's exec (no
+                           boot). On expiry the guest is killed and the run
+                           prints what it got and exits 0.
+  --boot-timeout SECS      Bound on the firmware boot (default: 60; 120 on AARCH64):
+                           QEMU's start to the startup script's sentinel.
+                           Generous on purpose: a loaded host or aarch64
+                           under TCG boots slowly, and the script's time is
+                           not spent on it. A guest that never reaches the
+                           sentinel is killed and the run FAILS (exit 1),
+                           naming this bound -- unless the Shell launcher
+                           started and the Shell never did, which is retried
+                           without it once the banner is a quarter of this
+                           bound overdue. Foreground only. A run ended by a
+                           signal (a caller's timeout) prints its phase, its
+                           elapsed time and its console's tail.
   --raw                    Show full serial log (including firmware boot)
   --screenshot FILE        Capture framebuffer screenshot (PNG/PPM)
                            Implies --gpu.
@@ -525,6 +832,21 @@ Options:
   --mac XX:XX:XX:XX:XX:XX  Set the NIC's hardware address (implies
                            --net). HF4: replay a captured NIC MAC so the
                            guest sees the fixtured machine's address.
+  --usb-keyboard           A USB keyboard on an xHCI of its own -- what --holdkey
+                           (UsbKbDxe's typematic repeat) and AARCH64's --sendkey
+                           (virt has no PS/2) add anyway. A machine fact.
+  --no-ps2                 No PS/2 controller (X64: -machine i8042=off). An idle
+                           OVMF guest's PS/2 keyboard driver reads its status
+                           port 250 times a second, each an exit to QEMU: off,
+                           an idle guest used 0.9% of a core, not 1.6-2.9%.
+                           Keys then need --usb-keyboard (--sendkey is refused
+                           without; -i, --gui and --vnc would give a person
+                           no keyboard).
+                           A no-op on AARCH64 (virt has no PS/2). A machine fact.
+  --firmware KIND          default, or debug: the DEBUG OVMF build find_debug_ovmf
+                           finds (AXL_OVMF_DEBUG_DIR, else the EDK2 tree), X64
+                           only. A machine fact: OVMF_CODE naming that same
+                           build counts as debug too, any other as custom.
   --cpu SPEC               Override the guest CPU model (QEMU -cpu).
                            HF4: replay a captured CPU identity, e.g.
                            "qemu64,vendor=GenuineIntel,family=6,model=42"
@@ -545,7 +867,9 @@ Options:
                            QEMU refuses the ENTIRE -netdev if any single
                            hostfwd cannot bind, so a port clash presents as
                            "the guest has no network" rather than as a
-                           bind error.
+                           bind error. On a lease (pooled) the forward is
+                           added to the leased guest on 127.0.0.1, and a
+                           taken host port fails the run the same way.
   --mem SIZE               Guest RAM as <N>M or <N>G (default 512M); the
                            virtio-fs memory backend follows it. For a pool
                            class whose tests need more (the unit class: its
@@ -626,9 +950,15 @@ Options:
   --sendmouse "fx,fy[,click]"
                            With --screenshot: move the absolute pointer to
                            screen-fraction (fx,fy) in [0,1] via QMP (a
-                           usb-tablet is auto-added), optionally pressing+
+                           virtio-tablet-pci is auto-added), optionally pressing+
                            releasing the left button (",click"). Injected
                            after --sendkey, before capture. Repeatable.
+  --sendmouse "rel:DX,DY"  ...or a relative move of DX,DY device counts, and
+  --sendmouse "wheel:N"    N wheel notches (N > 0 down, N < 0 up), on a
+                           virtio-mouse-pci auto-added for them (EFI simple
+                           pointer; the wheel is its RelativeMovementZ). Steps
+                           of all three forms run in command-line order, each
+                           sent to its own device.
   --holdkey "QCODE:MS"     With --screenshot: hold a USB key (QEMU qcode, e.g.
                            "a") DOWN for MS milliseconds via QMP, then release.
                            A held key past the firmware typematic delay makes
@@ -664,6 +994,19 @@ Options:
                            a reset happened. A guest that resets in a
                            loop is bounded by --timeout, not by QEMU.
   --nsh FILE               Use custom startup.nsh file
+  --name NAME              Name the guest's QEMU process qemu-x64/NAME
+                           (qemu-aa64/NAME on AARCH64): its argv[0], as ps,
+                           top -c and htop show it. Default: AXL_QEMU_NAME,
+                           else AXL_TEST_PROFILE_NAME, else the app's
+                           basename, else `shell` (a bare -i Shell); a
+                           trailing .sh is dropped, and the app's .efi. The
+                           comm stays the binary's (qemu-system-*), so
+                           pgrep, pidof and killall by that name still find
+                           it; pgrep -f / pkill -f on "qemu-system" no
+                           longer do -- use --no-name, or match the comm.
+                           On a pooled lease, no effect (the guest is the
+                           pool's: qemu-x64/pool/<class>).
+  --no-name                Keep the QEMU binary's path as argv[0]
   --boot-target            Stage the app AS \EFI\BOOT\BOOTx64.EFI so BdsDxe
                            launches it directly — no parent shell, no
                            startup.nsh. For a console-hosting app (axterm,
@@ -671,10 +1014,15 @@ Options:
   --background             Launch QEMU in background, print PID. You own
                            the guest from the QEMU_PID= line on; if this
                            script is killed before printing it, the guest
-                           is taken down with it.
+                           is taken down with it. GUEST_QEMU_PID= is the
+                           QEMU process itself (QEMU_PID= is its wrapper).
+                           Inside a lease it runs on the leased guest
+                           (QEMU_PID= the run's stand-in): the header's
+                           "Pooled mode".
   --serial-log FILE        Save serial output to file (foreground:
                            ANSI-stripped clean transcript; background:
-                           live raw log — symlinked).
+                           live raw log, written there directly -- empty
+                           with --serial-socket, booted or pooled).
   --serial-log-raw FILE    (foreground only) Save unprocessed serial
                            with ANSI/cursor codes. Useful for
                            firmware-level debugging.
@@ -716,6 +1064,11 @@ Options:
                            ANSI-stripping post-filter. Mutually
                            exclusive with --background and --screenshot.
                            Ctrl-A C → QEMU monitor; Ctrl-A X → quit.
+                           The guest console is set to the largest of
+                           the firmware's text modes the terminal holds
+                           (its release's measured list; else 100x31,
+                           or 80x25 under 31 rows). A custom --nsh
+                           keeps the mode the firmware starts in.
   --qcow2                  Put the OVMF vars pflash and the boot disk on
                            qcow2 instead of raw, so a QEMU snapshot
                            (savevm / snapshot-save) captures the UEFI
@@ -736,7 +1089,22 @@ Options:
                            a virtiofs volume. Mount with `map -r` from
                            the UEFI shell; appears as fsN:. Requires
                            virtiofsd, /dev/shm, and an OVMF build
-                           that includes (or ships) VirtioFsDxe.
+                           that includes (or ships) VirtioFsDxe. On a
+                           mount class's lease (pooled) the guest's fs1:
+                           is the lease's own directory, filled from DIR;
+                           the guest's changes come back to DIR after a
+                           foreground run, and --background prints
+                           MOUNT_DIR= (booted, DIR) for the caller to read.
+  --tpm                    A TPM 2.0 (tpm-tis; tpm-tis-device on AARCH64) over
+                           a swtpm the run starts (SWTPM, else swtpm on PATH,
+                           else /usr/bin/swtpm), its state in the run's temp
+                           dir. On a lease (pooled) the lease's TPM, when its
+                           QEMU reports one (a TPM class's).
+  --tpm-state DIR          --tpm with its state in DIR, kept across runs (the
+                           same seeds, so the same EK). On a lease the TPM is
+                           the snapshot's: every run meets the same seeds, but
+                           nothing a run writes reaches the next, and DIR is
+                           not used.
   -h, --help               Show this help
 
 Examples:
@@ -784,6 +1152,12 @@ HELP
             shift ;;
     esac
 done
+
+if [[ "$NO_PS2" == true && "$ARCH" != AARCH64 && -n "$SENDKEY_SEQ" \
+      && "$(_rq_usb_keyboard)" == false ]]; then
+    echo "ERROR: --sendkey with --no-ps2 types on no keyboard: add --usb-keyboard" >&2
+    exit 1
+fi
 
 # The machine questions, asked of the parsed options and nothing else done:
 # =1 prints the machine (_rq_class_sig); =compare prints how it differs from
@@ -916,6 +1290,44 @@ EOF
     fi
 fi
 
+# --tpm: its swtpm, found before anything starts. An explicit SWTPM is the
+# only place looked (never a quiet fall-back to another swtpm).
+if [[ "$TPM_ENABLED" == true ]]; then
+    if [[ -n "$TPM_STATE" ]]; then
+        if [[ ! -d "$TPM_STATE" ]]; then
+            echo "ERROR: --tpm-state: '$TPM_STATE' is not a directory" >&2
+            exit 1
+        fi
+        # swtpm starts on a directory it cannot write (the TPM fails only as
+        # QEMU starts it), and one it cannot search ended this script, under
+        # set -e, with no word; a comma would split swtpm's option value,
+        # which has no escape.
+        if [[ ! -w "$TPM_STATE" || ! -x "$TPM_STATE" ]]; then
+            echo "ERROR: --tpm-state: '$TPM_STATE' is not a directory this account can write and search" >&2
+            exit 1
+        fi
+        TPM_STATE="$(cd "$TPM_STATE" && pwd -P)"
+        if [[ "$TPM_STATE" == *,* ]]; then
+            echo "ERROR: --tpm-state: '$TPM_STATE' has a comma (swtpm's option values have no escape)" >&2
+            exit 1
+        fi
+    fi
+    if [[ -n "${SWTPM:-}" ]]; then
+        if [[ ! -f "$SWTPM" || ! -x "$SWTPM" ]]; then
+            echo "ERROR: --tpm: SWTPM=$SWTPM is not an executable file" >&2
+            exit 1
+        fi
+        SWTPM_BIN="$SWTPM"
+    else
+        SWTPM_BIN="$(command -v swtpm 2>/dev/null || true)"
+        [[ -n "$SWTPM_BIN" || ! -x /usr/bin/swtpm ]] || SWTPM_BIN=/usr/bin/swtpm
+        if [[ -z "$SWTPM_BIN" ]]; then
+            echo "ERROR: --tpm needs swtpm: not on PATH or at /usr/bin/swtpm (install swtpm, or set SWTPM)" >&2
+            exit 1
+        fi
+    fi
+fi
+
 # --mount: validate host-side dependencies up-front so we fail loudly
 # with actionable guidance instead of producing a guest with no fsN:
 # volume. The OVMF-driver check happens after find_firmware below.
@@ -967,6 +1379,15 @@ fi
 EFI_NAME=""
 [[ -n "$EFI_FILE" ]] && EFI_NAME="$(basename "$EFI_FILE")"
 [[ "$ARCH" == "AARCH64" ]] && TIMEOUT=$((TIMEOUT + 10))
+# The boot bound (see _rq_phase_watch). Validated: 0 would be timeout(1)'s
+# "no limit" in the hard cap, and a non-number an arithmetic abort mid-run.
+if [[ -n "$BOOT_TIMEOUT" ]] && ! [[ "$BOOT_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: --boot-timeout: '$BOOT_TIMEOUT' is not a positive whole number of seconds" >&2
+    exit 1
+fi
+if [[ -z "$BOOT_TIMEOUT" ]]; then
+    BOOT_TIMEOUT=$(axl_boot_timeout_default "$ARCH")   # its measurements: there
+fi
 
 # Detect PE subsystem: 10=app, 11=boot driver, 12=runtime driver
 IS_DRIVER=false
@@ -1051,7 +1472,7 @@ _rq_guard_begin() {
 }
 _rq_guard_guest() {
     # shellcheck disable=SC2064  # the PID is meant to expand NOW
-    trap "kill -TERM $1 2>/dev/null; _rq_tm_end unfinished; $_rq_exit_prev" EXIT
+    axl_trap_exit "_rq_rc=\$?; kill -TERM $1 2>/dev/null; _rq_phase_unwatch; (_rq_signal_diag \$_rq_rc) || true; _rq_tm_end unfinished; $_rq_exit_prev"
     axl_exit_on_signal INT TERM
     [[ -z "$_rq_guard_sig" ]] || axl_die_by_signal "$_rq_guard_sig"
 }
@@ -1067,9 +1488,38 @@ _rq_unguard_guest() {
 # launch; _rq_tm_watch PID LOG starts the boot reading on LOG (the serial
 # file); _rq_tm_end RC prints the line, once (a killed run prints
 # rc=unfinished from the guard trap above).
+
+# A --background run's detached owner (booted and pooled) watches THIS script
+# -- the launcher -- until the handover: gone before it, and the guest goes
+# too. _rq_launcher_mark records which process that is, before the owner
+# forks: the pid AND its start time (/proc/<pid>/stat field 22), the scheme
+# the lease's .rq-bg-live marker uses. A pid alone is not one process: reused
+# by a stranger once this script has exited, it read as a live launcher, and
+# the owner kept a guest nobody could end (before the handover) or held its
+# dir (after a guest that died at start) until the stranger exited.
+# _rq_launcher_gone forks nothing (the booted owner's first child must be its
+# guest's watchdog, for a QEMU_PID that falls back to the owner): gone, a
+# zombie, or a different process at that pid.
+_rq_launcher=""
+_rq_launcher_start=""
+_rq_launcher_mark() {
+    _rq_launcher=$$
+    if ! _axl_pid_starttime_v "$$" || [[ -z "$_AXL_PID_START" ]]; then
+        echo "run-qemu.sh: cannot read this script's own start time (/proc/$$/stat field 22) -- the --background owner could not tell it from a reused pid" >&2
+        return 1
+    fi
+    _rq_launcher_start=$_AXL_PID_START
+}
+_rq_launcher_gone() {
+    axl_pid_gone "$_rq_launcher" && return 0
+    _axl_pid_starttime_v "$_rq_launcher" || return 0
+    [[ "$_AXL_PID_START" != "$_rq_launcher_start" ]]
+}
+
 _rq_tm_start=""
 _rq_tm_mode=""
 _rq_tm_wpid=""
+_rq_tm_wdone=""
 _rq_tm_begin() {
     _rq_tm_mode="$1"
     axl_timing_now _rq_tm_start
@@ -1082,6 +1532,16 @@ _rq_tm_watch() {
     _rq_tm_wpid="$AXL_TIMING_WATCH_PID"
     printf '%s\n' "$_rq_tm_wpid" > "$TMPDIR/.timing.wpid" 2>/dev/null || true
 }
+# _rq_tm_unwatch -- stop the boot watcher: this script's own, else the one
+# recorded in .timing.wpid (the --background owner forked before it existed),
+# and never the same pid twice. The file still names a watcher already
+# stopped, and a second TERM there could reach a stranger that reused its pid.
+_rq_tm_unwatch() {
+    [[ -n "$_rq_tm_wpid" ]] || axl_timing_read _rq_tm_wpid "$TMPDIR/.timing.wpid"
+    [[ "$_rq_tm_wpid" == "$_rq_tm_wdone" ]] || axl_timing_unwatch "$_rq_tm_wpid"
+    [[ -z "$_rq_tm_wpid" ]] || _rq_tm_wdone="$_rq_tm_wpid"
+    _rq_tm_wpid=""
+}
 _rq_tm_end() {
     [[ -n "$_rq_tm_start" ]] || return 0
     local now b="" g bs="-"
@@ -1090,8 +1550,7 @@ _rq_tm_end() {
     # caller's cleanup removes TMPDIR, which it writes into.
     # (Not a pooled run: it boots nothing, starts no watcher, owns no TMPDIR.)
     if [[ "$_rq_tm_mode" != pooled ]]; then
-        [[ -n "$_rq_tm_wpid" ]] || axl_timing_read _rq_tm_wpid "$TMPDIR/.timing.wpid"
-        axl_timing_unwatch "$_rq_tm_wpid"
+        _rq_tm_unwatch
         axl_timing_read b "$TMPDIR/.timing.boot"
     fi
     axl_timing_secs g $(( now - _rq_tm_start ))
@@ -1103,6 +1562,74 @@ _rq_tm_end() {
     _rq_tm_start=""
 }
 _rq_tm_extra=""   # pooled: `restore=<s>`, between boot= and rc=
+
+# THE BOOT BOUND AND THE SCRIPT BOUND (a foreground booted run): --timeout is
+# the startup script's time, from its sentinel; --boot-timeout bounds the boot
+# before it. The mechanism is shared with common-test.sh's booted launches --
+# see "THE BOOT BOUND AND THE SCRIPT BOUND" in axl-common.sh (axl_phase_watch).
+#
+#   ( timeout CAP qemu ) &       # CAP = --boot-timeout + --timeout + 5: the
+#                                # backstop should the watcher die
+#   _rq_phase_watch "$WRAPPER_PID" "$LOG"
+#
+# Here the launcher deadline is armed only while a launcher fault can heal
+# (_rq_launcher_heals), at a quarter of --boot-timeout; the foreground branch
+# then retries without the launcher. The verdict is read from the console
+# (axl_console_reached), not from which deadline fired.
+#
+# Only with SENTINEL_STAGED: with no sentinel (--boot-target) there is nothing
+# to split on, and the launch keeps a fixed `timeout --timeout` for the whole
+# run. Not --background (its --timeout is a lifetime, not a script's bound:
+# the caller owns the guest, its serial may be a socket this script cannot
+# read, and a guest resumed from a snapshot never prints a sentinel), not
+# --screenshot (its own capture clock), not pooled (a lease boots nothing).
+_RQ_LAUNCH_MARK="$AXL_LAUNCH_MARK"
+_rq_phase_wpid=""
+_rq_launch_us=""
+# _rq_phase_cap: the `timeout` the foreground launch wraps QEMU in.
+_rq_phase_cap() {
+    if [[ "$SENTINEL_STAGED" == true ]]; then
+        echo $(( BOOT_TIMEOUT + TIMEOUT + 5 ))
+    else
+        echo "$TIMEOUT"
+    fi
+}
+# _rq_launcher_heals: a launcher fault would be retried without it -- a
+# launcher staged, not forced on (AXL_SHELL_LAUNCHER=1 keeps a failure loud),
+# not already the retry, and no --shell: a caller's own Shell is no evidence
+# about this firmware and launcher, and a memo would make every later auto
+# run of the firmware pay the Shell's countdown.
+_rq_launcher_heals() {
+    [[ -z "${SHELL_OVERRIDE:-}" &&
+       "$SHELL_LAUNCHER_STAGED" == true &&
+       "${AXL_SHELL_LAUNCHER:-auto}" != "1" &&
+       "${AXL_SHELL_LAUNCHER_RETRIED:-0}" != "1" ]]
+}
+# _rq_phase_watch TPID LOG: the shared watcher on this run's bounds.
+_rq_phase_watch() {
+    local chain=0
+    _rq_phase_wpid=""
+    [[ "$SENTINEL_STAGED" == true ]] || return 0
+    if _rq_launcher_heals; then
+        chain=$(( BOOT_TIMEOUT / 4 ))
+        (( chain >= 1 )) || chain=1
+    fi
+    axl_phase_watch "$1" "$2" "$TMPDIR" "$_rq_launch_us" "$BOOT_TIMEOUT" "$TIMEOUT" "$chain"
+    _rq_phase_wpid=$AXL_PHASE_WATCH_PID
+}
+_rq_phase_unwatch() {
+    axl_phase_unwatch "$_rq_phase_wpid"
+    _rq_phase_wpid=""
+}
+# _rq_signal_diag RC: the guard trap's diagnosis -- a booted foreground run
+# only (_rq_launch_us set; the pooled and --screenshot launches share the
+# guard but have no such guest). The trap runs it in a subshell, so nothing
+# in it can cut the cleanup after it short.
+_rq_signal_diag() {
+    [[ -n "$_rq_launch_us" ]] || return 0
+    axl_guest_signal_diag run-qemu "$1" "${LOG:-}" "${TMPDIR:-}" "$_rq_launch_us" \
+        "$BOOT_TIMEOUT" --boot-timeout "$TIMEOUT" --timeout
+}
 
 # _rq_staged_inputs -- the tree files _rq_stage_files and --nsh hand the guest
 # on EITHER path, one per line: the skip cache's inputs both launches record
@@ -1165,10 +1692,72 @@ _rq_print_output() {
     if [[ "$RAW" == "true" ]]; then
         cat "$1"
     else
-        sed -n "/$APP_OUTPUT_SENTINEL\|to continue\./,/^Reset with/p" "$1" | \
-            grep -vF "$APP_OUTPUT_SENTINEL" | \
-            grep -v "to continue\." | \
-            grep -v "^Reset with"
+        # One sed, not a grep chain: under pipefail a `grep -v` that selects
+        # no line exits 1, which failed every run whose app printed nothing.
+        sed -n "/$APP_OUTPUT_SENTINEL\|to continue\./,/^Reset with/{
+            /to continue\./d
+            /^Reset with/d
+            p
+        }" "$1" | axl_drop_sentinel
+    fi
+}
+
+# _rq_console_fit -- (an interactive run) the text mode the guest's console
+# shows: RQ_FIT_COLS and RQ_FIT_ROWS, read once and used twice -- startup.nsh's
+# `mode` line and the host's scroll region (DECSTBM), which must agree: when
+# output scrolls, TerminalDxe saturates its cursor at MaxRow-1 and a later
+# absolute move lands on the host's row MaxRow, so a host region of any other
+# height puts it in stale output. The mode is the largest of the firmware's
+# for this run's display that the user's terminal holds (by area; else the
+# smallest), from its release's measured list (axl-firmware-select.py
+# --text-modes ... --fit). A custom --nsh sets no mode, so the console stays
+# in the one the firmware starts in (--current). A firmware with no such
+# list, or a terminal whose size cannot be read, keeps the earlier rule:
+# 100x31, or 80x25 on a terminal under 31 rows (the two modes every OVMF
+# exposes). A selector that could not answer (it failed, a manifest it could
+# not read, no python3) is WARNED, never read as "no list".
+_rq_console_fit() {
+    local size rows=0 cols=0 display out rc sel
+    local -a ask=()
+    if command -v stty >/dev/null 2>&1; then
+        size=$(stty size 2>/dev/null) && [[ -n "$size" ]] && rows=${size% *} cols=${size#* }
+    fi
+    # The run's display, as the release measured it: x64's built-in std VGA
+    # (also --gpu's), none with --no-gpu; AARCH64 has none unless --gpu adds
+    # virtio-gpu. (-i refuses --display and --screenshot, the other two ways
+    # to a virtio-gpu.)
+    case "$ARCH" in
+        X64)
+            if [[ "$NO_GPU" == "true" ]]; then display=serial; else display=std-vga; fi ;;
+        *)
+            if [[ "$ENABLE_GPU" == "true" ]]; then display=virtio-gpu; else display=serial; fi ;;
+    esac
+    if [[ -n "$CUSTOM_NSH" ]]; then
+        ask=(--current)
+    elif [[ "$rows" =~ ^[1-9][0-9]*$ && "$cols" =~ ^[1-9][0-9]*$ ]]; then
+        ask=(--fit "${cols}x${rows}")
+    fi
+    sel="$(dirname "${BASH_SOURCE[0]}")/axl-firmware-select.py"
+    if (( ${#ask[@]} )) && ! command -v python3 >/dev/null 2>&1; then
+        log_warning "run-qemu: console fit: no python3 to read the firmware's text modes -- the earlier rule decides"
+    elif (( ${#ask[@]} )); then
+        rc=0
+        out=$(python3 -I "$sel" --text-modes "$FW_CODE" --display "$display" "${ask[@]}" 2>&1) || rc=$?
+        if (( rc == 0 )) && [[ "$out" =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
+            RQ_FIT_COLS=${BASH_REMATCH[1]} RQ_FIT_ROWS=${BASH_REMATCH[2]}
+            return 0
+        fi
+        case "$rc:$out" in
+            "3:no release manifest above "*|"3:no text modes for display "*|"3:no current text mode for display "*)
+                ;;  # no measured list: the earlier rule
+            *)
+                log_warning "run-qemu: console fit: axl-firmware-select.py exited $rc: ${out:-saying nothing} -- the earlier rule decides" ;;
+        esac
+    fi
+    if [[ "$rows" =~ ^[1-9][0-9]*$ && "$rows" -lt 31 ]]; then
+        RQ_FIT_COLS=80 RQ_FIT_ROWS=25
+    else
+        RQ_FIT_COLS=100 RQ_FIT_ROWS=31
     fi
 }
 
@@ -1227,6 +1816,59 @@ _rq_pool_why=""     # why a run inside a lease boots ("" = it pools)
 _rq_pool_fail=""    # a pooled attempt's failure, which then boots
 _rq_nsh_kept=()     # the --nsh lines a pooled run executes (boilerplate dropped)
 _RQ_NO_APP="AXL-POOL-NO-APP"   # the pooled script's probe: the app was not delivered
+# The lease's live-run marker (AXL_POOL_BG_MARKER, axl-common.sh: who holds
+# it, who reads it). Every change to it is made under an exclusive flock on
+# the share directory itself -- no lock file a guest's `ls` would show -- so
+# a check and the write after it are one step: two callers finding the same
+# stale marker cannot both take it, and a drop cannot remove a marker another
+# run has just taken. Written to a file of its own and renamed into place, so
+# a reader without the lock never sees it half written.
+# The marker names one process for good: "<pid> <starttime>" (axl-common.sh).
+# _rq_bg_live_locked CMD...: CMD under the lock (2 when it cannot be had; a
+# share that cannot be opened says nothing on stderr -- the caller says why).
+_rq_bg_live_locked() {
+    local lk rc=0
+    { exec {lk}< "$AXL_POOL_HOST_DIR"; } 2>/dev/null || return 2
+    if ! flock -w 10 "$lk"; then exec {lk}<&-; return 2; fi
+    "$@" || rc=$?
+    exec {lk}<&-
+    return "$rc"
+}
+# _rq_bg_live_names PID: the marker names PID -- the very process (its
+# start time too), not a pid since reused.
+_rq_bg_live_names() {
+    local pid="" start=""
+    { read -r pid start < "$AXL_POOL_HOST_DIR/$AXL_POOL_BG_MARKER"; } 2>/dev/null || return 1
+    [[ "$pid" == "$1" && -n "$start" && "$start" == "$(axl_pid_starttime "$1")" ]]
+}
+# _rq_bg_live_write PID: the marker names PID (under the lock).
+_rq_bg_live_write() {
+    local m="$AXL_POOL_HOST_DIR/$AXL_POOL_BG_MARKER" start
+    start=$(axl_pid_starttime "$1") || return 2
+    [[ -n "$start" ]] || return 2
+    { echo "$1 $start" > "$m.$1" && mv -f "$m.$1" "$m"; } 2>/dev/null || { rm -f "$m.$1"; return 2; }
+}
+# _rq_bg_live_take_locked / _rq_bg_live_take: take the marker for this
+# script, replacing a stale one -- 0 taken, 1 a live run holds it, 2 it
+# could not be written (the share, the lock). Taken BEFORE the restore.
+_rq_bg_live_take_locked() {
+    axl_pool_bg_live_pid > /dev/null && return 1
+    _rq_bg_live_write "$$"
+}
+_rq_bg_live_take() { _rq_bg_live_locked _rq_bg_live_take_locked; }
+# _rq_bg_live_pass FROM TO: the marker moved from pid FROM to pid TO, if FROM
+# still holds it (the launcher handing it to the run's owner).
+_rq_bg_live_pass_locked() {
+    _rq_bg_live_names "$1" || return 1
+    _rq_bg_live_write "$2"
+}
+_rq_bg_live_pass() { _rq_bg_live_locked _rq_bg_live_pass_locked "$@"; }
+# _rq_bg_live_drop PID: the marker removed, if it still names PID.
+_rq_bg_live_drop_locked() {
+    _rq_bg_live_names "$1" && rm -f "$AXL_POOL_HOST_DIR/$AXL_POOL_BG_MARKER"
+    return 0
+}
+_rq_bg_live_drop() { _rq_bg_live_locked _rq_bg_live_drop_locked "$1" || true; }
 _rq_nsh_enters=1    # the run enters its directory (a --nsh without `fs0:` does not)
 
 # _rq_nsh_word LINE: LINE trimmed and lowercased, as a Shell command compares.
@@ -1272,7 +1914,10 @@ _rq_nsh_check() {
         drop[$i]=1
         nxt=$i
     done
-    if (( last > first )) && [[ -z "${drop[$last]:-}" && "$(_rq_nsh_word "${lines[last]}")" == "reset -s" ]]; then
+    # Not a --background run's: there the reset ENDS the run (its caller waits
+    # for the guest to go), which nothing on a lease does -- it boots.
+    if [[ "$BACKGROUND" != true ]] && (( last > first )) \
+            && [[ -z "${drop[$last]:-}" && "$(_rq_nsh_word "${lines[last]}")" == "reset -s" ]]; then
         drop[$last]=1
     fi
     _rq_nsh_kept=()
@@ -1313,16 +1958,21 @@ _rq_pool_decide() {
         _rq_pool_why="--arch $ARCH; the lease is ${AXL_POOL_ARCH:-of no arch}"
         return
     fi
-    # The way of running a pooled guest cannot give. First wins.
-    if   [[ -n "$SCREENSHOT" ]];        then opt=--screenshot
-    elif [[ -n "$SENDKEY_SEQ$SENDMOUSE_SEQ$HOLDKEY_SEQ" ]]; then opt="--sendkey/--sendmouse/--holdkey"
+    # The way of running a pooled guest cannot give. First wins. A screenshot
+    # and its input are done over the lease's QMP (_rq_pool_shot); input
+    # without a screenshot is a booted mode of its own. Keys typed on a USB
+    # keyboard are lost at the agent's 1 ms tick, so they need a class whose
+    # agent leaves the firmware's tick alone (agent_latency = "firmware").
+    if [[ -z "$SCREENSHOT" && -n "$SENDKEY_SEQ$SENDMOUSE_SEQ$HOLDKEY_SEQ" ]]; then
+        opt="--sendkey/--sendmouse/--holdkey without --screenshot"
+    elif [[ -n "$SENDKEY_SEQ$HOLDKEY_SEQ" && "${AXL_POOL_AGENT_LATENCY:-}" != firmware ]]; then
+        opt="--sendkey/--holdkey on a class whose agent_latency is ${AXL_POOL_AGENT_LATENCY:-unknown}, not firmware"
     elif [[ -n "$DISPLAY_BACKEND" ]];   then opt="--display/--gui/--vnc"
     elif [[ "$INTERACTIVE" == true ]];  then opt=--interactive
-    elif [[ -n "$MOUNT_DIR" ]];         then opt=--mount
-    elif [[ "$BACKGROUND" == true ]];   then opt=--background
-    elif [[ -n "$DEBUGCON_LOG" ]];      then opt=--debugcon
     elif [[ -n "$GDB_PORT" ]];          then opt=--gdb
-    elif [[ -n "$SERIAL_SOCKET" ]];     then opt=--serial-socket
+    elif [[ -n "$SERIAL_SOCKET" ]] && ! command -v socat > /dev/null 2>&1; then
+        # The socket's bridge to the lease's serial input is socat's.
+        opt="--serial-socket without socat"
     elif [[ -n "$MONITOR_SOCKET$QMP_SOCKET" ]]; then opt="--monitor-socket/--qmp-socket"
     elif [[ "$REBOOT" == true ]];       then opt=--reboot
     elif [[ "$BOOT_TARGET" == true ]];  then opt=--boot-target
@@ -1330,9 +1980,73 @@ _rq_pool_decide() {
     elif [[ "$QCOW2" == true || -n "$STATE_DIR" ]]; then opt="--qcow2/--state-dir"
     elif [[ -n "$HOSTFWD_BIND" ]];      then opt=--hostfwd-bind
     elif [[ -n "$TAP_IFACE" ]];         then opt=--tap
-    elif (( ${#HOSTFWDS[@]} > 0 ));     then opt=--hostfwd
     fi
     if [[ -n "$opt" ]]; then _rq_pool_why="$opt: not done on a pooled guest"; return; fi
+    # --mount: a mount class's lease has a volume of its own, the guest's fs1:
+    # as a boot's --mount is, over a directory this run fills from DIR
+    # (_rq_pool_begin). A test's script names it FS1:, so a lease whose
+    # mount is another volume boots; so does a DIR that IS that directory or
+    # lies inside it (a --background run's MOUNT_DIR= passed back in): the
+    # run's restore empties it before the fill could read it.
+    if [[ -n "$MOUNT_DIR" ]]; then
+        if [[ -z "${AXL_POOL_MOUNT_HOST_DIR:-}" ]]; then
+            _rq_pool_why="--mount: the lease's class has no mount (no AXL_POOL_MOUNT_HOST_DIR)"; return
+        fi
+        local mreal
+        mreal=$(cd "$AXL_POOL_MOUNT_HOST_DIR" 2> /dev/null && pwd -P) || mreal="$AXL_POOL_MOUNT_HOST_DIR"
+        if [[ "$MOUNT_DIR" == "$mreal" || "$MOUNT_DIR" == "$mreal"/* ]]; then
+            _rq_pool_why="--mount $MOUNT_DIR: inside the lease's own mount, which the run's restore empties"; return
+        fi
+        # (The other way round, the fill would copy DIR into a part of itself.)
+        if [[ "$mreal" == "$MOUNT_DIR"/* ]]; then
+            _rq_pool_why="--mount $MOUNT_DIR: it holds the lease's own mount"; return
+        fi
+        if [[ "${AXL_POOL_MOUNT_VOLUME:-}" != [fF][sS]1: ]]; then
+            _rq_pool_why="--mount: the lease's mount is ${AXL_POOL_MOUNT_VOLUME:-unnamed}, a boot's is fs1:"; return
+        fi
+        if [[ "$MOUNT_TAG" != "$MOUNT_TAG_DEFAULT" ]]; then
+            _rq_pool_why="--mount DIR:$MOUNT_TAG: the lease's mount has the pool's tag, not $MOUNT_TAG"; return
+        fi
+    fi
+    # --hostfwd: added to the leased guest at run time, over its QMP socket
+    # (_rq_pool_fwd), as port numbers. (Without --net it forwards nothing,
+    # booted or pooled: it is part of the user network --net makes.)
+    local f
+    if [[ "$NET" == true ]] && (( ${#HOSTFWDS[@]} > 0 )); then
+        if [[ -z "${AXL_POOL_QMP:-}" ]]; then
+            _rq_pool_why="--hostfwd: the lease names no QMP socket (AXL_POOL_QMP)"; return
+        fi
+        for f in "${HOSTFWDS[@]}"; do
+            if ! [[ "$f" =~ ^(auto|[1-9][0-9]{0,4}):([1-9][0-9]{0,4})$ ]] \
+               || (( BASH_REMATCH[2] > 65535 )) \
+               || { [[ "${BASH_REMATCH[1]}" != auto ]] && (( BASH_REMATCH[1] > 65535 )); }; then
+                _rq_pool_why="--hostfwd $f: not HOST:GUEST port numbers (HOST may be auto)"; return
+            fi
+        done
+    fi
+    # --tpm: the lease's own TPM -- a TPM class's (axlvmpool DESIGN item 53),
+    # which the lease exports nothing about -- read from its QEMU: the
+    # tpm-tis a booted --tpm run adds (AARCH64's tpm-tis-device reports as
+    # tpm-tis too). Its state is the snapshot's: every run of the lease meets
+    # the same seeds; a --tpm-state DIR is not used.
+    if [[ "$TPM_ENABLED" == true ]]; then
+        local tout trc=0 tmodel
+        if [[ -z "${AXL_POOL_QMP:-}" ]]; then
+            _rq_pool_why="--tpm: the lease names no QMP socket (AXL_POOL_QMP)"; return
+        fi
+        tout=$(_rq_axlpool qmp "$AXL_POOL_QMP" query-tpm 2> /dev/null) || trc=$?
+        if (( trc != 0 )); then
+            _rq_pool_why="--tpm: the lease's QEMU did not answer query-tpm (exit $trc)"; return
+        fi
+        tmodel=""
+        if [[ "$tout" =~ \"model\":\ *\"([^\"]*)\" ]]; then tmodel="${BASH_REMATCH[1]}"; fi
+        if [[ -z "$tmodel" ]]; then
+            _rq_pool_why="--tpm: the lease's machine has no TPM (query-tpm: ${tout//$'\n'/ })"; return
+        fi
+        if [[ "$tmodel" != tpm-tis ]]; then
+            _rq_pool_why="--tpm: the lease's TPM is $tmodel, not the tpm-tis a boot adds"; return
+        fi
+    fi
     # The machine: the lease's class's, fact for fact (_rq_machine_diff).
     if [[ -z "${AXL_POOL_CLASS_ARGS+set}" ]]; then
         _rq_pool_why="the lease names no machine (no AXL_POOL_CLASS_ARGS)"; return
@@ -1350,17 +2064,21 @@ _rq_pool_decide() {
     if [[ -n "$CUSTOM_NSH" ]]; then
         if [[ ! -f "$CUSTOM_NSH" ]]; then _rq_pool_why="its --nsh is not a file"; return; fi
         _rq_nsh_check "$CUSTOM_NSH"
+        [[ -z "$_rq_pool_why" ]] || return 0
+    fi
+    # Last -- a run that boots anyway does not wait for it: an earlier pooled
+    # --background run of this script still live (the lease's marker); the
+    # restore would end it. A run just ended is let finish (up to 5 s).
+    local live=""
+    if live=$(axl_pool_bg_live_wait 5); then
+        _rq_pool_why="an earlier --background run holds the leased guest (pid $live)"; return
     fi
 }
 
-# The axlpool command line, run to completion (AXL_POOL_CLI replaces it: a
-# test's stub).
+# The pool's command line, run to completion (axl-common.sh axl_pool_cli:
+# AXL_POOL_CLI replaces it, a test's stub).
 _rq_axlpool() {
-    if [[ -n "${AXL_POOL_CLI:-}" ]]; then
-        "$AXL_POOL_CLI" "$@"
-    else
-        (cd "$(dirname "$0")/../test/pool" && exec python3 -m axlpool "$@")
-    fi
+    axl_pool_cli "$@"
 }
 
 # _rq_record_inputs FILE...: the skip cache's inputs for this test (the
@@ -1391,30 +2109,207 @@ _rq_clean_log() {
     axl_strip_escapes "$1" | tr -d '\r' > "$2"
 }
 
+# Both gates sample at 0.25 s, so they report exact quarter-seconds plus the
+# raw tick count: with --sendkey-settle 0 a gate's wait is the only readout of
+# the guest's post-key repaint latency, and its margin is invisible at 1 s.
+# ${1:-0}: an unset argument would hand awk a bare `/4`, a parse error on
+# stderr in place of a number.
+_ticks_secs() { awk "BEGIN{printf \"%.2f\", ${1:-0}/4}"; }
+
+# _rq_seen LOG OFF ERE: how many lines of LOG past byte OFF match ERE.
+_rq_seen() {
+    tail -c "+$(( $2 + 1 ))" "$1" 2>/dev/null | /usr/bin/grep -acE "$3" || true
+}
+
+# _rq_gate_sendkey_after LOG OFF: --sendkey-after -- wait until the guest
+# prints SENDKEY_AFTER (in LOG past byte OFF) before any key is typed, instead
+# of a wall clock that does not move when the host slows down (keys typed
+# before the app bound ConIn read as an app bug). Bounded: on expiry it types
+# anyway and says why. Booted and pooled runs share it, messages included.
+_rq_gate_sendkey_after() {
+    local log="$1" off="$2" cap ticks=0
+    cap=$(( TIMEOUT - 5 )); (( cap < 5 )) && cap=5
+    while (( $(_rq_seen "$log" "$off" "$SENDKEY_AFTER") == 0 )); do
+        if (( ticks >= cap * 4 )); then
+            echo "[run-qemu] WARNING: --sendkey-after '$SENDKEY_AFTER' not seen" \
+                 "in ${cap}s; typing anyway (keys may be lost)" >&2
+            break
+        fi
+        sleep 0.25
+        ticks=$(( ticks + 1 ))
+    done
+    echo "[run-qemu] --sendkey-after: guest ready after $(_ticks_secs $ticks)s" "($ticks ticks)" >&2
+    sleep 0.5   # let the app finish the paint that followed its marker
+}
+
+# _rq_gate_screenshot_after LOG OFF: --screenshot-after ERE
+# [--screenshot-after-count N] -- wait for the guest to say it finished
+# painting (counted past OFF, the log's size before the first key, so a
+# marker printed earlier cannot satisfy it). COUNT, because an app that
+# repaints per key emits the marker at key 1; a first-match gate would capture
+# the torn frame it exists to prevent. A marker seen MORE often than waited
+# for is said: the gate stopped at an earlier paint. Booted and pooled runs
+# share it.
+_rq_gate_screenshot_after() {
+    local log="$1" off="$2" want cap ticks=0 seen=0
+    want="${SCREENSHOT_AFTER_COUNT:-1}"
+    if [[ ! "$want" =~ ^[0-9]+$ ]] || (( want < 1 )); then
+        echo "[run-qemu] --screenshot-after-count: '$want' is not a positive" \
+             "integer; using 1" >&2
+        want=1
+    fi
+    cap=$(( TIMEOUT - 3 )); (( cap < 3 )) && cap=3
+    while :; do
+        seen=$(_rq_seen "$log" "$off" "$SCREENSHOT_AFTER")
+        (( seen >= want )) && break
+        if (( ticks >= cap * 4 )); then
+            echo "[run-qemu] WARNING: --screenshot-after '$SCREENSHOT_AFTER' seen" \
+                 "$seen time(s), wanted $want, in ${cap}s;" \
+                 "capturing anyway (frame may be mid-repaint)" >&2
+            break
+        fi
+        sleep 0.25
+        ticks=$(( ticks + 1 ))
+    done
+    echo "[run-qemu] --screenshot-after: $seen/$want match(es)" \
+         "after $(_ticks_secs $ticks)s ($ticks ticks)" >&2
+    if (( seen > want )); then
+        echo "[run-qemu] WARNING: '$SCREENSHOT_AFTER' matched $seen times but the" \
+             "gate waited for $want. If your app emits this marker per REPAINT," \
+             "pass --screenshot-after-count $seen or make the marker" \
+             "self-identifying (e.g. 'PAINT n=3'); otherwise the capture was gated" \
+             "on an EARLIER paint." >&2
+    fi
+}
+
+# _rq_shot_save PPM DEST: QEMU's `screendump` writes PPM; DEST's extension
+# says what to write -- a .ppm is copied, anything else converted with
+# ImageMagick, else Pillow. With neither, it refuses to name a PPM a PNG: it
+# keeps the PPM beside DEST, says so, and returns 1.
+_rq_shot_save() {
+    local src="$1" dest="$2" ext
+    ext="${dest##*.}"
+    ext="${ext,,}"
+    if [[ "$ext" == "ppm" ]]; then
+        cp "$src" "$dest"
+    elif command -v convert &>/dev/null; then
+        convert "$src" "$dest"
+    elif python3 -c 'import PIL' 2>/dev/null; then
+        python3 -c '
+import sys
+from PIL import Image
+Image.open(sys.argv[1]).save(sys.argv[2])
+' "$src" "$dest"
+    else
+        echo "ERROR: --screenshot $dest requires ImageMagick (convert) or Python Pillow for .${ext} output" >&2
+        echo "       install one of:  dnf install ImageMagick   |   pip install pillow" >&2
+        echo "       or use a .ppm destination to skip conversion" >&2
+        cp "$src" "${dest%.*}.ppm"
+        echo "Raw PPM saved instead: ${dest%.*}.ppm" >&2
+        return 1
+    fi
+    echo "Screenshot saved: $dest"
+}
+
+# _rq_pool_shot OFF PTMP: a --screenshot run on the leased guest, while the
+# agent runs its script: the booted mode's gates, its input, and its capture,
+# over the lease's QMP (send-key, input-send-event, screendump -- named
+# commands, no human monitor) with the guest's console read past OFF. The
+# capture is written to PTMP/screenshot.ppm. The timings are the booted
+# mode's: SHOT_WAIT (or --timeout - 3) when nothing gates the input.
+_rq_pool_shot() {
+    local off="$1" ptmp="$2" log="$AXL_POOL_SERIAL" ticks key part keys hk hk_code hk_ms
+    local m fx fy click vx vy key_delay=0.4 wait
+    local -a _rq_parts=()
+    [[ "$ARCH" == AARCH64 ]] && key_delay=1.0
+    _rq_pq() { _rq_axlpool qmp "$AXL_POOL_QMP" "$@" > /dev/null 2>&1; }
+    if [[ -n "$SENDKEY_AFTER" ]]; then
+        _rq_gate_sendkey_after "$log" "$off"
+    else
+        wait="${SHOT_WAIT:-$((TIMEOUT - 3))}"; (( wait < 3 )) && wait=3
+        sleep "$wait"
+    fi
+    local sa_off
+    sa_off=$(stat -c %s "$log" 2>/dev/null || echo 0)
+    if [[ -n "$SENDKEY_SEQ" ]]; then
+        for key in $SENDKEY_SEQ; do
+            # An HMP sendkey token ("ctrl-alt-delete", "0x1c") as QMP send-key:
+            # its parts are qcodes, or a raw keycode in hex.
+            keys=""
+            IFS='-' read -ra _rq_parts <<< "$key"
+            for part in "${_rq_parts[@]}"; do
+                [[ -n "$keys" ]] && keys+=","
+                if [[ "$part" =~ ^0x[0-9a-fA-F]+$ ]]; then
+                    keys+="{\"type\":\"number\",\"data\":$(( part ))}"
+                else
+                    keys+="{\"type\":\"qcode\",\"data\":\"$part\"}"
+                fi
+            done
+            _rq_pq send-key "{\"keys\":[$keys]}" \
+                || echo "[run-qemu] QMP send-key FAILED: $key" >&2
+            sleep "$key_delay"
+        done
+        sleep "$(awk "BEGIN{printf \"%.3f\", ${SENDKEY_SETTLE_MS:-1500}/1000}")"
+    fi
+    if [[ -n "$HOLDKEY_SEQ" ]]; then
+        for hk in $HOLDKEY_SEQ; do
+            IFS=':' read -r hk_code hk_ms <<< "$hk"
+            [[ -z "$hk_ms" ]] && hk_ms=500
+            if [[ -z "$hk_code" || ! "$hk_ms" =~ ^[0-9]+$ ]]; then
+                echo "[run-qemu] --holdkey: bad spec '$hk' (want QCODE:MS); skipping" >&2
+                continue
+            fi
+            # One named command: QEMU presses the key and releases it after
+            # hold-time ms on its own timer -- exact, whatever a process start
+            # costs (a 60 ms tap must not cross UsbKbDxe's ~500 ms repeat
+            # delay on a loaded host). Then wait the hold out, as a booted run.
+            _rq_pq send-key "{\"keys\":[{\"type\":\"qcode\",\"data\":\"$hk_code\"}],\"hold-time\":$hk_ms}" \
+                || echo "[run-qemu] QMP --holdkey FAILED: $hk" >&2
+            sleep "$(awk "BEGIN{printf \"%.3f\", $hk_ms/1000}")"
+        done
+        sleep 1.5
+    fi
+    if [[ -n "$SENDMOUSE_SEQ" ]]; then
+        # One call per event, as the lease's QMP proxy takes them.
+        _rq_ise() { local a; for a in "$@"; do _rq_pq input-send-event "$a" || true; done; }
+        _rq_mouse_inject "$key_delay"
+    fi
+    if [[ -n "$SCREENSHOT_AFTER" ]]; then
+        _rq_gate_screenshot_after "$log" "$sa_off"
+    fi
+    for ticks in 1 2 3; do
+        _rq_pq screendump "{\"filename\":\"$ptmp/screenshot.ppm\"}" && break
+        sleep 1
+    done
+    for ticks in $(seq 1 20); do [[ -s "$ptmp/screenshot.ppm" ]] && break; sleep 0.1; done
+}
+
 # _rq_run_pooled: the run on the leased guest. On success it prints what a
 # booted run prints and EXITS; on a pool failure it returns 0 with the reason
 # in _rq_pool_fail, having printed nothing. (Never a non-zero return: it is
 # called as a plain command so that `set -e` holds inside it, as it does for
 # the booted path -- `f || ...` would turn errexit off for its whole body.)
 _rq_sentinel=""
-_rq_run_pooled() {
-    local vol dir host d k n=0 call gcall rc=0 out t0 t1 off size prev stable epid fwlog fwoff
-    local restore_s warmup="$CPU_WARMUP"
-    vol="${AXL_POOL_GUEST_DIR%%:*}:"
+# _rq_pool_stage: the run's own directory in the lease's share -- the next
+# number, the earlier runs' removed -- with the app and the staged files.
+# Sets _rq_call (its host path) and _rq_gcall (its path on the share's
+# volume, `\lease-1\rq-3`); on a failure, _rq_pool_fail.
+_rq_call="" _rq_gcall=""
+_rq_pool_stage() {
+    local dir host d k n=0
     dir="${AXL_POOL_GUEST_DIR#*:}"
     host="$AXL_POOL_HOST_DIR"
-    # A directory of its own: the next number, the earlier runs' removed.
     for d in "$host"/rq-*; do
         k="${d##*/rq-}"
         [[ -d "$d" && "$k" =~ ^[0-9]+$ ]] && (( k > n )) && n=$k
         rm -rf "$d"
     done
     n=$(( n + 1 ))
-    call="$host/rq-$n"
-    gcall="$dir\\rq-$n"
-    mkdir -p "$call" || { _rq_pool_fail="cannot make $call"; return 0; }
-    cp "$EFI_FILE" "$call/$EFI_NAME"
-    _rq_stage_files "$call"
+    _rq_call="$host/rq-$n"
+    _rq_gcall="$dir\\rq-$n"
+    mkdir -p "$_rq_call" || { _rq_pool_fail="cannot make $_rq_call"; return 0; }
+    cp "$EFI_FILE" "$_rq_call/$EFI_NAME"
+    _rq_stage_files "$_rq_call"
     # The Shell looks a bare `tool` up as tool.EFI -- the extension upper
     # case. FAT matches it; the share (virtio-fs over a Linux directory) is
     # case-sensitive and does not. So each staged .efi is reachable by that
@@ -1423,7 +2318,13 @@ _rq_run_pooled() {
     # (measured: the agent answers not-run for `tool.efi` too).
     while IFS= read -r -d '' d; do
         cp -f "$d" "${d%.efi}.EFI"
-    done < <(find "$call" -type f -name '*.efi' -print0)
+    done < <(find "$_rq_call" -type f -name '*.efi' -print0)
+    axl_observe_staged "$_rq_call"
+}
+# _rq_pool_script VOL: the run's script, run-qemu.nsh in its directory, with
+# VOL (`fs1:`) the volume the Shell running it calls the share.
+_rq_pool_script() {
+    local vol="$1" gcall="$_rq_gcall"
     {
         echo "@echo -off"
         if [[ "$_rq_nsh_enters" == 1 ]]; then
@@ -1464,42 +2365,260 @@ _rq_run_pooled() {
         # app returning 14, booted instead. A boot discards the status too.
         # The `@`: a kept `echo -on` line must not make the Shell echo it.
         echo "@cd ."
-    } > "$call/run-qemu.nsh"
-
+    } > "$_rq_call/run-qemu.nsh"
+}
+# _rq_pool_begin: what every pooled run does first -- its temp dir
+# (_rq_ptmp), the run's directory staged, the guest restored to a fresh
+# machine when something has used it, marked used, and the firmware DEBUG log
+# found. Sets _rq_restore_s, _rq_fwlog and
+# _rq_fwoff; on a pool failure, _rq_pool_fail (the temp dir already gone).
+_rq_restore_s="" _rq_fwlog="" _rq_fwoff=0
+_rq_pool_begin() {
+    local rc=0 out t0 t1
     # Global: the EXIT trap reads it after this function has returned.
     _rq_ptmp=$(mktemp -d -t axl-rqpool.XXXXXXXX)
-    local ptmp="$_rq_ptmp"
     # The sentinel goes with the temp dir on ANY exit: a signal mid-run would
     # otherwise leave it, and the sampler polling a guest that lives on.
     axl_trap_cleanup '[[ -n "$_rq_sentinel" ]] && kill "$_rq_sentinel" 2>/dev/null; rm -rf "$_rq_ptmp"'
+    _rq_pool_stage
+    if [[ -n "$_rq_pool_fail" ]]; then _rq_pool_end; return 0; fi
 
     # A fresh machine, as a boot gives (the restore drops what an earlier
-    # run, or the test itself, left in the guest).
+    # run, or the test itself, left in the guest) -- unless nothing has used
+    # the guest since the pool granted it clean (the guest-used mark,
+    # axl-common.sh axl_pool_guest_used): a lease's first run then skips a
+    # restore that would change nothing (restore=- on its TIMING line).
     _rq_tm_begin pooled
-    axl_timing_now t0
-    out=$(_rq_axlpool restore 2>&1) || rc=$?
-    if (( rc != 0 )); then
-        _rq_pool_fail="the pool could not restore the guest (exit $rc: ${out%%$'\n'*})"
+    if axl_pool_guest_used; then
+        axl_timing_now t0
+        out=$(_rq_axlpool restore 2>&1) || rc=$?
+        if (( rc != 0 )); then
+            _rq_pool_fail="the pool could not restore the guest (exit $rc: ${out%%$'\n'*})"
+            _rq_tm_start=""
+            _rq_pool_end
+            return 0
+        fi
+        axl_timing_now t1
+        axl_timing_secs _rq_restore_s $(( t1 - t0 ))
+    else
+        _rq_restore_s="-"
+    fi
+    # Marked BEFORE anything below touches the guest (forwards, the run):
+    # whatever runs on it next must restore it. Unmarked, it would not.
+    if ! axl_pool_mark_used; then
+        _rq_pool_fail="could not mark the leased guest used ($AXL_POOL_USED_MARK_FILE)"
         _rq_tm_start=""
         _rq_pool_end
         return 0
     fi
-    axl_timing_now t1
-    axl_timing_secs restore_s $(( t1 - t0 ))
 
-    off=$(stat -c %s "$AXL_POOL_SERIAL" 2>/dev/null || echo 0)
     # The guest's firmware DEBUG output (an AARCH64 guest's debug UART, an
     # X64 guest's debugcon): its log, beside the console's in the guest's
     # state dir, from here on.
-    fwlog="$(dirname "$AXL_POOL_SERIAL")/firmware-debug.log"
-    if [[ ! -f "$fwlog" ]]; then
+    _rq_fwlog="$(dirname "$AXL_POOL_SERIAL")/firmware-debug.log"
+    if [[ ! -f "$_rq_fwlog" ]]; then
         # Nothing to read an ASSERT from: a boot, not a blind run.
-        _rq_pool_fail="the leased $ARCH guest has no firmware debug log ($fwlog)"
+        _rq_pool_fail="the leased $ARCH guest has no firmware debug log ($_rq_fwlog)"
         _rq_tm_start=""
         _rq_pool_end
         return 0
     fi
-    fwoff=$(stat -c %s "$fwlog" 2>/dev/null || echo 0)
+    _rq_fwoff=$(stat -c %s "$_rq_fwlog" 2>/dev/null || echo 0)
+
+    # The lease's mount, filled from --mount's DIR: after the restore (the
+    # pool empties the mount there, and at the grant), before anything of the
+    # run starts. A boot after a failure here mounts DIR itself.
+    # (The fill's state is a foreground run's alone: a --background run
+    # copies nothing back.)
+    if [[ -n "$MOUNT_DIR" ]] && ! { _rq_dir_mirror "$MOUNT_DIR" "$AXL_POOL_MOUNT_HOST_DIR" \
+            && { [[ "$BACKGROUND" == true ]] \
+                 || _rq_tree_state "$AXL_POOL_MOUNT_HOST_DIR" "$_rq_ptmp/mount.filled"; }; }; then
+        _rq_pool_fail="could not fill the lease's mount ($AXL_POOL_MOUNT_HOST_DIR) from $MOUNT_DIR"
+        _rq_tm_start=""
+        _rq_pool_end
+        return 0
+    fi
+
+    # The run's forwards: after the restore (which dropped every earlier
+    # run's), before anything of the run starts.
+    _rq_pool_fwd
+    if [[ -n "$_rq_pool_fail" ]]; then
+        _rq_pool_undo_fwds
+        _rq_tm_start=""
+        _rq_pool_end
+        return 0
+    fi
+}
+# _rq_dir_mirror SRC DST: DST's contents made SRC's -- everything in DST
+# removed, then SRC's entries (dotfiles too) copied in with their modes and
+# times. DST itself stays, its own mode too: a lease's mount is served by its
+# inode, and `cp -a SRC/. DST` would give DST SRC's mode (a read-only DIR, a
+# mount the guest cannot write). Non-zero when either step failed; its
+# messages are the caller's to say.
+_rq_dir_mirror() {
+    find "$2" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2> /dev/null \
+        && find "$1" -mindepth 1 -maxdepth 1 -exec cp -a -t "$2" {} + 2> /dev/null
+}
+# _rq_tree_state DIR OUT: DIR's entries as OUT.lines (kind, size, mtime,
+# ctime, mode and path of each, NUL-ended) and OUT.paths (the paths alone),
+# each sorted -- the state _rq_mount_back compares the guest's leavings
+# against. The ctime is what no guest can set: a same-size rewrite whose
+# mtime was put back (tar -x, a preserving cp, an sftp setstat) still moves
+# it, and reading moves nothing. An entry that goes while the walk runs (a
+# guest --timeout left running) is not an error.
+_rq_tree_state() {
+    find "$1" -ignore_readdir_race -mindepth 1 -printf '%y %s %T@ %C@ %m\t%P\0' 2> /dev/null \
+            | LC_ALL=C sort -z > "$2.lines" \
+        && find "$1" -ignore_readdir_race -mindepth 1 -printf '%P\0' 2> /dev/null \
+            | LC_ALL=C sort -z > "$2.paths"
+}
+# _rq_mount_back MOUNT DIR STATE: the guest's changes to MOUNT since STATE
+# (_rq_tree_state at the fill) made in DIR -- what it removed removed, what it
+# added or changed (its kind, size, mtime, ctime or mode) copied -- and
+# nothing else: what the host wrote into DIR meanwhile stays, as a booted
+# run's virtiofs serves both writers. Where both wrote one path the guest's
+# change wins (its removal too). A directory comes back as a directory, not
+# its mode or times. Non-zero when a step failed.
+_rq_mount_back() {
+    local m="$1" d="$2" st="$3" now="$3.now" l p
+    _rq_tree_state "$m" "$now" || return 1
+    LC_ALL=C comm -z -23 "$st.paths" "$now.paths" > "$now.gone" || return 1
+    # In PATH order (a parent before its children), not the lines' own order
+    # -- kind, then size as text: a child directory would be made before its
+    # parent, through whatever DIR still has at the parent's path (a symlink
+    # out of DIR, a file).
+    LC_ALL=C comm -z -13 "$st.lines" "$now.lines" | LC_ALL=C sort -z -t $'\t' -k2 > "$now.new" \
+        || return 1
+    # Removed: a path at the fill that is gone now (a parent before its
+    # children, in sorted order: a child's rm then finds nothing, harmlessly).
+    while IFS= read -r -d '' p; do
+        rm -rf "${d:?}/$p" || return 1
+    done < "$now.gone"
+    # Added or changed: an entry now that is not, as it is, at the fill. A
+    # directory is made (its contents are entries of their own); anything
+    # else replaces what DIR has at the path, a directory there too.
+    while IFS= read -r -d '' l; do
+        p="${l#*$'\t'}"
+        if [[ -d "$m/$p" && ! -L "$m/$p" ]]; then
+            { [[ -d "$d/$p" && ! -L "$d/$p" ]] || { rm -rf "${d:?}/$p" && mkdir -p "$d/$p" 2> /dev/null; }; } \
+                || return 1
+        else
+            { [[ ! -d "$d/$p" || -L "$d/$p" ]] || rm -rf "${d:?}/$p"; } || return 1
+            # -T: a symlink at the path (to a directory, maybe outside DIR) is
+            # replaced, never copied into.
+            cp -a -T --remove-destination "$m/$p" "$d/$p" 2> /dev/null || return 1
+        fi
+    done < "$now.new"
+}
+# _rq_pool_fwd: the run's --hostfwd forwards (with --net, as booted) added to
+# the leased guest's user network as HMP hostfwd_add on 127.0.0.1, through
+# `axlvmpool qmp` -- common-test.sh's shape, the one the pool's QMP proxy
+# carries. An `auto` host port is claimed as booted (axl_alloc_host_port: the
+# claim is this script's, and a --background run's owner inherits it) and
+# written back into HOSTFWDS, so a boot after a pool failure forwards the SAME
+# port; once every forward is in, the ports are said on stderr as booted
+# (_rq_hf_said: a boot after that does not say them again). QEMU refusing a
+# forward -- a host port another process holds -- is the run's failure, as
+# booted: reported, exit 1 (_rq_pool_fwd_fail). No answer, or any other, is a
+# pool failure (_rq_pool_fail): the run boots. A forward is counted as ON the
+# guest from the moment it is asked for (_rq_pool_fwds) and only a confirmed
+# refusal takes it off: a call that failed after sending (`axlvmpool qmp`'s "no
+# answer"), or an answer that is not exactly `""`, may have added it, and a
+# boot on the same port beside it would read as "port in use".
+_rq_pool_fwds=""   # forwards this run (may have) added to the leased guest
+_rq_pool_auto=()   # HOSTFWDS indexes that were `auto` (_rq_pool_undo_fwds)
+_rq_hf_said=""
+_rq_pool_fwd() {
+    local i fwd host guest rule out rc why _hf
+    [[ "$NET" == true ]] || return 0
+    for i in "${!HOSTFWDS[@]}"; do
+        fwd="${HOSTFWDS[i]}"
+        host="${fwd%%:*}" guest="${fwd##*:}"
+        if [[ "$host" == auto ]]; then
+            axl_alloc_host_port host || _rq_pool_fwd_fail
+            HOSTFWD_CHOSEN+=("HOSTFWD_${guest}=${host}")
+            HOSTFWDS[i]="$host:$guest"
+            _rq_pool_auto+=("$i")
+        fi
+        rule="tcp:127.0.0.1:${host}-:${guest}"
+        _rq_pool_fwds+=" $rule"
+        rc=0
+        out=$(_rq_axlpool qmp "$AXL_POOL_QMP" human-monitor-command \
+                  "{\"command-line\": \"hostfwd_add net0 $rule\"}" 2>&1) || rc=$?
+        if (( rc == 0 )) && [[ "$out" == '""' ]]; then
+            continue
+        fi
+        # QEMU's answer is a JSON string: its quotes and the \r\n it ends
+        # with dropped, it is the line a booted QEMU's refusal holds.
+        why="${out#\"}" why="${why%\"}" why="${why//\\r/}" why="${why//\\n/}"
+        if (( rc == 0 )) && [[ "$why" == "Could not set up host forwarding rule"* ]]; then
+            _rq_pool_fwds="${_rq_pool_fwds% "$rule"}"   # refused: not on the guest
+            printf '%s\n' "$why" > "$_rq_ptmp/hostfwd.log"
+            if [[ "$BACKGROUND" == true ]]; then
+                axl_report_hostfwd_failure "$_rq_ptmp/hostfwd.log" "run-qemu.sh --background" || true
+            else
+                axl_report_hostfwd_failure "$_rq_ptmp/hostfwd.log" "run-qemu.sh" || true
+            fi
+            _rq_pool_fwd_fail
+        fi
+        _rq_pool_fail="the pool could not add the forward $rule (exit $rc: ${out%%$'\n'*})"
+        return 0
+    done
+    for _hf in ${HOSTFWD_CHOSEN[@]+"${HOSTFWD_CHOSEN[@]}"}; do
+        echo "[run-qemu] $_hf" >&2
+    done
+    _rq_hf_said=1
+}
+# _rq_pool_undo_fwds: this run's forwards gone from the leased guest -- by a
+# restore (the pool's drops every forward but the agent's), the only removal
+# its QMP proxy carries -- so a host port it holds is free for a boot or the
+# next run. When that restore fails the guest may keep them, so the boot
+# cannot have the same host ports. Once the ports were said (_rq_hf_said) a
+# boot on others would say a second, different HOSTFWD_ line: the run fails
+# instead, saying why. Before that, an `auto` one is claimed afresh by the
+# boot; a fixed one is the boot's to report as taken.
+_rq_pool_undo_fwds() {
+    local out i
+    [[ -n "$_rq_pool_fwds" ]] || return 0
+    _rq_pool_fwds=""
+    out=$(_rq_axlpool restore 2>&1) && return 0
+    if [[ -n "$_rq_hf_said" ]]; then
+        # Its pooled attempt was a pool failure (no TIMING line of its own)
+        # and no boot follows: the timing log says why it ended, in place of
+        # one.
+        echo "ERROR: run-qemu.sh: a pool failure after this run's forwards went in, and the leased guest's restore failed (${out%%$'\n'*}): it may still hold the host ports said above, so the run cannot boot on them" >&2
+        axl_timing_emit "run-qemu: ended inside a ${AXL_POOL_CLASS:-?} lease, rc=1: the restore that drops this run's forwards failed after a pool failure (${out%%$'\n'*})"
+        _rq_bg_live_drop "$$"
+        exit 1
+    fi
+    axl_timing_emit "run-qemu: the leased guest's restore failed (${out%%$'\n'*}); it may keep this run's forwards: any auto port is claimed afresh"
+    for i in ${_rq_pool_auto[@]+"${_rq_pool_auto[@]}"}; do
+        HOSTFWDS[i]="auto:${HOSTFWDS[i]##*:}"
+    done
+    _rq_pool_auto=()
+    HOSTFWD_CHOSEN=()
+    _rq_hf_said=""
+}
+# _rq_pool_fwd_fail: a forward the run cannot have (said already): the
+# forwards it added undone, its TIMING line (rc 1, as a booted run's), its
+# temp dir and the lease's live-run marker gone; exit 1.
+_rq_pool_fwd_fail() {
+    _rq_pool_undo_fwds
+    _rq_tm_extra="restore=$_rq_restore_s"
+    _rq_tm_end 1
+    _rq_pool_end
+    _rq_bg_live_drop "$$"
+    exit 1
+}
+_rq_run_pooled() {
+    local vol rc=0 out off size prev stable epid fwlog fwoff k
+    local restore_s warmup="$CPU_WARMUP" ptmp
+    vol="${AXL_POOL_GUEST_DIR%%:*}:"
+    _rq_pool_begin
+    [[ -z "$_rq_pool_fail" ]] || return 0
+    ptmp="$_rq_ptmp" restore_s="$_rq_restore_s" fwlog="$_rq_fwlog" fwoff="$_rq_fwoff"
+    _rq_pool_script "$vol"
+    off=$(stat -c %s "$AXL_POOL_SERIAL" 2>/dev/null || echo 0)
     # The CPU check samples the leased guest's QEMU, for this run only (the
     # guest outlives it: the sentinel ends the sampling). No boot to skip.
     sleep 3600 &
@@ -1512,21 +2631,27 @@ _rq_run_pooled() {
     fi
     CPU_WARMUP="$warmup"
     RUN_START_MS=$(now_ms)
-    # Started as the client process itself -- not through _rq_axlpool, whose
-    # function body would be a shell between $! and the client, so the
-    # guard's TERM would leave the client running.
-    local -a ex=(exec --timeout "$TIMEOUT" --console -- "$vol$gcall\\run-qemu.nsh")
+    # Started as the client process itself (axl_pool_cli_exec, backgrounded,
+    # execs it) -- not through _rq_axlpool, whose subshell would be a shell
+    # between $! and the client, so the guard's TERM would leave the client
+    # running.
+    local -a ex=(exec --timeout "$TIMEOUT" --console -- "$vol$_rq_gcall\\run-qemu.nsh")
     _rq_guard_begin
-    if [[ -n "${AXL_POOL_CLI:-}" ]]; then
-        "$AXL_POOL_CLI" "${ex[@]}" > "$ptmp/exec.out" 2>&1 &
-    else
-        (cd "$(dirname "$0")/../test/pool" && exec python3 -m axlpool "${ex[@]}") \
-            > "$ptmp/exec.out" 2>&1 &
-    fi
+    axl_pool_cli_exec "${ex[@]}" > "$ptmp/exec.out" 2>&1 &
     epid=$!
     _rq_guard_guest "$epid"
     rc=0
-    wait "$epid" || rc=$?
+    if [[ -n "$SCREENSHOT" ]]; then
+        # The capture ends the run, as a booted --screenshot's kills QEMU: the
+        # agent's line is cut off here, and the next run (or the release)
+        # restores the guest.
+        _rq_pool_shot "$off" "$ptmp"
+        kill "$epid" 2>/dev/null || true
+        wait "$epid" 2>/dev/null || true
+        rc=124
+    else
+        wait "$epid" || rc=$?
+    fi
     _rq_unguard_guest
     kill "$_rq_sentinel" 2>/dev/null || true
     wait "$_rq_sentinel" 2>/dev/null || true
@@ -1567,6 +2692,18 @@ _rq_run_pooled() {
         return 0
     fi
     _rq_tm_extra="restore=$restore_s"
+    # --mount: the guest's changes to the lease's mount made in DIR, as a
+    # booted run's virtiofs over DIR leaves them -- written, changed and
+    # removed -- beside what the host wrote there meanwhile (_rq_mount_back).
+    # Not done, the run FAILS: a boot would run it again, and the lease's
+    # release empties the mount.
+    if [[ -n "$MOUNT_DIR" ]] && ! _rq_mount_back "$AXL_POOL_MOUNT_HOST_DIR" "$MOUNT_DIR" "$ptmp/mount.filled"; then
+        echo "ERROR: run-qemu.sh: could not copy the lease's mount ($AXL_POOL_MOUNT_HOST_DIR) back into $MOUNT_DIR" >&2
+        _rq_tm_end 1
+        cpu_monitor_finish > /dev/null 2>&1 || true
+        _rq_pool_end
+        exit 1
+    fi
     _rq_tm_end "$rc"
     # What ran is this test's input, as a booted run's is -- plus what ran it,
     # the agent image. The pool's code is in every key already, as harness
@@ -1574,17 +2711,39 @@ _rq_run_pooled() {
     local -a _rq_staged; mapfile -t _rq_staged < <(_rq_staged_inputs)
     _rq_record_inputs "$EFI_FILE" ${_rq_staged[@]+"${_rq_staged[@]}"} "${AXL_POOL_AGENT_IMAGE:-}"
 
-    if [[ -n "$SERIAL_LOG" ]]; then cp "$ptmp/clean.log" "$SERIAL_LOG"; fi
+    # A booted --screenshot run writes the console raw (-serial file:); so
+    # does this one, for a caller that greps it the same way.
+    if [[ -n "$SERIAL_LOG" && -n "$SCREENSHOT" ]]; then
+        cp "$ptmp/serial.log" "$SERIAL_LOG"
+    elif [[ -n "$SERIAL_LOG" ]]; then
+        cp "$ptmp/clean.log" "$SERIAL_LOG"
+    fi
     if [[ -n "$SERIAL_LOG_RAW" ]]; then cp "$ptmp/serial.log" "$SERIAL_LOG_RAW"; fi
     # This run's part of the firmware's DEBUG output, where a booted run
     # keeps it (beside --serial-log).
     # Best effort, as the booted path's fallback: beside a --serial-log with
     # nowhere writable next to it (/dev/null) there is no place to keep it.
-    if [[ -n "$SERIAL_LOG" ]]; then
+    # --debugcon FILE: this run's part of the leased guest's DEBUG output (the
+    # boot's load lines are not in it -- --gdb, which wants them, boots).
+    if [[ -n "$SERIAL_LOG" || -n "$DEBUGCON_LOG" ]]; then
         cp "$ptmp/firmware-debug.log" "$(_rq_fw_debug_path "$ptmp")" 2>/dev/null || true
     fi
-    _rq_print_output "$ptmp/clean.log"
-    _rq_print_fw_debug "$ptmp/firmware-debug.log" "$ptmp/clean.log"
+    if [[ -n "$SCREENSHOT" ]]; then
+        # A booted --screenshot run prints the capture's outcome, not the
+        # console.
+        if [[ -s "$ptmp/screenshot.ppm" ]]; then
+            if ! _rq_shot_save "$ptmp/screenshot.ppm" "$SCREENSHOT"; then
+                cpu_monitor_finish > /dev/null 2>&1 || true
+                _rq_pool_end
+                exit 1
+            fi
+        else
+            echo "WARNING: screenshot capture failed" >&2
+        fi
+    else
+        _rq_print_output "$ptmp/clean.log"
+        _rq_print_fw_debug "$ptmp/firmware-debug.log" "$ptmp/clean.log"
+    fi
 
     local cpu_spike_rc=0
     CPU_WARMUP=0          # what this run's sampler used (the report says it)
@@ -1601,12 +2760,447 @@ _rq_pool_end() {
     rm -rf "$_rq_ptmp"
     trap - EXIT
 }
+# _rq_pool_bg_fail REASON: a pooled --background attempt failed before its
+# hand-off -- the run boots instead, and prints no TIMING line of its own.
+_rq_pool_handed=""   # the console was handed over: the run's script may be running
+_rq_pool_bg_fail() {
+    _rq_pool_fail="$1"
+    _rq_tm_start=""
+    _rq_pool_end
+    # Once the console was handed over the run's script may be running on
+    # the guest (a sentinel that came late, an app found after all): the
+    # guest is restored, so the app is not running there AS WELL as in the
+    # boot that follows. Its result is not this run's: the boot is. The same
+    # restore drops the run's forwards (_rq_pool_undo_fwds), whose host ports
+    # the boot forwards in their place.
+    if [[ -n "$_rq_pool_handed" ]]; then
+        _rq_pool_handed=""
+        # (Failed, the forwards stay counted: the undo below tries again.)
+        _rq_axlpool restore > /dev/null 2>&1 && _rq_pool_fwds=""
+    fi
+    _rq_pool_undo_fwds
+    _rq_bg_live_drop "$$"
+}
+# _rq_sock_listening PATH: a socket bound at PATH is LISTENING -- read from
+# the kernel's table (/proc/net/unix: Flags 00010000 is __SO_ACCEPTCON), not
+# from the file: a socket file stays behind its listener (a killed run's),
+# and `[[ -S ]]` on it says "ready" before anything listens. (Connecting to
+# check would spend the listener's one client.)
+#
+# _rq_sock_listeners PATH: how many listening sockets the table lists at
+# PATH -- the path being the whole rest of the line after the seven fixed
+# fields (a path may hold spaces). Counted, not just found: an orphaned
+# listener of an earlier, killed run keeps its path in the table even once
+# its file is removed, so "one is listed" can be someone else's. Readiness
+# is "one MORE than before this run's socat started" (the count taken just
+# before it). Residual: an orphan that DIES in that window, as ours binds,
+# would cancel out and make us wait to the socket's bound -- a boot, said,
+# never a hand-over of a dead socket.
+_rq_sock_listeners() {
+    awk -v p="$1" '{ rest = $0; sub(/^ *([^ ]+ +){7}/, "", rest) }
+                   $4 == "00010000" && rest == p { n++ }
+                   END { print n + 0 }' /proc/net/unix 2>/dev/null || echo 0
+}
+# _rq_sock_listening PATH BEFORE: more listeners at PATH than BEFORE.
+_rq_sock_listening() {
+    (( $(_rq_sock_listeners "$1") > ${2:-0} ))
+}
+# _rq_bg_abandon REASON: a pooled --background attempt given up after its
+# owner started (_rq_run_pooled_bg's locals: ptmp, owner): the owner ends
+# what it started, removes the temp dir and the marker, and prints no TIMING
+# line -- and is WAITED for, so nothing of it writes beside the boot that
+# follows (a --serial-log they share). An owner still alive after 10 s is a
+# failure of its own, said, and signalled (its trap ends the stand-in).
+_rq_bg_abandon() {
+    local why="$1" k
+    # Non-fatal: never a silent end of this script on a failed write (the
+    # owner leaves the dir alone until these are written, or this is gone).
+    { : > "$ptmp/.abandon"; } 2>/dev/null || true
+    { : > "$ptmp/.handover"; } 2>/dev/null || true
+    for (( k = 0; k < 100; k++ )); do
+        axl_pid_gone "$owner" && break
+        sleep 0.1
+    done
+    if ! axl_pid_gone "$owner"; then
+        kill -TERM "$owner" 2>/dev/null || true
+        why+="; its owner did not end within 10 s (signalled)"
+    fi
+    _rq_ptmp=""
+    _rq_pool_bg_fail "$why"
+    _rq_tm_extra=""
+}
 
-if [[ -n "${AXL_POOL_AGENT:-}" && "${AXL_SHELL_LAUNCHER_RETRIED:-0}" != 1 ]]; then
+# _rq_type_loop CHUNK STANDIN: the socket client's bytes (stdin) typed into
+# the leased guest's serial input (`axlvmpool type`), one read at a time, in
+# order -- each call answered before the next is sent. Only while the run is
+# live: a read that lands after the stand-in has ended is dropped, never
+# typed into whatever the guest runs next. A refused type (the lease taken
+# back, the guest gone) is the run's end: said, and the stand-in ended, as a
+# booted guest's QEMU going ends its socket.
+_rq_type_loop() {
+    local chunk="$1" standin="$2" out rc tp
+    while :; do
+        dd bs=65536 count=1 status=none > "$chunk" 2>/dev/null || break
+        [[ -s "$chunk" ]] || break
+        axl_pid_gone "$standin" && break
+        # The call runs as the client process itself (axl_pool_cli_exec, not
+        # _rq_axlpool's subshell) and is ended when the stand-in is: a hung service would
+        # otherwise hold it to its own --timeout (30 s), and the owner -- and
+        # the lease's marker -- with it.
+        axl_pool_cli_exec type --file "$chunk" > "$chunk.out" 2>&1 < /dev/null &
+        tp=$!
+        while ! axl_pid_gone "$tp"; do
+            if axl_pid_gone "$standin"; then kill "$tp" 2>/dev/null; break; fi
+            sleep 0.05
+        done
+        rc=0
+        wait "$tp" 2>/dev/null || rc=$?
+        axl_pid_gone "$standin" && break     # the run is over: nothing to say
+        out=$(cat "$chunk.out" 2>/dev/null) || true
+        if (( rc != 0 )); then
+            axl_timing_emit "run-qemu: pooled --background run: could not type into the guest (exit $rc: ${out%%$'\n'*}); the run is over"
+            kill "$standin" 2>/dev/null || true
+            break
+        fi
+    done
+}
+
+# _rq_bg_bridge SOCK OFF STANDIN DIR: a pooled --background run's
+# --serial-socket, as QEMU's server socket is (server=on):
+#   - ONE listener for the run's life (socat fork,max-children=1): one client
+#     at a time, a connect while one is served waits in the backlog -- QEMU
+#     queues it too -- and none is ever refused between two clients;
+#   - per accepted connection a tail of the console from THAT moment
+#     (br-conn.sh takes the log's size at accept): the first connection's
+#     from OFF, the hand-over (a booted guest waits for its first client,
+#     wait=on), each later one's from its accept -- QEMU drops what no
+#     client reads, so nothing from before a connect reaches it;
+#   - a client's EOF, a half-close too, ends its connection (socat -t 0.1),
+#     as QEMU disconnects on one (measured, QEMU 10.0: a half-closed client
+#     is closed at once and the next one served);
+#   - what clients write goes, through a FIFO this function holds open
+#     read-write (no EOF between clients), to ONE typing loop for the run
+#     (_rq_type_loop): typed in order, and never in a re-listen's way.
+# It ends when the stand-in does, after a short drain so the console's last
+# bytes reach the client. The listener runs in a session of its own and is
+# ended as a group (its forked connections and their tails with it); it dies
+# with this function (setpriv) and, on a host with no setpriv, at --timeout.
+# DIR holds the FIFO and the per-connection program.
+_rq_bg_bridge() {
+    local sock="$1" off="$2" standin="$3" dir="$4" lp sp hold
+    local -a pd=(${AXL_PDEATH[@]+"${AXL_PDEATH[@]}"})
+    mkfifo "$dir/br.in" || return 0
+    exec {hold}<> "$dir/br.in"
+    _rq_type_loop "$dir/chunk" "$standin" < "$dir/br.in" {hold}<&- &   # not holding its own FIFO open: it reads EOF when the bridge lets go
+    lp=$!
+    # The program socat runs for each accepted connection: a file, since
+    # socat EXECs a program (paths: mktemp's, no space or comma).
+    cat > "$dir/br-conn.sh" <<'EOF'
+#!/bin/bash
+# One accepted connection of a pooled run-qemu.sh --background socket: the
+# console from now on (the first connection: from the hand-over) to the
+# client, and the client's bytes to the run's typing FIFO. socat ends both
+# when the connection ends.
+if mkdir "$AXL_RQ_BR_DIR/first" 2>/dev/null; then
+    pos=$AXL_RQ_BR_OFF
+else
+    pos=$(stat -c %s "$AXL_RQ_BR_SERIAL" 2>/dev/null || echo 0)
+fi
+# (Its stdin named: a background command's is /dev/null otherwise.)
+cat >> "$AXL_RQ_BR_DIR/br.in" <&0 &
+exec timeout "$AXL_RQ_BR_T" tail -s 0.1 -c "+$(( pos + 1 ))" -F "$AXL_RQ_BR_SERIAL" 2>/dev/null
+EOF
+    chmod +x "$dir/br-conn.sh"
+    AXL_RQ_BR_DIR="$dir" AXL_RQ_BR_OFF="$off" AXL_RQ_BR_SERIAL="$AXL_POOL_SERIAL" AXL_RQ_BR_T="$TIMEOUT" \
+        "${pd[@]}" setsid timeout "$TIMEOUT" "${pd[@]}" socat -t 0.1 -b 65536 \
+        "UNIX-LISTEN:$sock,unlink-early,fork,max-children=1" "EXEC:$dir/br-conn.sh" 2>/dev/null {hold}<&- &
+    sp=$!
+    while ! axl_pid_gone "$sp" && ! axl_pid_gone "$standin"; do sleep 0.1; done
+    sleep 0.2                       # the console's last bytes reach the client
+    kill -TERM -- "-$sp" 2>/dev/null || kill -TERM "$sp" 2>/dev/null
+    wait "$sp" 2>/dev/null
+    exec {hold}<&-                  # the typing loop reads EOF (the run is over: nothing more is typed)
+    wait "$lp" 2>/dev/null
+    rm -f "$sock"
+}
+
+# _rq_test_handover_hold DIR: a test's hook (AXL_RQ_TEST_HANDOVER_DELAY
+# seconds) -- hold the run just before its handover, the window in which a
+# signal (to this script, or to the run's owner) must end the run. A read
+# that times out on a FIFO nobody writes, not `sleep`: no child of this
+# script to outlive it.
+_rq_test_handover_hold() {
+    local k
+    [[ -n "${AXL_RQ_TEST_HANDOVER_DELAY:-}" ]] || return 0
+    mkfifo "$1/.hook"
+    exec {k}<> "$1/.hook"
+    read -r -t "$AXL_RQ_TEST_HANDOVER_DELAY" -u "$k" _ || true
+    exec {k}>&-
+}
+
+# _rq_run_pooled_bg: a --background run on the leased guest (the header's
+# "Pooled mode"). A booted --background guest runs its startup script on the
+# console's Shell and leaves that Shell's prompt, its serial on a file or a
+# socket the caller reads and types into; so here the console is handed to a
+# Shell (`axlvmpool console`), the share found in that Shell's own mapping
+# table, the run's script typed there by full path, and its sentinel waited
+# for (within --boot-timeout: a boot's bound to the same point). Then a
+# detached owner holds the run: its stand-in -- `axlvmpool console --watch`,
+# printed as QEMU_PID= -- ends when the hand-over does (a typed `exit`, a
+# reset, QEMU gone) or at --timeout, and killing it ends the run, as killing
+# a booted guest's QEMU does; the console goes to SERIAL_LOG as it comes, or
+# to the --serial-socket (_rq_bg_bridge). The lease's live-run marker is
+# taken first and held for the run's life (_rq_bg_live_take).
+# On success it prints the booted lines and EXITS; on a pool failure it
+# returns 0 with the reason in _rq_pool_fail, having printed nothing.
+_rq_run_pooled_bg() {
+    local vol rc=0 out off share fs k sdest fwdest standin="" owner m
+    vol="${AXL_POOL_GUEST_DIR%%:*}:"
+    # The caller's --serial-log, written by the owner: refused before the
+    # run, as a booted --background run refuses it.
+    sdest="${SERIAL_LOG:-}"
+    if [[ -n "$sdest" ]] && ! { : > "$sdest"; } 2>/dev/null; then
+        echo "ERROR: cannot write --serial-log '$sdest' (missing dir?)" >&2
+        exit 1
+    fi
+    rc=0
+    _rq_bg_live_take || rc=$?
+    if (( rc == 1 )); then
+        _rq_pool_fail="an earlier --background run holds the leased guest (pid $(axl_pool_bg_live_pid || echo 'gone since'))"
+        return 0
+    elif (( rc != 0 )); then
+        _rq_pool_fail="could not take the lease's live-run marker ($AXL_POOL_HOST_DIR/$AXL_POOL_BG_MARKER: the share not writable, or its lock not had in 10 s)"
+        return 0
+    fi
+    _rq_pool_begin
+    if [[ -n "$_rq_pool_fail" ]]; then _rq_bg_live_drop "$$"; return 0; fi
+    local ptmp="$_rq_ptmp"
+    sdest="${sdest:-$ptmp/serial.log}"
+    : > "$sdest"
+    # The share's device path, from the agent's table: the console's Shell
+    # numbers the volumes afresh (axl_pool_share_devpath).
+    out=$(_rq_axlpool exec --timeout 30 -- map -sfo 2>&1) || rc=$?
+    if (( rc != 0 )); then
+        _rq_pool_bg_fail "the agent could not list its volumes (map -sfo, exit $rc)"; return 0
+    fi
+    share=$(printf '%s\n' "$out" | axl_pool_share_devpath "$vol")
+    if [[ -z "$share" ]]; then
+        _rq_pool_bg_fail "the agent's map -sfo names no $vol"; return 0
+    fi
+    # --mount: the lease's mount, by its device path in the same table -- the
+    # console's Shell must map it fs1:, where the caller's script names it.
+    local mdp="" mfs=""
+    if [[ -n "$MOUNT_DIR" ]]; then
+        mdp=$(printf '%s\n' "$out" | axl_pool_share_devpath "$AXL_POOL_MOUNT_VOLUME")
+        if [[ -z "$mdp" ]]; then
+            _rq_pool_bg_fail "the agent's map -sfo names no $AXL_POOL_MOUNT_VOLUME (the lease's mount)"; return 0
+        fi
+    fi
+    # Everything from here on is the run's console: the hand-over, the
+    # Shell's start, the typed script.
+    off=$(stat -c %s "$AXL_POOL_SERIAL" 2>/dev/null || echo 0)
+    out=$(_rq_axlpool console --timeout 60 2>&1) || rc=$?
+    if (( rc != 0 )); then
+        _rq_pool_bg_fail "the pool could not hand the console to a Shell (exit $rc: ${out%%$'\n'*})"; return 0
+    fi
+    _rq_pool_handed=1
+    tail -c "+$(( off + 1 ))" "$AXL_POOL_SERIAL" > "$ptmp/console-start.log" 2>/dev/null || true
+    fs=$(axl_strip_escapes "$ptmp/console-start.log" | tr -d '\r' | axl_pool_console_volume "$share") || true
+    if [[ -z "$fs" ]]; then
+        _rq_pool_bg_fail "the console's Shell mapped no volume at the share's device path ($share)"; return 0
+    fi
+    if [[ -n "$mdp" ]]; then
+        mfs=$(axl_strip_escapes "$ptmp/console-start.log" | tr -d '\r' | axl_pool_console_volume "$mdp") || true
+        if [[ "$mfs" != [fF][sS]1: ]]; then
+            _rq_pool_bg_fail "the console's Shell maps the lease's mount ($mdp) as ${mfs:-no volume}, a boot's is fs1:"; return 0
+        fi
+    fi
+    _rq_pool_script "$fs"
+    printf '%s\r' "$fs$_rq_gcall\\run-qemu.nsh" > "$ptmp/typed"
+    out=$(_rq_axlpool type --file "$ptmp/typed" 2>&1) || rc=$?
+    if (( rc != 0 )); then
+        _rq_pool_bg_fail "could not type the run's script at the console's Shell (exit $rc: ${out%%$'\n'*})"; return 0
+    fi
+    for (( k = 0; k < BOOT_TIMEOUT * 10; k++ )); do
+        # Its own failure, said -- never a pipeline that fails under set -e
+        # and ends this script without a word.
+        if [[ ! -f "$AXL_POOL_SERIAL" ]]; then
+            _rq_pool_bg_fail "the leased guest's console log is gone ($AXL_POOL_SERIAL)"; return 0
+        fi
+        { tail -c "+$(( off + 1 ))" "$AXL_POOL_SERIAL" 2>/dev/null | axl_strip_escapes /dev/stdin \
+              | tr -d '\r' > "$ptmp/start.log"; } || true
+        grep -qF "$APP_OUTPUT_SENTINEL" "$ptmp/start.log" && break
+        sleep 0.1
+    done
+    # The probe's line counts only BEFORE the sentinel (after it, it is the
+    # app's own output). Not `sed | grep -q`: under pipefail a match that
+    # ends grep early fails the pipeline (sed's SIGPIPE).
+    if grep -qxF "$_RQ_NO_APP" < <(sed "/$APP_OUTPUT_SENTINEL/q" "$ptmp/start.log"); then
+        _rq_pool_bg_fail "the guest did not find $EFI_NAME in its run directory"; return 0
+    fi
+    if ! grep -qF "$APP_OUTPUT_SENTINEL" "$ptmp/start.log"; then
+        _rq_pool_bg_fail "no sentinel on the console within $BOOT_TIMEOUT s of typing the run's script"; return 0
+    fi
+
+    # The owner, detached: it outlives this script, as a booted guest's
+    # watchdog does, and what it starts dies with it (the stand-in's own
+    # PR_SET_PDEATHSIG; setpriv for socat and the tails, each also under
+    # `timeout --timeout` for a host with no setpriv). Until THE HANDOVER (the
+    # .handover file) it ends the run if this script is gone -- a caller that
+    # never read QEMU_PID= cannot end it -- and an attempt abandoned before it
+    # (.abandon: the run boots instead) is ended at once. It removes the
+    # live-run marker LAST, once nothing of the run is left.
+    fwdest=$(_rq_fw_debug_path "$ptmp")
+    axl_pdeath_init
+    _rq_tm_extra="restore=$_rq_restore_s"   # the owner's TIMING line
+    # A socket file left by an earlier run (a killed one; or any file at the
+    # path) would read as this run's listener at once, before socat binds,
+    # and its client be refused: gone first, as the booted path removes it.
+    # (A removal that fails -- a read-only directory -- is not fatal here: the
+    # listener check below is what decides.)
+    [[ -z "$SERIAL_SOCKET" ]] || rm -f "$SERIAL_SOCKET" 2>/dev/null || true
+    local listen0=0
+    [[ -z "$SERIAL_SOCKET" ]] || listen0=$(_rq_sock_listeners "$SERIAL_SOCKET")
+    local -a watch=(console --watch --since "$off" --timeout "$TIMEOUT")
+    if ! _rq_launcher_mark; then
+        _rq_pool_bg_fail "could not record this script's start time for the run's owner"; return 0
+    fi
+    (
+        set +e
+        _rq_w="" _rq_io="" _rq_fwt=""
+        _rq_pd=(${AXL_PDEATH[@]+"${AXL_PDEATH[@]}"})
+        trap '[[ -n "$_rq_w" ]] && kill "$_rq_w" 2>/dev/null' INT TERM HUP
+        axl_pool_cli_exec "${watch[@]}" > /dev/null 2>&1 &
+        _rq_w=$!
+        "${_rq_pd[@]}" timeout "$TIMEOUT" "${_rq_pd[@]}" tail -s 0.1 -c "+$(( _rq_fwoff + 1 ))" -F "$_rq_fwlog" \
+            > "$fwdest" 2>/dev/null &
+        _rq_fwt=$!
+        if [[ -n "$SERIAL_SOCKET" ]]; then
+            _rq_bg_bridge "$SERIAL_SOCKET" "$off" "$_rq_w" "$ptmp" &
+        else
+            "${_rq_pd[@]}" timeout "$TIMEOUT" "${_rq_pd[@]}" tail -s 0.1 -c "+$(( off + 1 ))" -F "$AXL_POOL_SERIAL" \
+                > "$sdest" 2>/dev/null &
+        fi
+        _rq_io=$!
+        echo "$_rq_w" > "$ptmp/.standin"
+        until [[ -e "$ptmp/.handover" ]] || axl_pid_gone "$_rq_w"; do
+            # Re-checked after the launcher is seen gone: it writes the
+            # marker before it can exit.
+            if _rq_launcher_gone && [[ ! -e "$ptmp/.handover" ]]; then
+                kill "$_rq_w" 2>/dev/null
+            fi
+            sleep 0.1
+        done
+        # Out of the loop with no handover yet: the stand-in died first. The
+        # launcher still decides -- it writes .handover at the handover or in
+        # its abandon, both INTO this temp dir -- so wait for that (or for the
+        # launcher to be gone) before choosing the TIMING line and removing
+        # the dir: removed earlier, the launcher's write failed and ended it
+        # with rc 1 and no word.
+        until [[ -e "$ptmp/.handover" ]] || _rq_launcher_gone; do sleep 0.1; done
+        # An abandoned attempt's stand-in: TERMed until it is gone, not
+        # once -- under load one TERM was seen not to end it (2 runs in ~100
+        # at load ~24; why is not pinned down: a TERM in the child's
+        # fork-to-exec span, which still carries this subshell's trap, is the
+        # suspect, but isolated reproductions of that never lost one), and
+        # the wait below then held this owner to the launcher's 10 s bound,
+        # whose signal the run's reason then reported. KILL after 5 s.
+        if [[ -e "$ptmp/.abandon" ]]; then
+            for (( _rq_k = 0; _rq_k < 50; _rq_k++ )); do
+                kill "$_rq_w" 2>/dev/null || break
+                axl_pid_gone "$_rq_w" && break
+                sleep 0.1
+            done
+            axl_pid_gone "$_rq_w" || kill -KILL "$_rq_w" 2>/dev/null
+        fi
+        _rq_rc=0
+        wait "$_rq_w" 2>/dev/null || _rq_rc=$?
+        # A trapped signal returns the wait early: the stand-in's own end.
+        while kill -0 "$_rq_w" 2>/dev/null; do wait "$_rq_w" 2>/dev/null || _rq_rc=$?; done
+        # The TIMING line first: a caller that kills the stand-in and exits
+        # at once is followed by its runner collecting the log (a line
+        # written after the 0.2 s below was lost that way).
+        [[ -e "$ptmp/.abandon" ]] || _rq_tm_end "$_rq_rc"
+        sleep 0.2                    # the console's last bytes reach their reader
+        [[ -n "$SERIAL_SOCKET" ]] || kill "$_rq_io" 2>/dev/null   # the bridge ends by itself
+        kill "$_rq_fwt" 2>/dev/null
+        wait "$_rq_io" "$_rq_fwt" 2>/dev/null
+        rm -rf "$ptmp"
+        # LAST: the lease is free for another pooled run only once nothing of
+        # this one is left. (That a `type` already in flight cannot land after
+        # the next run's restore is the SERVICE's guarantee -- pool.type_input
+        # under the guest's input lock, and the restore's drain of the FIFO --
+        # not this ordering's.)
+        _rq_bg_live_drop "$BASHPID"
+    ) > /dev/null 2>&1 &
+    owner=$!
+    # The marker names the owner from here: it outlives every process of
+    # the run, the typing included.
+    # A pass that fails would leave it naming this script, stale once it
+    # exits -- and the next pooled call would restore under the live run.
+    if ! _rq_bg_live_pass "$$" "$owner"; then
+        _rq_bg_abandon "could not hand the lease's live-run marker to the run's owner"; return 0
+    fi
+    for (( k = 0; k < 100; k++ )); do
+        standin=$(cat "$ptmp/.standin" 2>/dev/null) || true
+        [[ -n "$standin" ]] && break
+        sleep 0.05
+    done
+    if [[ -n "$SERIAL_SOCKET" ]]; then
+        for (( k = 0; k < 100; k++ )); do
+            _rq_sock_listening "$SERIAL_SOCKET" "$listen0" && break
+            sleep 0.05
+        done
+    fi
+    if [[ -z "$standin" ]]; then
+        _rq_bg_abandon "the run's stand-in never appeared"; return 0
+    fi
+    if [[ -n "$SERIAL_SOCKET" ]] && ! _rq_sock_listening "$SERIAL_SOCKET" "$listen0"; then
+        _rq_bg_abandon "the run's serial socket never appeared"; return 0
+    fi
+    # What ran is this test's input, as a booted run's is (the foreground's
+    # list).
+    local -a _rq_staged; mapfile -t _rq_staged < <(_rq_staged_inputs)
+    _rq_record_inputs "$EFI_FILE" ${_rq_staged[@]+"${_rq_staged[@]}"} "${AXL_POOL_AGENT_IMAGE:-}"
+    _rq_test_handover_hold "$ptmp"
+    # A stand-in that already ended (it died starting, the console's Shell
+    # already gone) is no run to hand over: its QEMU_PID= would read "the
+    # guest exited" before anything happened.
+    if axl_pid_gone "$standin"; then
+        _rq_bg_abandon "the run's stand-in ended before its handover"; return 0
+    fi
+    # THE HANDOVER: the run is the caller's, and its temp dir the owner's.
+    { : > "$ptmp/.handover"; } 2>/dev/null || true
+    _rq_tm_start=""
+    trap - EXIT
+    echo "QEMU_PID=$standin"
+    [[ "${AXL_POOL_QEMU_PID:-}" =~ ^[1-9][0-9]*$ ]] && echo "GUEST_QEMU_PID=$AXL_POOL_QEMU_PID"
+    echo "SERIAL_LOG=$sdest"
+    for m in ${HOSTFWD_CHOSEN[@]+"${HOSTFWD_CHOSEN[@]}"}; do
+        echo "$m"
+    done
+    [[ -n "$SERIAL_SOCKET" ]] && echo "SERIAL_SOCKET=$SERIAL_SOCKET"
+    # The directory the guest's fs1: is: the lease's mount, filled from DIR
+    # and never copied back (the caller reads it live).
+    [[ -n "$MOUNT_DIR" ]] && echo "MOUNT_DIR=$AXL_POOL_MOUNT_HOST_DIR"
+    [[ "$ARCH" == AARCH64 ]] && echo "FIRMWARE_DEBUG_LOG=$fwdest"
+    echo "TMPDIR=$ptmp"
+    exit 0
+}
+
+if axl_in_lease && [[ "${AXL_SHELL_LAUNCHER_RETRIED:-0}" != 1 ]]; then
     _rq_pool_decide
     if [[ -z "$_rq_pool_why" ]]; then
-        _rq_run_pooled                 # exits when it ran; back here on a pool failure
+        # Each exits when it ran; back here on a pool failure.
+        if [[ "$BACKGROUND" == true ]]; then
+            _rq_run_pooled_bg
+        else
+            _rq_run_pooled
+        fi
         _rq_pool_why="$_rq_pool_fail"
+        # The forwards a failed foreground attempt added hold their host
+        # ports: gone before the boot forwards the same ones.
+        _rq_pool_undo_fwds
     fi
     axl_timing_emit "run-qemu: booted inside a ${AXL_POOL_CLASS:-?} lease: $_rq_pool_why"
 fi
@@ -1622,7 +3216,22 @@ fi
 QEMU_BIN=$(find_qemu "$ARCH") || { echo "QEMU not found for $ARCH" >&2; exit 1; }
 QEMU_DIR="$(dirname "$QEMU_BIN")"
 export QEMU_DIR
+case "$FIRMWARE_KIND" in
+    ""|default) ;;
+    debug)
+        if [[ "$ARCH" != X64 ]]; then
+            echo "ERROR: --firmware debug is X64's (find_debug_ovmf's OvmfX64 build)" >&2; exit 1
+        fi
+        if ! find_debug_ovmf; then
+            echo "ERROR: --firmware debug: no DEBUG OVMF (searched: $DEBUG_OVMF_SEARCHED)" >&2; exit 1
+        fi
+        export OVMF_CODE="$DEBUG_OVMF_CODE" OVMF_VARS="$DEBUG_OVMF_VARS"
+        ;;
+    *) echo "ERROR: --firmware '$FIRMWARE_KIND': default or debug" >&2; exit 1 ;;
+esac
 find_firmware "$ARCH" || { echo "Firmware not found for $ARCH" >&2; exit 1; }
+RQ_FIT_COLS="" RQ_FIT_ROWS=""
+[[ "$INTERACTIVE" == "true" ]] && _rq_console_fit
 SHELL_EFI=$(find_shell_efi "$ARCH") || true
 BOOT_NAME=$(boot_efi_name "$ARCH")
 
@@ -1638,20 +3247,26 @@ fi
 
 # --mount: VirtioFsDxe needs to be in the guest. Modern OVMF/AAVMF
 # builds include it (the QEMU-bundled edk2-*-code.fd, recent EDK2
-# builds, most distro packages from 2023 onwards). Reliably detecting
-# its presence in the active FV is hard — DXE drivers live in an
-# LZMA-compressed FFS inside the FV, so a strings(1) sweep misses
-# them and proper detection requires uefiextract or equivalent.
+# builds); RHEL-family OVMF/AAVMF do not. axl_firmware_lacks reads the
+# image's own firmware volumes (scripts/axl-firmware-select.py, LZMA
+# included), so a firmware that carries it is known to and gets nothing
+# more.
 #
-# Pragmatic policy: opportunistically stage a standalone
-# VirtioFsDxe.efi if we can find one alongside the build (so older
-# OVMF works), and emit `load VirtioFsDxe.efi` in startup.nsh when
-# we did. If the firmware also has it integrated, the `load` is a
-# harmless duplicate. If neither path produces a driver, the only
-# symptom is fsN: not appearing in `map -r` from the shell — print
-# a hint at startup so the user knows to check.
+# Otherwise -- it lacks the driver, or its volumes could not be read --
+# stage a standalone VirtioFsDxe.efi if one is found beside the build, and
+# emit `load VirtioFsDxe.efi` in startup.nsh when we did. If neither path
+# produces a driver, the only symptom is fsN: not appearing in `map -r`
+# from the shell -- print a hint at startup so the user knows to check.
 VFS_DRIVER_STAGE=""
-if [[ -n "$MOUNT_DIR" ]]; then
+# A firmware KNOWN to carry VirtioFsDxe itself (find_firmware's driver check
+# read it from the image) needs no standalone one, and no hint. Known only
+# when the check answered a driver list without it, or NONE -- a CANNOT
+# answer (part of the image not read) says nothing about the driver.
+_vfs_lacks=""
+if [[ -n "$MOUNT_DIR" ]] && _vfs_lacks=$(axl_firmware_lacks "$FW_CODE") \
+        && [[ "$_vfs_lacks" != CANNOT* && ",$_vfs_lacks," != *,VirtioFsDxe,* ]]; then
+    :
+elif [[ -n "$MOUNT_DIR" ]]; then
     fw_dir="$(dirname "$FW_CODE")"
     case "$ARCH" in
         X64)     vfs_arch="X64" ;;
@@ -1701,6 +3316,7 @@ if [[ -n "$SCREENSHOT" ]]; then
     if [[ -n "$SENDMOUSE_SEQ$HOLDKEY_SEQ" ]]; then _rq_socks+=(qmp.sock); fi
 fi
 if [[ -n "$MOUNT_DIR" ]]; then _rq_socks+=(virtiofs.sock); fi
+if [[ "$TPM_ENABLED" == true ]]; then _rq_socks+=(swtpm.sock); fi
 if [[ ${#_rq_socks[@]} -gt 0 ]]; then
     if [[ -n "$_axl_tmp_base" ]]; then
         _rq_knob=AXL_QEMU_TMPDIR
@@ -1817,11 +3433,19 @@ else
     # the Shell directly if the launcher can't be built. stage_boot_shell sets
     # SHELL_LAUNCHER_STAGED/_PATH (initialized with ORIG_ARGV above, since
     # --boot-target skips this branch entirely).
-    if [[ -n "$SHELL_EFI" && -f "$SHELL_EFI" ]]; then
-        # "auto": this script owns the serial log, so it can tell whether the
-        # boot reached the Shell and undo the launcher if it did not.
-        stage_boot_shell "$STAGING" "$ARCH" "$BOOT_NAME" "$SHELL_EFI" auto || exit 1
+    # No Shell, no boot: the staged startup.nsh needs a Shell on THIS volume.
+    # Firmware once supplied one (BdsDxe fell through to Boot0002 "EFI
+    # Internal Shell" with no bootable disk); edk2-stable202602 waits at "No
+    # bootable option or device was found" instead, so a missing Shell would
+    # read as a boot that hung until the timeout.
+    if [[ -z "$SHELL_EFI" || ! -f "$SHELL_EFI" ]]; then
+        echo "ERROR: no UEFI Shell found for $ARCH and firmware $FW_CODE" \
+             "(find_shell_efi above says where it looked); pass --shell FILE" >&2
+        exit 1
     fi
+    # "auto": this script owns the serial log, so it can tell whether the
+    # boot reached the Shell and undo the launcher if it did not.
+    stage_boot_shell "$STAGING" "$ARCH" "$BOOT_NAME" "$SHELL_EFI" auto || exit 1
     if [[ -n "$EFI_FILE" ]]; then
         cp "$EFI_FILE" "$STAGING/$EFI_NAME"
     fi
@@ -1872,49 +3496,12 @@ if [[ -n "$CUSTOM_NSH" ]]; then
 else
     {
         echo "@echo -off"
-        # In interactive mode, pick a UEFI text mode whose ROW count
-        # matches the host terminal as closely as possible. UEFI's
-        # TerminalDxe registers six fixed modes (80x25, 80x50,
-        # 100x31, 128x40, 160x42, 240x56), and the shell's `mode`
-        # command requires an exact match.
-        #
-        # Why row-match matters: TerminalDxe tracks CursorRow and
-        # saturates it at MaxRow-1 when output scrolls. The host
-        # terminal's natural scroll is independent — its cursor
-        # stays at the bottom row of the visible viewport. When
-        # UEFI later emits an absolute SetCursorPosition (e.g. the
-        # shell backtracking one column to overwrite a `^N` color
-        # token in help text), it sends \e[<MaxRow>;<col>H. If
-        # host_rows > MaxRow, that jumps the host cursor BACKWARD
-        # into already-painted output → prompt-appears-mid-text
-        # artifact. Matching row counts keeps the two cursors in
-        # lockstep.
-        #
-        # `stty size` works inside SSH PTYs and WSL terminals.
-        # If it fails (no TTY, etc.), fall back to mode 100x31
-        # — best general-purpose default.
+        # In interactive mode, the console's text mode fits the user's
+        # terminal (_rq_console_fit, which says why its rows must match the
+        # host's scroll region). No `> NUL`: a mode the firmware refuses is
+        # said on the console, not lost.
         if [[ "$INTERACTIVE" == "true" ]]; then
-            # Use 100x31 (OVMF's default + verified to be in the
-            # registered mode list) so the `mode` line actually
-            # takes effect. TerminalDxe defines 6 modes upstream
-            # but OvmfPkg's PlatformBootManagerLib typically only
-            # exposes 80x25 and 100x31 — silent failure of e.g.
-            # `mode 80 50` was the cause of the prompt-mid-output
-            # artifact (UEFI stayed at 100x31 while the host-side
-            # alignment assumed 50). Fall back to 80x25 if the
-            # host can't fit 31 rows.
-            host_rows=0
-            if command -v stty &>/dev/null; then
-                tty_size=$(stty size 2>/dev/null) && [[ -n "$tty_size" ]] \
-                    && host_rows="${tty_size% *}"
-            fi
-            if [[ "$host_rows" =~ ^[0-9]+$ \
-                  && "$host_rows" -gt 0 \
-                  && "$host_rows" -lt 31 ]]; then
-                echo "mode 80 25 > NUL"
-            else
-                echo "mode 100 31 > NUL"
-            fi
+            echo "mode $RQ_FIT_COLS $RQ_FIT_ROWS"
         fi
         echo "fs0:"
         echo "cd \\"
@@ -1959,9 +3546,22 @@ else
         fi
     } > "$STAGING/startup.nsh"
 fi
+# Does the guest's console mark the start of its script? Only then can a
+# foreground run split its clock into the boot bound and the script's
+# --timeout (_rq_phase_watch). --boot-target never runs startup.nsh at all.
+SENTINEL_STAGED=false
+if [[ "$BOOT_TARGET" != "true" ]] && grep -qF "echo $APP_OUTPUT_SENTINEL" "$STAGING/startup.nsh"; then
+    SENTINEL_STAGED=true
+fi
 
 # Build disk image (shared with the integration harness — see
 # qemu_stage_disk in axl-common.sh: mkimage when MKIMAGE_DIR is set, else mtools).
+# Observed for test selection -- unless this is a DRY run, which boots no
+# guest and so stages nothing (and a --mount of /tmp cost each one ~2 s).
+if [[ "${QEMU_DRYRUN:-0}" != 1 ]]; then   # dry is exactly 1, as everywhere below
+    axl_observe_staged "$STAGING"
+    [[ -n "$MOUNT_DIR" ]] && axl_observe_mount "$MOUNT_DIR"
+fi
 qemu_stage_disk "$STAGING" "$TMPDIR/disk.img" RUN || exit 1
 DISK_FILE="$TMPDIR/disk.img"
 DISK_FMT=raw
@@ -2022,7 +3622,38 @@ if [[ ! "$MEM" =~ ^[1-9][0-9]*[MG]$ ]]; then
     exit 1
 fi
 mapfile -d '' -t CMD < <(build_qemu_base_cmd "$ARCH" "$QEMU_BIN" "$MEM" "$VARS_FILE" "$CPU_SPEC" "$_devices")
-CMD+=(-drive "format=$DISK_FMT,file=$DISK_FILE")
+# --no-ps2: merged into the machine's own options (QEMU merges -machine).
+if [[ "$NO_PS2" == true && "$ARCH" != AARCH64 ]]; then
+    CMD+=(-machine i8042=off)
+fi
+# What the guest's QEMU shows as its name (ps, top -c): qemu-<arch>/NAME,
+# NAME being --name; else AXL_QEMU_NAME (common-test.sh exports the test's,
+# the pool sets pool/<class>); else the runner's AXL_TEST_PROFILE_NAME; else
+# the app's basename (a bare interactive Shell: `shell`). Its comm stays the
+# binary's, qemu-system-*, which is what the harness and the pool match.
+# --no-name keeps the binary's path as argv[0], for a script that finds QEMU
+# by its command line. Put in front of CMD where QEMU is launched only -- not
+# in CMD, whose dry run is the pool's class key.
+_RQ_NAMED=()
+if [[ "$QEMU_NAME_OFF" != true ]]; then
+    _rq_name="${QEMU_NAME:-${AXL_QEMU_NAME:-${AXL_TEST_PROFILE_NAME:-}}}"
+    _rq_name="${_rq_name%.sh}"
+    if [[ -z "$_rq_name" ]]; then
+        _rq_name="${EFI_FILE##*/}"
+        _rq_name="${_rq_name%.[eE][fF][iI]}"
+    fi
+    mapfile -d '' -t _RQ_NAMED < <(axl_qemu_named "$ARCH" "${_rq_name:-shell}")
+fi
+# The boot disk at QEMU's default slot: FS0: only while no other volume's
+# device-path text sorts ahead of it (the Shell orders volumes by it). On
+# AARCH64 that slot is Pci(0x4,0x0), so a --qemu-arg usb-storage stick WITH a
+# filesystem (xHCI Pci(0x3,0x0)/USB(..)) would become FS0:. No caller does
+# that today (test-lsusb-qemu.sh's stick is blank); one that does pins this
+# disk at addr=0x1f as common-test.sh does for TEST_DISK2.
+# qemu_boot_disk_args: on AARCH64 the disk is created before any
+# --qemu-arg NIC, so the firmware reaches it before trying PXE on one.
+mapfile -t _rq_disk < <(qemu_boot_disk_args "$ARCH" "$DISK_FILE" "$DISK_FMT")
+CMD+=("${_rq_disk[@]}")
 
 # No Boot Manager countdown (qemu_boot_wait_args, axl-common.sh).
 mapfile -d '' -t _boot < <(qemu_boot_wait_args)
@@ -2047,13 +3678,30 @@ if [[ "$ENABLE_GPU" == "true" || -n "$SCREENSHOT" ]]; then
                 # Blt model updates the live display properly. We keep std VGA
                 # for the headless --gpu / --screenshot paths (and the gfx
                 # present tests, which assert the x64 direct-FB GOP path).
-                CMD+=(-vga none -device virtio-gpu-pci)
+                CMD+=(-vga none -device virtio-gpu-pci,id=axl_display)
             else
-                CMD+=(-device VGA)
+                CMD+=(-device VGA,id=axl_display)
             fi
             ;;
-        AARCH64) CMD+=(-device virtio-gpu-pci) ;;
+        AARCH64) CMD+=(-device virtio-gpu-pci,id=axl_display) ;;
     esac
+fi
+if [[ ( "$ENABLE_GPU" == "true" || -n "$SCREENSHOT" ) && -z "$DISPLAY_BACKEND" ]]; then
+    _rq_mouse_bind=",display=axl_display"
+fi
+# --sendmouse rel:/wheel: the relative virtio mouse, BOUND to the display
+# (display=, so after it: a device binds as it is realized). QMP
+# input-send-event's `device` names a display's console, never an input
+# device; an event naming one goes to a handler bound to it first, and one
+# naming none only to an unbound handler. So _rq_mouse_inject names
+# axl_display for its relative steps -- the mouse takes them, and a wheel's
+# btn events cannot land on the tablet (which takes btn too, and has no
+# wheel) -- and names nothing for its absolute steps, which only the unbound
+# tablet takes. (Naming the input device instead aborted QEMU 10.0 outright
+# -- "Unexpected error in object_property_find_err()": its console lookup
+# reads each console's device link with &error_abort.)
+if [[ "$(_rq_rel_mouse)" == true ]]; then
+    CMD+=(-device "virtio-mouse-pci,id=axl_mouse${_rq_mouse_bind}")
 fi
 
 # --no-gpu: give the guest NO graphics adapter so OVMF exposes no GOP
@@ -2073,7 +3721,7 @@ fi
 # `sendkey` events reach the guest.  --holdkey needs a USB keyboard on EVERY
 # arch: the whole point is UsbKbDxe's typematic auto-repeat (a held key past the
 # repeat delay), which the PS/2 path does not model the same way.
-if [[ ( -n "$SENDKEY_SEQ" && "$ARCH" == "AARCH64" ) || -n "$HOLDKEY_SEQ" ]]; then
+if [[ "$(_rq_usb_keyboard)" == true ]]; then
     CMD+=(-device "qemu-xhci,id=axl_kbd_xhci" -device "usb-kbd,bus=axl_kbd_xhci.0")
 fi
 
@@ -2087,9 +3735,16 @@ fi
 if [[ -n "$DISPLAY_BACKEND" ]]; then
     CMD+=(-device "qemu-xhci,id=axl_mouse_xhci" -device "usb-mouse,bus=axl_mouse_xhci.0,id=axl_mouse")
 elif [[ -n "$SENDMOUSE_SEQ" ]]; then
-    # Headless QMP --sendmouse path keeps the absolute usb-tablet (legacy; note
-    # OVMF doesn't deliver discrete injected events either — see docs).
-    CMD+=(-device "qemu-xhci,id=axl_tablet_xhci" -device "usb-tablet,bus=axl_tablet_xhci.0,id=axl_tablet")
+    # Headless QMP --sendmouse: for its absolute steps an absolute virtio
+    # tablet, which the firmware's VirtioInput driver publishes as
+    # EFI_ABSOLUTE_POINTER (on ConIn's aggregator, where an application reads
+    # it) -- a usb-tablet bound nothing: its injected moves reached no
+    # application (test-sendmouse-qemu.sh); for its rel:/wheel: steps a
+    # relative virtio mouse, EFI_SIMPLE_POINTER with the wheel as
+    # RelativeMovementZ (not PS/2: it has no wheel, and AARCH64 none at all),
+    # added after the display below.
+    # (The mouse goes in after the display it is bound to: below.)
+    [[ "$(_rq_tablet)" == true ]] && CMD+=(-device "virtio-tablet-pci,id=axl_tablet")
 fi
 
 # GDB stub: -gdb tcp::PORT exposes the GDB protocol; -S starts the
@@ -2108,8 +3763,11 @@ if [[ -n "$GDB_PORT" ]]; then
     # was a no-op when --background ignored TIMEOUT entirely; with
     # the timeout now wired into background mode (so abandoned QEMUs
     # can't camp on hostfwd ports), --background --gdb would be
-    # killed at the default 15 s without this bump.
+    # killed at the default 15 s without this bump. The boot bound too: a
+    # --gdb-halt guest sits before the firmware's first instruction until a
+    # debugger attaches, and single-stepping the boot is the point.
     TIMEOUT=3600
+    BOOT_TIMEOUT=3600
 fi
 
 # OVMF DEBUG-build firmware emits "Loading driver at 0x... NAME.efi"
@@ -2173,6 +3831,48 @@ if [[ -n "$MOUNT_DIR" ]]; then
     )
 fi
 
+# --tpm: the run's swtpm on DIR (--tpm-state) or a directory of the run's own,
+# its socket in the run's temp dir, and the TPM device QEMU's tpm-emulator
+# backs with it -- what the pool's TPM class gives a guest. `terminate`: it
+# ends when QEMU closes its control channel (without it swtpm 0.9.0 outlives
+# its QEMU, and a --background run's, handed over, leaked); a QEMU that never
+# connects leaves it to the kill below. A dry run starts none.
+SWTPM_PID=""
+if [[ "$TPM_ENABLED" == true ]]; then
+    TPM_SOCK="$TMPDIR/swtpm.sock"
+    tpm_dir="${TPM_STATE:-$TMPDIR/tpm}"
+    mkdir -p "$tpm_dir"
+    if [[ "${QEMU_DRYRUN:-0}" != "1" ]]; then
+        # (No --log: swtpm 0.9.0 exits 1, silently, given --log fd=2; with no
+        # --log it says its errors on stderr.)
+        "$SWTPM_BIN" socket --tpm2 --tpmstate "dir=$tpm_dir" \
+            --ctrl "type=unixio,path=$TPM_SOCK,terminate" --flags startup-clear \
+            > "$TMPDIR/swtpm.log" 2>&1 &
+        SWTPM_PID=$!
+        # Reaped from here on -- a signal during the wait below too -- with the
+        # virtiofsd started before it (the helpers' trap, below, re-arms it).
+        axl_trap_exit "kill $SWTPM_PID ${VIRTIOFSD_PID} 2>/dev/null; wait $SWTPM_PID ${VIRTIOFSD_PID} 2>/dev/null || true; rm -rf \"$TMPDIR\""
+        for _ in $(seq 1 30); do
+            [[ -S "$TPM_SOCK" ]] && break
+            kill -0 "$SWTPM_PID" 2> /dev/null || break
+            sleep 0.1
+        done
+        if [[ ! -S "$TPM_SOCK" ]]; then
+            echo "ERROR: --tpm: swtpm did not create its socket ($TPM_SOCK)" >&2
+            echo "--- swtpm output ---" >&2
+            cat "$TMPDIR/swtpm.log" >&2 || true
+            exit 1   # (the trap above ends swtpm and the virtiofsd)
+        fi
+    fi
+    tpm_device=tpm-tis
+    [[ "$ARCH" == AARCH64 ]] && tpm_device=tpm-tis-device
+    CMD+=(
+        -chardev "socket,id=axl_tpmsock,path=$TPM_SOCK"
+        -tpmdev "emulator,id=axl_tpm,chardev=axl_tpmsock"
+        -device "$tpm_device,tpmdev=axl_tpm"
+    )
+fi
+
 # If --mount spawned a helper daemon (virtiofsd), extend the cleanup trap so it
 # doesn't leak: in the foreground, after QEMU exits; with --background, only
 # until the QEMU_PID= line hands it to the caller (with VIRTIOFSD_PID=), since
@@ -2181,6 +3881,7 @@ fi
 kill_args=""
 helper_pids=()
 [[ -n "$VIRTIOFSD_PID" ]] && helper_pids+=("$VIRTIOFSD_PID")
+[[ -n "$SWTPM_PID" ]] && helper_pids+=("$SWTPM_PID")
 if [[ ${#helper_pids[@]} -gt 0 ]]; then
     # Pre-format the kill argument list with a literal space so
     # the trap doesn't depend on $IFS at trap-fire time. Using
@@ -2189,7 +3890,7 @@ if [[ ${#helper_pids[@]} -gt 0 ]]; then
     for pid in "${helper_pids[@]}"; do
         kill_args+="${kill_args:+ }$pid"
     done
-    trap 'kill '"$kill_args"' 2>/dev/null; rm -rf "'"$TMPDIR"'"' EXIT
+    axl_trap_exit 'kill '"$kill_args"' 2>/dev/null; wait '"$kill_args"' 2>/dev/null || true; rm -rf "'"$TMPDIR"'"'
 fi
 
 # Networking
@@ -2245,10 +3946,13 @@ if [[ "$NET" == "true" ]]; then
             NETDEV="$NETDEV,guestfwd=$gfwd"
         done
         # Non-machine-readable modes get it on stderr; --background repeats
-        # it on stdout next to QEMU_PID= where scripts already parse.
-        for _hf in "${HOSTFWD_CHOSEN[@]}"; do
-            echo "[run-qemu] $_hf" >&2
-        done
+        # it on stdout next to QEMU_PID= where scripts already parse. (Not
+        # again after a pooled attempt that said it: _rq_pool_fwd.)
+        if [[ -z "$_rq_hf_said" ]]; then
+            for _hf in "${HOSTFWD_CHOSEN[@]}"; do
+                echo "[run-qemu] $_hf" >&2
+            done
+        fi
     fi
     # Default NIC model is virtio-net-pci because OVMF has VirtioNetDxe
     # built in. --nic-model lets tests force other PCI NICs (e1000,
@@ -2358,6 +4062,7 @@ if [[ "${QEMU_DRYRUN:-0}" == "1" ]]; then
     done
     echo "AXL_DRYRUN_TMPDIR=$TMPDIR"
     echo "AXL_DRYRUN_INPUT=$FW_VARS"
+    [[ -n "$RQ_FIT_ROWS" ]] && echo "AXL_DRYRUN_CONSOLE=$RQ_FIT_COLS $RQ_FIT_ROWS"
     for f in "${_RQ_CACHE_INPUTS[@]}"; do
         [[ -n "$f" ]] && echo "AXL_RQ_CACHE_INPUT=$f"
     done
@@ -2482,22 +4187,9 @@ HINT
     # escape-sequence pollution.
     altscreen_used=false
     if [[ -t 2 ]]; then
-        # Use the same row count we'll request via `mode` in
-        # startup.nsh (100x31 normally, 80x25 when host < 31
-        # rows). DECSTBM's scroll region matches UEFI's grid;
-        # UEFI's saturate-at-MaxRow now lands on the same row
-        # as the host's natural-scroll cursor.
-        stbm_r=31
-        host_rows_for_stbm=0
-        if command -v stty &>/dev/null; then
-            tty_size=$(stty size 2>/dev/null) && [[ -n "$tty_size" ]] \
-                && host_rows_for_stbm="${tty_size% *}"
-        fi
-        if [[ "$host_rows_for_stbm" =~ ^[0-9]+$ \
-              && "$host_rows_for_stbm" -gt 0 \
-              && "$host_rows_for_stbm" -lt 31 ]]; then
-            stbm_r=25
-        fi
+        # The rows the console shows: startup.nsh's `mode`, or under a
+        # custom --nsh the mode the firmware starts in (_rq_console_fit).
+        stbm_r=${RQ_FIT_ROWS:-31}
         printf '\e[?1004l\e[?2004l\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[?1049h\e[H\e[2J\e[1;%dr\e[H' "$stbm_r" >&2
         altscreen_used=true
     fi
@@ -2511,6 +4203,8 @@ HINT
     cleanup_cmd='rm -rf "'"$TMPDIR"'"; stty sane 2>/dev/null || true'
     [[ -n "$VIRTIOFSD_PID" ]] && \
         cleanup_cmd="kill $VIRTIOFSD_PID 2>/dev/null; $cleanup_cmd"
+    [[ -n "$SWTPM_PID" ]] && \
+        cleanup_cmd="kill $SWTPM_PID 2>/dev/null; $cleanup_cmd"
     # On exit: reset DECSTBM scroll margins (\e[r), leave
     # alt-screen, then re-enable focus and bracketed-paste
     # reporting (most modern shells expect these on; we
@@ -2520,12 +4214,12 @@ HINT
     # shell uses them.
     [[ "$altscreen_used" == "true" ]] && \
         cleanup_cmd="$cleanup_cmd; printf '\\e[r\\e[?1049l\\e[?1004h\\e[?2004h' >&2"
-    trap "$cleanup_cmd" EXIT
+    axl_trap_exit "$cleanup_cmd"
 
     finalize_qemu_cmd
     _rq_tm_begin interactive
     _rq_rc=0
-    "${CMD[@]}" || _rq_rc=$?
+    "${_RQ_NAMED[@]}" "${CMD[@]}" || _rq_rc=$?
     _rq_tm_end "$_rq_rc"
     exit "$_rq_rc"
 fi
@@ -2583,12 +4277,14 @@ HINT
     cleanup_cmd='rm -rf "'"$TMPDIR"'"; stty sane 2>/dev/null || true'
     [[ -n "$VIRTIOFSD_PID" ]] && \
         cleanup_cmd="kill $VIRTIOFSD_PID 2>/dev/null; $cleanup_cmd"
-    trap "$cleanup_cmd" EXIT
+    [[ -n "$SWTPM_PID" ]] && \
+        cleanup_cmd="kill $SWTPM_PID 2>/dev/null; $cleanup_cmd"
+    axl_trap_exit "$cleanup_cmd"
 
     finalize_qemu_cmd
     _rq_tm_begin window
     _rq_rc=0
-    "${CMD[@]}" || _rq_rc=$?
+    "${_RQ_NAMED[@]}" "${CMD[@]}" || _rq_rc=$?
     _rq_tm_end "$_rq_rc"
     exit "$_rq_rc"
 fi
@@ -2613,7 +4309,7 @@ if [[ -n "$SCREENSHOT" ]]; then
     finalize_qemu_cmd
     _rq_tm_begin shot
     _rq_guard_begin
-    "${CMD[@]}" &
+    "${_RQ_NAMED[@]}" "${CMD[@]}" &
     QEMU_PID=$!
     _rq_tm_watch "$QEMU_PID" "${SERIAL_LOG:-$LOG}"
     _rq_guard_guest "$QEMU_PID"
@@ -2662,18 +4358,6 @@ if [[ -n "$SCREENSHOT" ]]; then
         return 1
     }
 
-    # Both gates below sample at 0.25s, so report EXACT quarter-seconds plus the
-    # raw tick count rather than whole seconds. This is not cosmetic: with
-    # --sendkey-settle 0 the gate's wait time is the only readout of guest
-    # post-key repaint latency anyone has, and a consumer measured ~1s for their
-    # heaviest cases against a 1500ms default -- a margin that thin is invisible
-    # at 1s granularity, and it is exactly the margin that closes under load.
-    # ${1:-0}, not $1: an unset argument would interpolate to nothing and hand
-    # awk a bare `/4`, i.e. an unterminated-regexp syntax error on stderr in
-    # place of a number. Callers always pass an initialised counter, so this is
-    # belt-and-braces -- but a diagnostic line that can emit a parse error is a
-    # poor instrument, and this one is about to be used as a bisect metric.
-    _ticks_secs() { awk "BEGIN{printf \"%.2f\", ${1:-0}/4}"; }
 
     # Pre-screenshot settle.  Decoupled from TIMEOUT so a caller can keep a
     # safe kill-timeout but capture sooner: set SHOT_WAIT to the seconds the
@@ -2708,24 +4392,7 @@ if [[ -n "$SCREENSHOT" ]]; then
     # says why, leaving the old behaviour as the degraded case rather than a
     # silent one.
     if [[ -n "$SENDKEY_AFTER" ]]; then
-        _sk_log="${SERIAL_LOG:-$LOG}"
-        _sk_cap=$(( TIMEOUT - 5 )); [[ $_sk_cap -lt 5 ]] && _sk_cap=5
-        _sk_cap_ticks=$(( _sk_cap * 4 ))   # the loop sleeps 0.25s per tick
-        _sk_ticks=0
-        # grep -a: the serial capture can carry a stray NUL, and one NUL makes
-        # GNU grep call the whole file binary -- -q would still answer, but the
-        # habit is what keeps the diagnostics below readable.
-        while ! /usr/bin/grep -qaE "$SENDKEY_AFTER" "$_sk_log" 2>/dev/null; do
-            if (( _sk_ticks >= _sk_cap_ticks )); then
-                echo "[run-qemu] WARNING: --sendkey-after '$SENDKEY_AFTER' not seen" \
-                     "in ${_sk_cap}s; typing anyway (keys may be lost)" >&2
-                break
-            fi
-            sleep 0.25
-            _sk_ticks=$(( _sk_ticks + 1 ))
-        done
-        echo "[run-qemu] --sendkey-after: guest ready after $(_ticks_secs $_sk_ticks)s" "($_sk_ticks ticks)" >&2
-        sleep 0.5   # let the app finish the paint that followed its marker
+        _rq_gate_sendkey_after "${SERIAL_LOG:-$LOG}" 0
     else
         sleep "$WAIT"
     fi
@@ -2793,22 +4460,13 @@ if [[ -n "$SCREENSHOT" ]]; then
     if [[ -n "$SENDMOUSE_SEQ" ]]; then
         move_delay=0.4
         [[ "$ARCH" == "AARCH64" ]] && move_delay=1.0
-        for m in $SENDMOUSE_SEQ; do
-            IFS=',' read -r fx fy click <<<"$m"
-            vx=$(awk "BEGIN{printf \"%d\", $fx*32767}")
-            vy=$(awk "BEGIN{printf \"%d\", $fy*32767}")
-            if [[ "$click" == "click" ]]; then
-                qmp_cmd \
-                    "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":$vx}},{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":$vy}}]}}" \
-                    '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"button":"left","down":true}}]}}' \
-                    '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"button":"left","down":false}}]}}' || true
-            else
-                qmp_cmd \
-                    "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":$vx}},{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":$vy}}]}}" || true
-            fi
-            sleep "$move_delay"
-        done
-        sleep 1.5   # let the app process the motion + repaint before capture
+        # A step's events in one QMP session, as each step always went.
+        _rq_ise() {
+            local a l=()
+            for a in "$@"; do l+=("{\"execute\":\"input-send-event\",\"arguments\":$a}"); done
+            qmp_cmd "${l[@]}" || true
+        }
+        _rq_mouse_inject "$move_delay"
     fi
 
     # --screenshot-after ERE [--screenshot-after-count N]: wait for the guest to
@@ -2838,42 +4496,7 @@ if [[ -n "$SCREENSHOT" ]]; then
     # Counting is done past _sa_offset so this composes with the stale-marker
     # guard rather than replacing it.
     if [[ -n "$SCREENSHOT_AFTER" ]]; then
-        _sa_want="${SCREENSHOT_AFTER_COUNT:-1}"
-        if [[ ! "$_sa_want" =~ ^[0-9]+$ ]] || (( _sa_want < 1 )); then
-            echo "[run-qemu] --screenshot-after-count: '$_sa_want' is not a positive" \
-                 "integer; using 1" >&2
-            _sa_want=1
-        fi
-        _sa_cap=$(( TIMEOUT - 3 )); [[ $_sa_cap -lt 3 ]] && _sa_cap=3
-        _sa_ticks=0
-        _sa_cap_ticks=$(( _sa_cap * 4 ))
-        _sa_seen=0
-        while :; do
-            _sa_seen=$(tail -c "+$(( _sa_offset + 1 ))" "$_sa_log" 2>/dev/null \
-                         | /usr/bin/grep -acE "$SCREENSHOT_AFTER" || true)
-            (( _sa_seen >= _sa_want )) && break
-            if (( _sa_ticks >= _sa_cap_ticks )); then
-                echo "[run-qemu] WARNING: --screenshot-after '$SCREENSHOT_AFTER' seen" \
-                     "$_sa_seen time(s), wanted $_sa_want, in ${_sa_cap}s;" \
-                     "capturing anyway (frame may be mid-repaint)" >&2
-                break
-            fi
-            sleep 0.25
-            _sa_ticks=$(( _sa_ticks + 1 ))
-        done
-        echo "[run-qemu] --screenshot-after: $_sa_seen/$_sa_want match(es)" \
-             "after $(_ticks_secs $_sa_ticks)s ($_sa_ticks ticks)" >&2
-        # A marker that has ALREADY fired more times than we waited for means
-        # the gate stopped at an earlier paint and the guest kept going -- the
-        # green-by-construction trap. Say so; a silent false green here is
-        # worse than no gate, because it looks measured.
-        if (( _sa_seen > _sa_want )); then
-            echo "[run-qemu] WARNING: '$SCREENSHOT_AFTER' matched $_sa_seen times but the" \
-                 "gate waited for $_sa_want. If your app emits this marker per REPAINT," \
-                 "pass --screenshot-after-count $_sa_seen or make the marker" \
-                 "self-identifying (e.g. 'PAINT n=3'); otherwise the capture was gated" \
-                 "on an EARLIER paint." >&2
-        fi
+        _rq_gate_screenshot_after "$_sa_log" "$_sa_offset"
     fi
 
     for try in 1 2 3; do
@@ -2903,35 +4526,8 @@ if [[ -n "$SCREENSHOT" ]]; then
     fi
 
     if [[ -f "$TMPDIR/screenshot.ppm" ]]; then
-        # QEMU's `screendump` always writes PPM. Convert to the format
-        # implied by the destination extension. PPM destinations skip
-        # conversion; PNG/JPG/etc. try ImageMagick, then Pillow, then
-        # error out (refuse to ship a misnamed PPM as a PNG).
-        ext="${SCREENSHOT##*.}"
-        ext="${ext,,}"  # lowercase
-        if [[ "$ext" == "ppm" ]]; then
-            cp "$TMPDIR/screenshot.ppm" "$SCREENSHOT"
-            echo "Screenshot saved: $SCREENSHOT"
-        elif command -v convert &>/dev/null; then
-            convert "$TMPDIR/screenshot.ppm" "$SCREENSHOT"
-            echo "Screenshot saved: $SCREENSHOT"
-        elif python3 -c 'import PIL' 2>/dev/null; then
-            python3 -c '
-import sys
-from PIL import Image
-Image.open(sys.argv[1]).save(sys.argv[2])
-' "$TMPDIR/screenshot.ppm" "$SCREENSHOT"
-            echo "Screenshot saved: $SCREENSHOT"
-        else
-            # Bail rather than silently mislabel a PPM as PNG. A capture/convert
-            # error outranks a CPU spike.
-            echo "ERROR: --screenshot $SCREENSHOT requires ImageMagick (convert) or Python Pillow for .${ext} output" >&2
-            echo "       install one of:  dnf install ImageMagick   |   pip install pillow" >&2
-            echo "       or use a .ppm destination to skip conversion" >&2
-            cp "$TMPDIR/screenshot.ppm" "${SCREENSHOT%.*}.ppm"
-            echo "Raw PPM saved instead: ${SCREENSHOT%.*}.ppm" >&2
-            exit 1
-        fi
+        # A capture/convert error outranks a CPU spike.
+        _rq_shot_save "$TMPDIR/screenshot.ppm" "$SCREENSHOT" || exit 1
         # The PNG was written; now let a CPU spike fail the run (PNG kept).
         exit "$cpu_spike_rc"
     else
@@ -2953,8 +4549,8 @@ elif [[ "$BACKGROUND" == "true" ]]; then
     #
     # What `QEMU_PID=` below actually reports is the `timeout` pid, NOT
     # QEMU's: GNU timeout fork+execs the command, so the guest is a
-    # GRANDCHILD of the wrapper subshell and `pgrep -P "$WRAPPER_PID"`
-    # can only ever reach `timeout`. The name is historical and callers
+    # GRANDCHILD of the wrapper subshell, whose own child -- what it
+    # records as QEMU_PID -- is `timeout`. The name is historical and callers
     # parse it, so it stays — and it stays a usable handle, because
     # `timeout` forwards signals to its child, so kill/kill -0 on it
     # behave as callers expect. Anything that needs the REAL qemu pid
@@ -3061,9 +4657,10 @@ elif [[ "$BACKGROUND" == "true" ]]; then
     # Its TIMING line is this subshell's too: it alone sees the guest end. A
     # signal to it prints rc=unfinished from the trap (once: _rq_tm_end clears
     # its stamp). The boot watcher is started BELOW, by this script, and never
-    # from in here: QEMU_PID is found as this subshell's child (`pgrep -P |
-    # head -1`), and a watcher forked first was found instead -- callers then
-    # killed the watcher and left the guest running.
+    # from in here: QEMU_PID was once found as this subshell's child (`pgrep
+    # -P | head -1`), and a watcher forked first was found instead -- callers
+    # then killed the watcher and left the guest running. (The subshell now
+    # records its `timeout` itself, in .watchdog-pid.)
     # THE OWNER GUARDS THE GUEST UNTIL THE HANDOVER. Until the caller has the
     # QEMU_PID= line it cannot know the guest exists, so if this script is gone
     # before printing it -- killed by a signal, by SIGKILL, or mid-way through
@@ -3078,46 +4675,71 @@ elif [[ "$BACKGROUND" == "true" ]]; then
     # pull the disk from under a live guest -- bg-leak shape A).
     #
     # The 100 ms tick is `read -t` on a FIFO made here, BEFORE the fork: the
-    # owner forks nothing but `timeout`, so qemu_child_pid (the owner's first
-    # child) still finds the watchdog -- a `sleep` it found instead once made
-    # callers kill the wrong process. Every command that can fail is guarded:
+    # owner forks nothing but `timeout`, so a QEMU_PID that falls back to the
+    # owner (no record, below) still leads qemu_real_pid to the watchdog -- a
+    # `sleep` found instead once made callers kill the wrong process. Every
+    # command that can fail is guarded:
     # this subshell inherits set -e, and a read that times out "fails".
+    _rq_launcher_mark || exit 1
     mkfifo "$TMPDIR/.owner-tick"
-    ( _rq_t=""; _rq_sig=""; _rq_launcher=$$
+    ( _rq_t=""; _rq_sig=""; _rq_doom=""; _rq_doom_n=0
       _rq_handed() { [[ -e "$TMPDIR/.handover" ]]; }
-      # Gone, or a zombie (kill -0 succeeds on one, and a parent that never
-      # reaps would otherwise keep the guest alive to its --timeout).
-      _rq_launcher_gone() {
-          local _st=""
-          kill -0 "$_rq_launcher" 2>/dev/null || return 0
-          read -r _ _ _st _ < "/proc/$_rq_launcher/stat" 2>/dev/null || return 0
-          [[ "$_st" == Z ]]
-      }
+      # A signal before the handover dooms the guest: TERMed now, and again
+      # each tick until it is gone (the loop below), whatever happens to the
+      # handover meanwhile -- one TERM can be lost (the fork's pre-exec span
+      # runs this trap in the child, see axl_trap_exit below).
       _rq_owner_signal() {
           _rq_sig="$1"
-          if [[ -n "$_rq_t" ]] && ! _rq_handed; then kill -TERM "$_rq_t" 2>/dev/null || true; fi
+          _rq_handed || _rq_doom=1
+          if [[ -n "$_rq_t" && -n "$_rq_doom" ]]; then kill -TERM "$_rq_t" 2>/dev/null || true; fi
       }
       trap '_rq_owner_signal INT' INT
       trap '_rq_owner_signal TERM' TERM
       trap '_rq_owner_signal HUP' HUP
-      trap '_rq_tm_end unfinished; rm -rf "$TMPDIR"' EXIT
+      # Its own guard (axl_trap_exit): the `timeout` it forks below holds
+      # this trap until it execs, and a TERM in that window ran it there.
+      axl_trap_exit '_rq_tm_end unfinished; rm -rf "$TMPDIR"'
       exec {_rq_tick}<> "$TMPDIR/.owner-tick"
       _rq_tm_begin bg
+      # A test's hook: the guest's fork held back, as a loaded host holds it.
+      # A read that times out on the tick, not `sleep`: no fork before it.
+      if [[ -n "${AXL_RQ_TEST_GUEST_FORK_DELAY:-}" ]]; then
+          read -r -t "$AXL_RQ_TEST_GUEST_FORK_DELAY" -u "$_rq_tick" _ 2>/dev/null || true
+      fi
       # {_rq_tick}<&-: the tick's fd is the owner's alone -- bash does not
       # close it on exec, and QEMU would hold the FIFO for its whole life.
-      timeout "$TIMEOUT" ${AXL_PDEATH[@]+"${AXL_PDEATH[@]}"} "${CMD[@]}" > "$BG_SERIAL_DEST" 2>&1 < /dev/null {_rq_tick}<&- &
+      timeout "$TIMEOUT" ${AXL_PDEATH[@]+"${AXL_PDEATH[@]}"} "${_RQ_NAMED[@]}" "${CMD[@]}" > "$BG_SERIAL_DEST" 2>&1 < /dev/null {_rq_tick}<&- &
       _rq_t=$!
+      # The launcher's QEMU_PID=, recorded as it is forked: a guest that
+      # dies at its start is reaped here at once, and a `pgrep -P` of this
+      # subshell polled at 0.2 s missed one that lived between two looks --
+      # QEMU_PID= then named this subshell, alive until the handover.
+      { printf '%s\n' "$_rq_t" > "$TMPDIR/.watchdog-pid"; } 2>/dev/null || true
       # A signal that landed before $_rq_t was known.
-      if [[ -n "$_rq_sig" ]] && ! _rq_handed; then kill -TERM "$_rq_t" 2>/dev/null || true; fi
+      if [[ -n "$_rq_doom" ]]; then kill -TERM "$_rq_t" 2>/dev/null || true; fi
       while kill -0 "$_rq_t" 2>/dev/null; do
-          if _rq_handed; then
+          if [[ -n "$_rq_doom" ]]; then
+              # TERM again each tick; after 5 s, KILL its process group
+              # (`timeout` leads one, QEMU in it: a KILL of `timeout` alone
+              # would orphan QEMU).
+              _rq_doom_n=$(( _rq_doom_n + 1 ))
+              if (( _rq_doom_n > 50 )); then
+                  kill -KILL -- "-$_rq_t" 2>/dev/null || kill -KILL "$_rq_t" 2>/dev/null || true
+              else
+                  kill -TERM "$_rq_t" 2>/dev/null || true
+              fi
+              read -r -t 0.1 -u "$_rq_tick" _ 2>/dev/null || true
+          elif _rq_handed; then
               wait "$_rq_t" 2>/dev/null || true    # a trapped signal returns it early
           else
               # The marker is RE-CHECKED after the launcher is seen gone: it
               # is written before the launcher can exit, so a launcher that
               # handed over and exited between the two tests is not mistaken
               # for one that died before handing over.
+              # Gone, it dooms the guest as a signal does (the branch above,
+              # from the next tick: TERMs, then a KILL).
               if _rq_launcher_gone && ! _rq_handed; then
+                  _rq_doom=1
                   kill -TERM "$_rq_t" 2>/dev/null || true
               fi
               read -r -t 0.1 -u "$_rq_tick" _ 2>/dev/null || true
@@ -3125,17 +4747,58 @@ elif [[ "$BACKGROUND" == "true" ]]; then
       done
       _rq_bg_rc=0
       wait "$_rq_t" 2>/dev/null || _rq_bg_rc=$?
+      # The TIMING line now, BEFORE the wait below: the run ended when its
+      # guest did. A guest that died before the handover has a launcher
+      # about to exit, and its caller then collects AXL_TEST_TIMING_LOG.
+      # Writing the line here NARROWS that race, it does not close it: the
+      # launcher can still exit between the guest's death and this line.
+      # _rq_tm_end stops the boot watcher only if the launcher has recorded
+      # one in .timing.wpid, which it does after it has read .watchdog-pid --
+      # so a fork here (the stop's sleep) cannot be taken for QEMU by a
+      # fallback look for this subshell's child. A watcher recorded after
+      # this line is stopped after the wait below. A signalled owner keeps
+      # rc=unfinished, from its trap.
+      [[ -n "$_rq_sig" ]] || _rq_tm_end "$_rq_bg_rc"
+      # The dir is the launcher's until the handover: a guest that ends
+      # before it (a refused hostfwd, a crash at start) must not have the
+      # dir removed under a launcher still reading its serial log and
+      # writing the marker. Bounded by the launcher: it hands over or exits.
+      until _rq_handed || _rq_launcher_gone; do
+          read -r -t 0.1 -u "$_rq_tick" _ 2>/dev/null || true
+      done
+      # A boot watcher the launcher started after the line above (it writes
+      # into this dir): stopped before the dir goes -- not the one the line
+      # above already stopped, whose pid .timing.wpid still names.
+      _rq_tm_unwatch
       if [[ -n "$_rq_sig" ]]; then exit $(( 128 + $(kill -l "$_rq_sig") )); fi
-      _rq_tm_end "$_rq_bg_rc" ) >/dev/null 2>&1 &
+      exit 0 ) >/dev/null 2>&1 &
     WRAPPER_PID=$!
-    # The dir is the owner's now: this script must not remove it under the
-    # guest. Its virtiofsd stays this script's to end until the QEMU_PID= line.
+    # The dir is the owner's to remove now, and only the owner's: this script
+    # must not remove it under the guest, and the owner removes it only once
+    # the guest is gone AND this script has handed over or exited (it still
+    # reads the serial log and writes the marker until then). Its virtiofsd
+    # stays this script's to end until the QEMU_PID= line.
     if [[ -n "$kill_args" ]]; then
-        trap 'kill '"$kill_args"' 2>/dev/null' EXIT
+        axl_trap_exit 'kill '"$kill_args"' 2>/dev/null'
     else
         trap - EXIT
     fi
-    QEMU_PID=$(qemu_child_pid "$WRAPPER_PID")
+    # The guest's `timeout`, as the owner records it (above) -- waited for
+    # while the owner lives, bounded by 10 s: a loaded host can hold the
+    # owner's fork past any fixed look for it.
+    QEMU_PID=""
+    for (( _rq_k = 0; _rq_k < 200; _rq_k++ )); do
+        { read -r QEMU_PID < "$TMPDIR/.watchdog-pid"; } 2>/dev/null || true
+        [[ "$QEMU_PID" =~ ^[1-9][0-9]*$ ]] && break
+        QEMU_PID=""
+        # Gone, it wrote all it ever will: one more read decides.
+        if axl_pid_gone "$WRAPPER_PID"; then
+            { read -r QEMU_PID < "$TMPDIR/.watchdog-pid"; } 2>/dev/null || true
+            [[ "$QEMU_PID" =~ ^[1-9][0-9]*$ ]] || QEMU_PID=""
+            break
+        fi
+        sleep 0.05
+    done
     # The boot reading, for the subshell's line (it reads $TMPDIR/.timing.boot).
     # Disowned, output to /dev/null, ends with the watchdog: it outlives this
     # script without holding a caller's $(...) open. No file on a serial
@@ -3147,8 +4810,8 @@ elif [[ "$BACKGROUND" == "true" ]]; then
         # be reparented to init and run until the timeout fires),
         # so this is a best-effort handle for the caller — the
         # `timeout SECS` watchdog above is the actual guarantee
-        # that QEMU goes away. In practice pgrep finds the child
-        # within tens of ms, so this branch is rare.
+        # that QEMU goes away. Reached only when the owner died before
+        # its record, or wrote none within the 10 s.
         QEMU_PID=$WRAPPER_PID
     fi
     # No CPU monitor here: --background returns with QEMU still running (the caller
@@ -3164,22 +4827,25 @@ elif [[ "$BACKGROUND" == "true" ]]; then
     # A refused -netdev is fatal to QEMU and lands in the serial log within
     # milliseconds. Catch it here rather than returning a QEMU_PID for a
     # process that is already dead and letting the caller time out waiting
-    # for a guest that never had a network.
-    for _i in $(seq 1 20); do
-        kill -0 "$QEMU_PID" 2>/dev/null || break
-        grep -qa "Could not set up host forwarding rule" "$BG_SERIAL_DEST" 2>/dev/null && break
-        sleep 0.1
-    done
+    # for a guest that never had a network. Not waited for at all when the
+    # guest forwards nothing (--hostfwd, or a --qemu-arg naming one).
+    axl_hostfwd_wait "$QEMU_PID" "$BG_SERIAL_DEST" "${CMD[@]}"
     axl_report_hostfwd_failure "$BG_SERIAL_DEST" "run-qemu.sh --background" || exit 1
 
     # THE HANDOVER: from here the caller owns the guest. Marked before the first
     # line, so a caller that has read QEMU_PID= never sees the owner kill it.
-    # A guest that already exited during startup took $TMPDIR with it (its
-    # owner removes it): the marker then has nowhere to go and nothing to
-    # guard, and the lines below still report the run as they always did.
+    # A guest that already exited during startup left $TMPDIR in place for
+    # this: its owner waits for the marker (or this script's end) before it
+    # removes the dir, and the lines below still report the run as they
+    # always did. (Guarded all the same: a write must never end the run.)
+    _rq_test_handover_hold "$TMPDIR"
     { : > "$TMPDIR/.handover"; } 2>/dev/null || true
     trap - EXIT        # virtiofsd, too, is the caller's from here
     echo "QEMU_PID=$QEMU_PID"
+    # The QEMU process itself, for a caller that samples its CPU: QEMU_PID is
+    # its `timeout` wrapper (above). A pooled run prints the leased guest's.
+    _rq_gpid=$(qemu_real_pid "$QEMU_PID" 2>/dev/null) || true
+    [[ -n "$_rq_gpid" ]] && echo "GUEST_QEMU_PID=$_rq_gpid"
     echo "SERIAL_LOG=$BG_SERIAL_DEST"
     for _hf in "${HOSTFWD_CHOSEN[@]}"; do
         echo "$_hf"
@@ -3188,8 +4854,15 @@ elif [[ "$BACKGROUND" == "true" ]]; then
     [[ -n "$MONITOR_SOCKET" ]] && echo "MONITOR_SOCKET=$MONITOR_SOCKET"
     [[ -n "$QMP_SOCKET" ]] && echo "QMP_SOCKET=$QMP_SOCKET"
     [[ -n "$VIRTIOFSD_PID" ]] && echo "VIRTIOFSD_PID=$VIRTIOFSD_PID"
+    [[ -n "$SWTPM_PID" ]] && echo "SWTPM_PID=$SWTPM_PID"
+    # The directory the guest's fs1: is (a pooled run's is the lease's mount).
+    [[ -n "$MOUNT_DIR" ]] && echo "MOUNT_DIR=$MOUNT_DIR"
     [[ -n "$FW_DEBUG_LOG" ]] && echo "FIRMWARE_DEBUG_LOG=$FW_DEBUG_LOG"
     echo "TMPDIR=$TMPDIR"
+    # The binary as found -- not /proc/<pid>/exe, which resolves a symlink (a
+    # qemu-system-* linked to qemu-kvm): the pool cold-starts the recorded
+    # argv with this, whose argv[0] is the guest's name, not a path.
+    echo "QEMU_BIN=$QEMU_BIN"
     # TMPDIR is self-cleaned by the detached subshell above when the guest exits
     # (see the launch site), so the caller only needs to kill QEMU (and
     # virtiofsd, when --mount was used). TMPDIR is still reported for callers
@@ -3216,10 +4889,15 @@ else
     # killed run-qemu.sh left its guest running to --timeout, on a deleted
     # disk. WRAPPER_PID is the `timeout` itself (the subshell execs it), and
     # it forwards the TERM to QEMU.
+    # The `timeout` is the backstop; with a sentinel staged the limits that
+    # normally act are _rq_phase_watch's (see its block): --boot-timeout to
+    # the sentinel, then --timeout from it.
     _rq_guard_begin
-    ( timeout "$TIMEOUT" "${CMD[@]}" > "$LOG" 2>&1 < /dev/null ) &
+    axl_timing_now _rq_launch_us   # the watcher's clock and _rq_signal_diag's
+    ( timeout "$(_rq_phase_cap)" "${_RQ_NAMED[@]}" "${CMD[@]}" > "$LOG" 2>&1 < /dev/null ) &
     WRAPPER_PID=$!
     _rq_tm_watch "$WRAPPER_PID" "$LOG"
+    _rq_phase_watch "$WRAPPER_PID" "$LOG"
     _rq_guard_guest "$WRAPPER_PID"
     QPID=""
     if [[ "$CPU_WARN" == "true" || "$CPU_REPORT" == "true" ]]; then
@@ -3230,7 +4908,9 @@ else
     _rq_fg_rc=0
     wait "$WRAPPER_PID" 2>/dev/null || _rq_fg_rc=$?
     _rq_unguard_guest
+    _rq_phase_unwatch
     _rq_tm_end "$_rq_fg_rc"
+    _rq_expired=$(cat "$TMPDIR/.phase-expired" 2>/dev/null) || _rq_expired=""
 
     CLEAN="$TMPDIR/clean.log"
     _rq_clean_log "$LOG" "$CLEAN"
@@ -3259,6 +4939,8 @@ else
     # </dev/null above, so this catches new failure modes (KVM
     # access denied, missing firmware, vars-file collision, etc.).
     if [[ ! -s "$LOG" ]]; then
+        [[ "$_rq_expired" != boot ]] ||
+            echo "[run-qemu] ERROR: killed at --boot-timeout ${BOOT_TIMEOUT}s with nothing on its console" >&2
         cat <<EOF >&2
 ERROR: QEMU produced no serial output (0 bytes).
 
@@ -3279,12 +4961,22 @@ EOF
         exit 1
     fi
 
-    # Shell-launcher self-healing. The staged startup.nsh echoes the sentinel
-    # BEFORE the app line, so the sentinel can only be missing when the Shell
-    # never ran startup.nsh at all — never for an app-level failure. That is
-    # exactly the reported launcher fault (the guest loads BOOTX64.EFI and
-    # never chains to the Shell), so record it against this firmware and redo
-    # the whole run without the launcher.
+    # How far the console got decides what a missing sentinel means. The
+    # staged startup.nsh echoes the sentinel BEFORE the app line, so it can
+    # only be missing when the Shell never ran startup.nsh at all -- never for
+    # an app-level failure. Read from the console itself, not from which bound
+    # fired: a sentinel the watcher had not read yet is still a sentinel.
+    _rq_reached=""
+    [[ "$SENTINEL_STAGED" != true ]] ||
+        _rq_reached=$(axl_console_reached "$CLEAN" "$APP_OUTPUT_SENTINEL" "$AXL_TIMING_BOOT_MARK" "$AXL_SHELL_BANNER_OLD" "$_RQ_LAUNCH_MARK")
+
+    # Shell-launcher self-healing: the boot loader STARTED (BdsDxe said so)
+    # and the Shell banner never followed -- the reported launcher fault (the
+    # guest loads BOOTX64.EFI and never chains to the Shell; the watcher ends
+    # it once the banner is overdue). Record it against this firmware and redo
+    # the whole run without the launcher. A boot that never reached the loader
+    # (a slow or hung firmware) is NOT the launcher's fault, and writes no memo
+    # -- a slow but healthy boot must never mark a good launcher bad.
     #
     # Deliberately AFTER the two guards above: a hostfwd bind failure or a
     # zero-byte log is a broken environment, and must report its own error
@@ -3307,10 +4999,7 @@ EOF
     # script in a `timeout` sized for a single boot will see the retry killed,
     # but the verdict survives, so their next run takes the direct path and
     # succeeds. Recording after the retry would lose that.
-    if [[ "$SHELL_LAUNCHER_STAGED" == "true" &&
-          "${AXL_SHELL_LAUNCHER:-auto}" != "1" &&
-          "${AXL_SHELL_LAUNCHER_RETRIED:-0}" != "1" ]] &&
-       ! grep -qF "$APP_OUTPUT_SENTINEL" "$CLEAN"; then
+    if [[ "$_rq_reached" == "$_RQ_LAUNCH_MARK" ]] && _rq_launcher_heals; then
         shell_launcher_memo_record "$ARCH" "$SHELL_LAUNCHER_PATH"
         echo "[run-qemu] shell launcher did not reach the Shell on this firmware;" >&2
         echo "[run-qemu] retrying with a direct Shell boot (recorded, so later runs skip it)." >&2
@@ -3321,8 +5010,25 @@ EOF
         # resolves relative to the cwd, so match that.
         _self="$0"
         [[ "$_self" == */* ]] || _self="./$_self"
+        # This run's swtpm goes first: the retry starts its own, and on a
+        # --tpm-state DIR a second swtpm cannot take the lock this one holds.
+        if [[ -n "$SWTPM_PID" ]]; then
+            kill "$SWTPM_PID" 2> /dev/null || true
+            wait "$SWTPM_PID" 2> /dev/null || true
+        fi
         "$_self" "${ORIG_ARGV[@]}"
         exit $?
+    fi
+
+    # A guest that never ran its startup script is a failed run (exit 1, the
+    # guest-failure code), never the empty-output exit 0 of a script cut off
+    # by --timeout: nothing of the caller's ran. Said only here, AFTER the
+    # retry above -- a healed run carries no ERROR line. The console's tail
+    # says how far the boot got.
+    if [[ "$SENTINEL_STAGED" == true && "$_rq_reached" != "$APP_OUTPUT_SENTINEL" ]]; then
+        axl_guest_boot_failure run-qemu "$CLEAN" "$_rq_expired" "$BOOT_TIMEOUT" --boot-timeout
+        _rq_print_fw_debug "$FW_DEBUG_LOG" "$CLEAN"
+        exit 1
     fi
 
     _rq_print_output "$CLEAN"

@@ -81,8 +81,11 @@ axl_log_add_handler(my_handler, my_context);
 `stamp` is the instant the DISPATCHER recorded for the record, read once
 and handed to every sink, so two sinks never disagree about when one
 record happened. Render it with `axl_time_format_at()`, or read the
-fields directly for a machine-readable form. It is NULL only when the
-clock could not be read.
+fields directly for a machine-readable form. It is NULL only when no
+clock reading was available: the firmware's failed, or -- above
+`TPL_CALLBACK`, where the firmware clock may not be read -- no earlier
+reading completed (AXL's runtime takes one as the image starts, so
+outside a `--minimal-runtime` image this is rare).
 
 Do not call `axl_time_realtime()` inside a handler to get "the" time:
 that is a second reading of a different instant, and on a handler reached
@@ -95,16 +98,30 @@ Capture the last N messages in memory for crash reports or diagnostics:
 
 ```c
 AxlLogRing *ring = axl_log_ring_new(100, 256);  // last 100 msgs, 256 B each
-axl_log_ring_attach(ring);
+if (axl_log_ring_attach(ring) != AXL_OK) {
+    // NULL ring, or the image's 8-slot handler table is full
+}
 
 // ... application runs ...
 
-// Retrieve captured messages (newest first)
-for (size_t i = 0; i < axl_log_ring_count(ring); i++) {
-    axl_printf("  %s\n", axl_log_ring_get(ring, i));
+// Retrieve captured messages (index 0 is the newest)
+AxlLogEntry e;
+char        when[32];
+for (size_t i = 0; axl_log_ring_get(ring, i, &e); i++) {
+    axl_time_format_at(e.has_realtime ? &e.realtime : NULL, when, sizeof(when));
+    axl_printf("  %s %s: %s\n", when, e.domain != NULL ? e.domain : "-", e.message);
 }
 axl_log_ring_free(ring);
 ```
+
+Each entry keeps two times: `timestamp`, monotonic microseconds that order
+entries strictly, and `realtime`, the record's time of day as the log
+dispatcher stamped it (`has_realtime` is false when the clock could not be
+read). The strings an entry points at are borrowed: copy them out before
+the next `axl_log_ring_get` on that ring.
+
+An image can attach several rings. Freeing one removes only its own
+handler; the others keep receiving records.
 
 ## File Logging
 
@@ -136,7 +153,10 @@ elsewhere:
 
 ```c
 AxlSerial *port = NULL;                          /* consumer owns the port */
-if (axl_serial_open(axl_serial_next(NULL), &port) != AXL_OK) {
+AxlHandle  h    = NULL;
+while ((h = axl_serial_next(h)) != NULL && axl_serial_is_held(h)) {
+}                                                /* not one a driver holds */
+if (axl_serial_open(h, &port) != AXL_OK) {
     return;                                      /* AXL_BUSY = someone else has it */
 }
 axl_log_serial_attach(port, AXL_LOG_INFO);       /* cap what reaches the wire */
@@ -211,6 +231,43 @@ error before it unloads -- its leak verdict is console output too. Code that
 turns console logging off for a while should put back what it found
 (`axl_log_get_console_enabled()`), not assume it was on: `sshd` does, so a
 driver whose console log was off stays off after `sshd stop`.
+
+### Console lines from a timer callback can land inside other output
+
+The console sink writes from wherever the record was logged, at that TPL.
+UEFI's ConOut is not atomic across TPLs: a line logged from an event notify
+-- a resident service's loop tick runs at `TPL_CALLBACK` -- can interrupt
+the Shell's, or a foreground application's, `OutputString` part-way through
+one string. The whole log line, CR LF and all, then lands in the middle of
+the other text. Seen on 2026-11-15, where the Shell's `echo TDFAIL-RC=0x0`
+reached the serial log as:
+
+```
+T11:25:10.268952 [INFO]  svc-tdfail: clear from a tick rc=0
+DFAIL-RC=0x0
+```
+
+An AXL_SERVICE_DRIVER image is handled for you: while it runs, its console
+output is off and its lines go to a log of its own, which `status` shows
+(`src/service/README.md`, *A running service logs to its own log*). Any
+OTHER image that logs from a timer or event callback, where the
+foreground's output matters, should keep those lines off the console
+itself:
+
+- route them to a ring or a file -- `axl_log_ring_attach()` or
+  `axl_log_file_attach()` -- and turn the console sink off with
+  `axl_log_set_console_enabled(false)`. That is per image: the driver's own
+  console log goes quiet, and its handlers still receive every record.
+  Restore what `axl_log_get_console_enabled()` reported before the image
+  unloads, or its leak verdict is silenced too;
+- or log less from ticks: raise the domain's threshold with
+  `axl_log_set_domain_level()` (or the image's with `axl_log_set_level()`),
+  so routine tick lines are not emitted at all.
+
+A test that reads such a console can repair it instead:
+`axl_log_unsplice` in `test/integration/lib/axl-log-lines.sh` lifts each
+interrupting log line onto its own line and joins the interrupted text back
+together, as `test-service-teardown-fail-qemu.sh` does.
 
 ## The engine is opt-in at link time
 

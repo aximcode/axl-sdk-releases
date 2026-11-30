@@ -50,15 +50,15 @@ PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 
 source "$PROJECT_DIR/scripts/axl-common.sh"
 
-WORK="$(mktemp -d -t axl-stale-prefix.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-stale-prefix.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
 
 # check_has <haystack> <needle> <msg> — substring, for prose we do not pin
-check_has()  { [[ "$1" == *"$2"* ]] && pass "$3" || { fail "$3"; printf '%s\n' "$1" | head -6 | sed 's/^/      /'; }; }
-check_lacks() { [[ "$1" != *"$2"* ]] && pass "$3" || { fail "$3"; printf '%s\n' "$1" | head -6 | sed 's/^/      /'; }; }
+check_has()  { [[ "$1" == *"$2"* ]] && pass "$3" || { fail "$3"; head -6 <<< "$1" | sed 's/^/      /'; }; }
+check_lacks() { [[ "$1" != *"$2"* ]] && pass "$3" || { fail "$3"; head -6 <<< "$1" | sed 's/^/      /'; }; }
 
 # stage_fake <dir> <kind> — build a directory that LOOKS like a staged SDK.
 #   version  only share/axl/version+build-date  (what axl-cc --version reads)

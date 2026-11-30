@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=9 local-only=0 guest=none
+# test-meta: arch=x64 needs= est=55 local-only=0 guest=none
 # guest=none: thirteen machines, most built from ACPI tables and SMBIOS
 #   files it generates per run (-acpitable/-smbios file=<per-run path>):
 #   neither a fixed class nor one lease can give them.
@@ -19,6 +19,8 @@
 #
 # Usage: ./test/integration/test-lsacpi-qemu.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,7 +33,7 @@ EFI="$("$PROJECT_DIR/scripts/build-prefix.sh" --abs x64)/tools/lsacpi.efi"
 WORK="$(mktemp -d)"
 LOG="$WORK/serial.log"
 cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 timeout 120s "$PROJECT_DIR/scripts/run-qemu.sh" --timeout 90 "$EFI" 2>&1 \
     | tee "$LOG" >/dev/null

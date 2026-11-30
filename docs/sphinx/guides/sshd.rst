@@ -35,7 +35,9 @@ each address a NIC holds, comma-separated
 (``on 192.0.2.10, 198.51.100.7 port 22``).
 
 ``sshd status`` says whether it is running -- ``sshd: running on
-192.0.2.10`` -- ``sshd log`` prints its log, and ``sshd stop`` unloads it.
+192.0.2.10`` -- and prints the server's newest 10 log lines under it (``-n N``
+for more, ``-n 0`` for none); ``sshd log`` prints all of its log, and
+``sshd stop`` unloads it.
 The addresses are read from the firmware's NIC list when the line is
 printed, so they include one
 another tool set, ``0.0.0.0`` stands for none, and ``status`` gives no
@@ -55,9 +57,10 @@ The flags:
                                 and SFTP refuses every write
 ``--sftp-read-only``            SFTP refuses every write; reads still work
 ``--report-geometry``           write each console reshape to the first serial port
+                                no other driver holds
 ``--log-port PORT``             serial port the server's log goes to while it
-                                serves: ``auto`` (default), ``none``, or a
-                                port number, 0 for the first
+                                serves: ``auto`` (default), ``none``,
+                                ``console``, or a port number, 0 for the first
 ``--net-timeout N``             seconds the network bring-up may take
                                 (1-86400; default 60)
 ``--tcp-linger US``             microseconds a connection stays polled after a
@@ -599,7 +602,7 @@ redirected to a serial port -- a terminal on the line, a BMC's
 serial-over-LAN -- behaves exactly as before it started: the Shell's output
 reaches it, and so does what is typed there. So by default (``AxlLogPort
 auto``) the log goes to the first serial port the console does *not* draw
-on, and when the console draws on every port -- one UART, as on most
+on and no other driver holds, and when there is none -- one UART, as on most
 machines -- the log is not written while ``sshd`` serves. ``sshd -v`` says
 which, before the server starts::
 
@@ -614,12 +617,29 @@ log lines -- with ``-v``, one per packet, which buries them.
 first, in the firmware's order) even when the console draws on it, for an
 operator who wants it there and accepts that; ``--log-port none`` turns it
 off. A port the machine does not have stops the start, naming it.
+``--log-port console`` asks for the same by what the port *is*: the first
+port the console draws on, wherever the firmware numbered it -- a held port
+enumerated before it (below) moves the console's number, not this choice.
+When the console draws on no serial port, it stops the start, saying so.
+
+**A port another driver holds is never written.** A debug agent or a
+serial-over-LAN redirector can hold a serial port exclusively; it carries
+that driver's protocol, not the console, and a line written into it
+corrupts the holder's stream. ``auto`` passes such a port by, and when every port is the console's or held, ``sshd -v`` says::
+
+    [DEBUG] sshd:log_port_open:NNNN: the log is not written while serving: every serial port carries the console or is held by another driver
+
+``--log-port N`` naming a held port stops the start, naming it
+(``serial port N is held by another driver``), and ``--report-geometry``
+writes its size record to the first port no other driver holds.
 
 Wherever the serial log goes, the server also keeps its log in memory, the
-most recent 8 KB of whole lines, from the moment it serves until it
-unloads. ``sshd log`` prints it to the Shell::
+most recent 8 KB of whole lines, from its first setup line until it
+unloads -- the log every AXL service keeps while it runs (what it logs from
+its loop never reaches the screen then). ``sshd log`` prints it to the Shell, and
+``sshd status`` its newest lines::
 
-    [INFO] ssh: Accepted publickey for anyone from 192.0.2.20 port 50122
+    2026-11-18T16:21:44.010203 [INFO ] ssh: Accepted publickey for anyone from 192.0.2.20 port 50122
 
 When ``sshd stop`` fails, it prints the server's newest error line from
 that log under "sshd: could not stop the server" -- in the Shell, after
@@ -850,7 +870,7 @@ carry an ``Axl`` prefix, so they cannot clash with a future OpenSSH keyword.
      - no
      - sshd's own (``--report-geometry``)
    * - ``AxlLogPort``
-     - ``auto``, ``none`` or a number
+     - ``auto``, ``none``, ``console`` or a number
      - 0-65535
      - auto
      - sshd's own (``--log-port``): the serial port the log goes to while

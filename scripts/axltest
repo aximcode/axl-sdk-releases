@@ -1,0 +1,37 @@
+#!/bin/sh
+# axltest -- THE test runner command (docs/AXL-Test-Runner-Port-Design.md §4).
+#
+#     scripts/axltest test [NAME...] [--kind unit,integration,pytest] [...]
+#     scripts/axltest select gates|affected ...
+#     scripts/axltest report MODE ...
+#
+# The code is the axltest package's runner (test/integration/py/axltest/
+# runner; its __main__.py is the dispatcher, and each subcommand's module
+# docstring is its contract). test/integration/run-integration.sh is
+# `axltest test --kind integration,pytest`.
+#
+# A SHELL TRAMPOLINE, not Python, because only the process that STARTS Python
+# can stop PEP 538: under a C locale (LANG=C, or no locale at all) Python's
+# start sets LC_CTYPE=C.UTF-8 in its own environment, and from then on every
+# child -- ctest, git, mktemp, and %q as the runner renders it -- sees another
+# locale than the caller's shell had. Re-running Python from Python cannot
+# undo it (the coerced value is already in the environment it passes on).
+# So Python starts here with PYTHONCOERCECLOCALE=0 and -X utf8 (bytes in,
+# bytes out, in any locale), the caller's own PYTHONCOERCECLOCALE (or its
+# absence) carried in AXL_RUNNER_PYTHONCOERCECLOCALE and restored before
+# anything runs -- as scripts/which-gates.sh does for its body. It execs a
+# tracked file, never inline code.
+#
+# The body is found through this file's RESOLVED path; the checkout it works
+# in through the path it was RUN by (AXL_RUNNER_ARGV0): logical, so a
+# symlinked checkout keeps its link's path -- unless that path is no checkout
+# of this command (a link in ~/bin), when it is the resolved one.
+if [ -n "${PYTHONCOERCECLOCALE+set}" ]; then
+    AXL_RUNNER_PYTHONCOERCECLOCALE="set:$PYTHONCOERCECLOCALE"
+else
+    AXL_RUNNER_PYTHONCOERCECLOCALE=unset
+fi
+AXL_RUNNER_ARGV0=$0
+export AXL_RUNNER_PYTHONCOERCECLOCALE AXL_RUNNER_ARGV0
+PYTHONCOERCECLOCALE=0 exec python3 -X utf8 \
+    "$(dirname "$(readlink -f "$0")")/../test/integration/py/axltest/runner/__main__.py" "$@"

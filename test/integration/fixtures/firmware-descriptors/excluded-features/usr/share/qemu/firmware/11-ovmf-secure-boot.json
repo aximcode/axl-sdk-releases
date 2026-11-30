@@ -1,0 +1,30 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "mode": "split",
+        "executable": {
+            "filename": "/fw/x-secure-boot_CODE.fd",
+            "format": "raw"
+        },
+        "nvram-template": {
+            "filename": "/fw/x-secure-boot_VARS.fd",
+            "format": "raw"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "x86_64",
+            "machines": [
+                "pc-q35-*"
+            ]
+        }
+    ],
+    "features": [
+        "secure-boot"
+    ],
+    "tags": []
+}

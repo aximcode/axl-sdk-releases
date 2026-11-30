@@ -240,10 +240,16 @@ axl_console_device_install(
  * At `TPL_APPLICATION` outside every op callback -- a driver's Unload -- no
  * call can be in flight, so #AXL_BUSY does not occur there.
  *
+ * The same refusal applies inside a key-notify callback registered on the
+ * device's ConInEx (`RegisterKeyNotify`): an injected or read key dispatches
+ * the notifies, and that dispatch is still walking registrations the free
+ * would release.
+ *
  * @return #AXL_OK when the device is gone, and for a NULL @p dev (nothing to
- *     do); #AXL_BUSY when a call into the device is in flight -- nothing
- *     changed, call again later; #AXL_INVALID when @p dev is not the
- *     installed device; #AXL_ERR when the firmware would not let go --
+ *     do); #AXL_BUSY when a call into the device is in flight, or a key
+ *     notify is dispatching -- nothing changed, call again later;
+ *     #AXL_INVALID when @p dev is not the installed device; #AXL_ERR
+ *     when the firmware would not let go --
  *     the instance is then leaked deliberately rather than freed under a
  *     holder, and a later call resumes from where this one stopped. What
  *     the refusal leaves depends on where it came:

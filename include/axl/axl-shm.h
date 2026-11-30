@@ -25,7 +25,7 @@
  * never function pointers — a function pointer would dangle once the
  * creating image unloads) installed under its GUID; pool allocated this
  * way survives image unload. This is the same pattern the backend uses
- * internally to cache the calibrated TSC frequency across processes.
+ * internally to cache the TSC frequency across processes.
  *
  * Single-threaded (UEFI): no locking is provided. In the shell, apps run
  * one at a time, so a writer and a later reader never overlap; if you

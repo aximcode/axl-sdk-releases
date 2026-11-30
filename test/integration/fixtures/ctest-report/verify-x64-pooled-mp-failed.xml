@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)"
+	tests="9"
+	failures="1"
+	disabled="0"
+	skipped="0"
+	hostname=""
+	time="0"
+	timestamp="2026-11-14T11:38:46"
+	>
+	<testcase name="unit.counts-reset" classname="unit.counts-reset" time="0.000949093" status="run">
+		<properties>
+			<property name="cmake_labels" value="unit"/>
+		</properties>
+		<system-out>
+</system-out>
+	</testcase>
+	<testcase name="unit.AxlTestA" classname="unit.AxlTestA" time="0.000868284" status="run">
+		<properties>
+			<property name="cmake_labels" value="arch:x64;unit"/>
+		</properties>
+		<system-out>Results: 5 passed, 0 failed (X64) in 1s
+</system-out>
+	</testcase>
+	<testcase name="unit.AxlTestB" classname="unit.AxlTestB" time="0.000966673" status="run">
+		<properties>
+			<property name="cmake_labels" value="arch:x64;unit"/>
+		</properties>
+		<system-out>Results: 5 passed, 0 failed (X64) in 1s
+</system-out>
+	</testcase>
+	<testcase name="unit.inventory" classname="unit.inventory" time="0.000894215" status="run">
+		<properties>
+			<property name="cmake_labels" value="unit"/>
+		</properties>
+		<system-out>inventory: clean
+</system-out>
+	</testcase>
+	<testcase name="unit.ratchet" classname="unit.ratchet" time="0.000885329" status="run">
+		<properties>
+			<property name="cmake_labels" value="unit"/>
+		</properties>
+		<system-out>unit ratchet: 10 assertions across 2 binaries (baseline 10; 0 red)
+unit budget: 61.2 s of pooled guest time across 2 binaries (budget 110 s)
+unit-counts: AxlTestA=5 AxlTestB=5
+</system-out>
+	</testcase>
+	<testcase name="unit-mp.counts-reset" classname="unit-mp.counts-reset" time="0.00101379" status="run">
+		<properties>
+			<property name="cmake_labels" value="unit-mp"/>
+		</properties>
+		<system-out>
+</system-out>
+	</testcase>
+	<testcase name="unit-mp.AxlTestTask" classname="unit-mp.AxlTestTask" time="0.00157355" status="fail">
+		<failure message="Failed"/>
+		<properties>
+			<property name="cmake_labels" value="arch:x64;unit-mp"/>
+		</properties>
+		<system-out>Results: 68 passed, 1 failed (X64) in 1s
+</system-out>
+	</testcase>
+	<testcase name="unit-mp.AxlTestPlatform" classname="unit-mp.AxlTestPlatform" time="0.000910596" status="run">
+		<properties>
+			<property name="cmake_labels" value="arch:x64;unit-mp"/>
+		</properties>
+		<system-out>Results: 684 passed, 0 failed (X64) in 1s
+</system-out>
+	</testcase>
+	<testcase name="unit-mp.balance" classname="unit-mp.balance" time="0.00118303" status="run">
+		<properties>
+			<property name="cmake_labels" value="unit-mp"/>
+		</properties>
+		<system-out>unit-mp balance: 2 of 2 binaries count the same on one vCPU and four
+</system-out>
+	</testcase>
+</testsuite>

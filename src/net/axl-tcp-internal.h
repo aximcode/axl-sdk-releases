@@ -92,6 +92,25 @@ typedef struct AxlTcpToken {
    polls the members every iteration; it is 0 while the pacer has backed off
    (no send on this loop made progress for AxlTcpPacing.idle_backoff_ms), and the next
    progress re-adds it. The slot is free when `loop` is NULL. */
+/* A receive whose callback is running (on_recv_complete): its loop sources,
+   which the callback has taken off recv_source / recv_cancel_source while the
+   loop keeps them active until it returns. It lives on on_recv_complete's
+   stack and is published on the socket (AxlTcp.recv_frame) for the call, so a
+   close from inside the callback -- in a nested loop -- removes those sources
+   too, and says so in `closed`, which the callback reads off its own stack
+   whether or not the close freed the socket. Left in the loop, the token
+   event that close closes fails every gBS->WaitForEvent the loop makes: the
+   nested loop spun at 100% CPU with no source, timers included, ever firing. */
+typedef struct AxlTcpRecvFrame {
+    AxlLoop                *loop;
+    AxlSourceId             recv_src;
+    AxlSourceId             cancel_src;
+    bool                    closed;   ///< the socket was closed during the callback
+    bool                    cancelled; ///< its cancellable fired during the callback
+    bool                    replaced;  ///< the callback armed a new receive
+    struct AxlTcpRecvFrame *prev;     ///< an outer receive callback of this socket
+} AxlTcpRecvFrame;
+
 typedef struct AxlTcpPacer {
     AxlLoop            *loop;
     AxlSourceId         idle;
@@ -146,6 +165,8 @@ struct AxlTcp {
        removing a receive's source from any other loop is a silent no-op
        that leaves it registered. */
     AxlLoop        *recv_loop;
+    /* The receive callback running now, NULL when none (AxlTcpRecvFrame). */
+    AxlTcpRecvFrame *recv_frame;
     /* Counts for the "recv-stats" test point (_axl_tcp_test_point): the
        receives completed, the lingers begun (AxlTcpPacing.linger_us), and
        the receives that completed while one was in force -- each a request
@@ -315,12 +336,29 @@ bool _axl_tcp_pacer_bound(const AxlLoop *loop);
 bool _axl_tcp_lingering(const AxlTcp *sock);
 
 /**
- * Test seam: true at @p point turns on a test-only behaviour. One point:
+ * Test seam: true at @p point turns on a test-only behaviour. Three points:
  *
  *   "recv-stats"  axl_tcp_close logs (INFO) the socket's receive counts
  *                 (stat_recvs, stat_lingers, stat_linger_recvs) if it
  *                 received at all -- how test-sshd-linger-qemu.sh measures
  *                 what AxlTcpPacing.linger_us promises, in the guest.
+ *   "abort-unsignalled"
+ *                 an abortive close's token is made to look as if Close()
+ *                 completed nothing (its signal consumed, its Status reset),
+ *                 so the real check after the socket's release finds it
+ *                 owed and finalize_close_ctx abandons the context -- the
+ *                 branch OVMF never takes (test-tcp-abort-unsignalled-qemu.sh;
+ *                 the strong definition is in test/unit/axl-test-net.c).
+ *   "recv-arm-fail"
+ *                 axl_tcp_recv_async refuses (AXL_ERR, nothing armed) on a
+ *                 socket that has no loop yet -- in a server, an accepted
+ *                 child's first arm (also a socket from the sync
+ *                 axl_tcp_connect, which runs no async loop of its own).
+ *                 Asked once per such call, so the test can budget and
+ *                 count refusals; stands in for a real arm
+ *                 failure (a loop out of sources, an event that cannot be
+ *                 created), which nothing else can aim at that one call
+ *                 (test-server-reject-stall-qemu.sh's *-recvfail runs).
  *
  * The library's definition is WEAK and always false, so production carries
  * no trace of a test control; a test image links a strong one

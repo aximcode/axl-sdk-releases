@@ -42,7 +42,7 @@ stop_spin() {
     SPIN=()
 }
 cleanup() { stop_spin; rm -rf "$work"; }
-trap cleanup EXIT
+axl_trap_exit cleanup
 trap 'exit 130' INT TERM
 
 echo "=== duration budget self-test ==="

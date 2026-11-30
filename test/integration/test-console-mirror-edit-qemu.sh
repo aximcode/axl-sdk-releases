@@ -1,7 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=16 local-only=0 guest=none
-# guest=none: the child Shell's `edit` writes fs0:\mtxt.txt, which on a
-#   leased guest is the pool's own disk, not the test's.
+# test-meta: arch=x64 needs=mcopy,iconv est=17 local-only=0 guest=standard
 # test-console-mirror-edit-qemu.sh — the AxlConsoleMirror ACCEPTANCE GATE.
 #
 # Design §6 rung 3, the headline proof: the Shell's full-screen interactive
@@ -15,8 +13,11 @@
 # exits, the launcher returns; the app reads the file back and asserts it holds
 # the typed line, with the mirror sink corroborating the full-screen framing
 # (ClearScreen + cursor positioning). Then it prints MIRROR_EDIT_* and idles.
+# The file is mtxt.txt beside AxlTestNet.efi, named by its full path: the
+# run's own directory -- fs0:\ booted, the lease's directory pooled (whose
+# fs0: is the pool's disk).
 #
-# Needs a real Shell.efi (staged literally as \Shell.efi at the ESP root so
+# Needs a real Shell.efi (staged as Shell.efi beside AxlTestNet.efi so
 # axl_driver_locate finds it). If the runner has none, the test SKIP-balances.
 #
 # Usage: ./test/integration/test-console-mirror-edit-qemu.sh [--arch X64|AARCH64]
@@ -35,8 +36,8 @@ TEST_BUILD_DIR="$(test_build_dir)"
 
 test_add_efi "$TEST_BUILD_DIR/AxlTestNet.efi"
 
-# Stage a real Shell.efi at the ESP root (axl_driver_locate finds it next to
-# the running image). test_setup already ran find_firmware.
+# Stage a real Shell.efi beside AxlTestNet.efi (axl_driver_locate finds it
+# next to the running image). test_setup already ran find_firmware.
 SHELL_SRC=$(find_shell_efi "$TEST_ARCH" 2>/dev/null || true)
 HAVE_SHELL=0
 if [[ -n "$SHELL_SRC" && -f "$SHELL_SRC" ]]; then
@@ -47,13 +48,9 @@ else
     echo "  WARNING: no standalone Shell.efi — test will SKIP-balance"
 fi
 
-cat << 'NSHEOF' | test_set_startup
-@echo -off
-fs0:
-cd \
-echo Running console-mirror edit acceptance test...
-AxlTestNet.efi mirror-edit
-NSHEOF
+# The commands: test-console-mirror-edit-qemu.nsh, run from the directory
+# holding the staged files (fs0:\ booted, the lease's directory pooled).
+test_use_nsh
 
 test_build_image
 
@@ -75,6 +72,14 @@ if ! test_wait_boot "MIRROR_EDIT_DONE" 120; then
 fi
 
 test_clean_log
+# The guest stopped: booted, its disk is then the host's to read (pooled, the
+# lease's directory already is).
+test_guest_stop
+
+# What `edit` saves for the one typed line: a new file is UCS-2LE with a BOM,
+# "hello mirror" and no line end.
+MTXT_HEX=$( { printf '\xff\xfe'; printf 'hello mirror' | iconv -f ASCII -t UTF-16LE; } \
+    | od -An -tx1 -v | tr -d ' \n')
 
 PASS=0
 FAIL=0
@@ -92,18 +97,34 @@ check() {  # check <name> <label>
 }
 
 # If no Shell.efi was staged (or the app couldn't launch one), SKIP-balance the
-# four assertions rather than failing on a runner without a shell.
+# assertions rather than failing on a runner without a shell.
 if [[ "$HAVE_SHELL" -eq 0 ]] || grep -qa "MIRROR_EDIT: shell_launched=0" "$TEST_CLEAN_LOG"; then
     skip "no Shell.efi — child shell launch"
+    skip "no Shell.efi — the edit command line"
     skip "no Shell.efi — edit ClearScreen framing"
     skip "no Shell.efi — edit cursor positioning"
     skip "no Shell.efi — edited file saved the typed line"
+    skip "no Shell.efi — the file is in the run's own directory"
 else
     check shell_launched "child Shell launched + exited over the mirror"
-    check saw_clear      "edit drove a full-screen clear (ESC[2J) to the sink"
+    check edit_cmd_injected "the edit command line (the file's full path) was injected whole"
+    check saw_clear     "edit drove a full-screen clear (ESC[2J) to the sink"
     check saw_cursor     "edit drove cursor positioning (ESC[..H) to the sink"
     # THE acceptance bar: the interactive editor saved the typed line over the wire.
     check file_saved     "edited file contains the typed line (edit ran + saved)"
+    # ...and saved it in the run's own directory, exactly: fs0:\ booted, the
+    # lease's directory pooled -- not a fixed fs0:\, which on a lease is the
+    # pool's disk (the guest's read-back above would pass there too).
+    got_hex=""
+    if test_guest_fetch mtxt.txt "$TEST_TMPDIR/mtxt.txt"; then
+        got_hex=$(od -An -tx1 -v "$TEST_TMPDIR/mtxt.txt" | tr -d ' \n')
+    fi
+    if [[ "$got_hex" == "$MTXT_HEX" ]]; then
+        pass "the file is in the run's own directory, holding exactly the typed line"
+    else
+        fail "the file is in the run's own directory, holding exactly the typed line (got [${got_hex:-no mtxt.txt}])"
+        test_guest_ls . | sed 's/^/    /' || true   # a diagnostic: never the verdict
+    fi
 fi
 
 echo ""

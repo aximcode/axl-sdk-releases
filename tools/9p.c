@@ -33,12 +33,19 @@
 /// @return 0 always; this verb reports, it does not gate.
 static int
 verb_status(
-    AxlArgs *a   ///< parsed `status` verb arguments (unused)
+    AxlArgs *a   ///< parsed `status` verb arguments
 );
 
 // ---------------------------------------------------------------------------
 // The verb tree
 // ---------------------------------------------------------------------------
+
+static const AxlArgDesc status_flags[] = {
+    { .name = "lines", .short_name = 'n', .type = AXL_ARG_U32,
+      .default_value = AXL_STRINGIFY(AXL_SERVICE_STATUS_LINES),
+      .help = "Log lines to show under each service (0 = none)" },
+    { 0 }
+};
 
 static const AxlArgsNode verbs[] = {
     { .name = "ls",  .help = "List a directory on a 9P server",
@@ -60,8 +67,8 @@ static const AxlArgsNode verbs[] = {
       .handler = axl9p_mount_handler },
     { .name = "umount",     .help = "Unmount the resident 9P volume",
       .handler = axl9p_umount_handler },
-    { .name = "status",     .help = "Report the resident services",
-      .handler = verb_status },
+    { .name = "status",     .help = "Report the resident services, and their recent log",
+      .flags = status_flags, .handler = verb_status },
     { 0 }
 };
 
@@ -76,9 +83,10 @@ verb_status(
     AxlArgs *a
 )
 {
-    (void)a;
-    axl9p_report_service("9p-serve", &serve9p_service);
-    axl9p_report_service("9p-mount", &mount9p_service);
+    size_t lines = (size_t)axl_args_get_uint(a, "lines");
+
+    axl9p_report_service("9p-serve", &serve9p_service, lines);
+    axl9p_report_service("9p-mount", &mount9p_service, lines);
     return 0;
 }
 

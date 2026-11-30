@@ -1,8 +1,12 @@
 #!/bin/bash
 # test-meta: arch=x64 needs= est=175 local-only=1 guest=none
 # test-meta: builds=ARCH=x64,console-device-smoke,console-device-restore-smoke,console-device-wide-smoke,console-device-passthrough-smoke,console-device-input-smoke,console-device-input-restore-smoke,console-device-wide-restore-smoke,console-device-cycle-smoke,fbcon
-# guest=none: not converted yet (pool design §6.7 step 8 item 10):
-#   --debugcon, --screenshot and --sendkey, a machine no class gives.
+# guest=none: it types `exit` and a reload at the Shell's interactive
+#   prompt (fbcon restores the console when that Shell exits); a leased
+#   guest's Shell is the agent's, with no prompt reading the console
+#   (measured 2026-11-11: pooled, the exit never reached a shell).
+#   For the Rust pool (Mike, 2026-11-11): it is to give a lease serial input and
+#   an interactive serial Shell, and this test converts after the switch.
 # test-console-device-fbcon-life-qemu.sh — fbcon's teardown and relaunch: the ctrl+\\ hotkey, auto-restore when the hosted
 #
 # fbcon's teardown and relaunch: the Ctrl+\\ hotkey, auto-restore when the hosted

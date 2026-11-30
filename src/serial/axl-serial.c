@@ -137,12 +137,13 @@ has_tag(
     return !EFI_ERROR(axl_efi_call(axl_bs()->HandleProtocol, 3, h, tag, &iface));
 }
 
-/* Decided by binding, not by device path: a serial driver rewrites its
-   port's Uart node in place on a line-setting change, while a terminal may
-   keep the path it copied at Start. */
-bool
-axl_serial_is_console(
-    AxlHandle handle
+/* Does any of the firmware's open records of @handle's serial I/O satisfy
+   @pred? One OpenProtocolInformation call; NULL, a non-serial handle or a
+   failed call answer false. */
+static bool
+serial_open_info_any(
+    AxlHandle handle,
+    bool    (*pred)(const EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *e)
     )
 {
     if (handle == NULL) {
@@ -157,14 +158,57 @@ axl_serial_is_console(
     }
     bool hit = false;
     for (UINTN i = 0; i < n && !hit; i++) {
-        EFI_HANDLE child = info[i].ControllerHandle;
-        hit = (info[i].Attributes & EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER) != 0
-              && child != NULL
-              && (has_tag(child, &gEfiConsoleOutDeviceGuid)
-                  || has_tag(child, &gEfiStandardErrorDeviceGuid));
+        hit = pred(&info[i]);
     }
     axl_backend_free(info);
     return hit;
+}
+
+/* A child bound on the port that is a console output or stderr device. */
+static bool
+open_is_console_child(
+    const EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *e
+    )
+{
+    EFI_HANDLE child = e->ControllerHandle;
+    return (e->Attributes & EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER) != 0
+           && child != NULL
+           && (has_tag(child, &gEfiConsoleOutDeviceGuid)
+               || has_tag(child, &gEfiStandardErrorDeviceGuid));
+}
+
+/* An exclusive open: BY_DRIVER|EXCLUSIVE (a driver's) or EXCLUSIVE alone
+   (an image's). A terminal's BY_DRIVER open is not one. */
+static bool
+open_is_exclusive(
+    const EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *e
+    )
+{
+    return (e->Attributes & EFI_OPEN_PROTOCOL_EXCLUSIVE) != 0;
+}
+
+/* Decided by binding, not by device path: a serial driver rewrites its
+   port's Uart node in place on a line-setting change, while a terminal may
+   keep the path it copied at Start. */
+bool
+axl_serial_is_console(
+    AxlHandle handle
+    )
+{
+    return serial_open_info_any(handle, open_is_console_child);
+}
+
+/* A console terminal bound on the port is never a hold, even when its
+   driver opened the port EXCLUSIVE (a vendor console redirector may):
+   an exclusive open disconnects every other driver, so with a console
+   child still bound, the exclusive opener is the console's own driver. */
+bool
+axl_serial_is_held(
+    AxlHandle handle
+    )
+{
+    return serial_open_info_any(handle, open_is_exclusive)
+           && !serial_open_info_any(handle, open_is_console_child);
 }
 
 // ---------------------------------------------------------------------------
@@ -221,6 +265,12 @@ serial_open_common(AxlHandle handle, AxlSerial **out, bool shared)
     EFI_SERIAL_IO_PROTOCOL *sio = serial_proto(handle);
     if (sio == NULL) {
         return AXL_ERR;
+    }
+    /* Another agent's exclusive firmware open owns the line: writing to it
+       would land in that holder's stream. Asked here, at every open, so a
+       hold taken or released since a caller's axl_serial_is_held counts. */
+    if (axl_serial_is_held(handle)) {
+        return AXL_BUSY;
     }
     /* Exclusivity is decided by the FIRST open: an exclusive holder refuses
        everyone, and a shared holder refuses only an exclusive claim. */

@@ -58,7 +58,7 @@ grace() { line "$1" "USVC: v$2 in grace: in_flight=$3 last_rc=$4 rc=$5"; }
 reset_disk
 img_put "$G8" "$P.new"
 img_put "$V5" restage.efi
-STAGE_STALL=8000000 boot restage
+STAGE_SLEEP_S=8 boot restage
 check "restage: refused AXL_BUSY while in flight (no verdict yet)" \
     grace restage 8 1 "$BUSY" "$BUSY"
 check "restage: after the grace, nothing in flight and the verdict is APPLIED" \

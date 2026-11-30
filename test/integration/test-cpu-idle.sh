@@ -23,6 +23,8 @@
 #   CPU_IDLE_RUNS      -- number of runs, reports median (default 3)
 #   ARCH               -- X64 (default) or AARCH64
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -100,7 +102,7 @@ echo
 
 declare -a RATIOS
 TMPDIR=$(mktemp -d)
-trap 'rm -rf "$TMPDIR"' EXIT
+axl_trap_exit 'rm -rf "$TMPDIR"'
 
 for i in $(seq 1 "$RUNS"); do
     qemu_log="$TMPDIR/qemu-$i.log"

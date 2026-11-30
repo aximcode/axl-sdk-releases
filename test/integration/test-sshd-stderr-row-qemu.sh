@@ -1,7 +1,5 @@
 #!/bin/bash
-# test-meta: arch=both needs=ssh,ssh-keygen,tmux est=35 local-only=0 builds=sshd,stderr-row,pack-fixture-w guest=none
-# guest=none: it types on the guest's USB keyboard (QMP send-key) and into
-#   its Shell (test_send_stdin); a leased guest takes neither.
+# test-meta: arch=both needs=ssh,ssh-keygen,tmux est=35 local-only=0 builds=sshd,stderr-row,pack-fixture-w guest=standard
 # test-sshd-stderr-row-qemu.sh -- in an ssh session, standard error shares
 # the console's one cursor with standard output: what test-stderr-row-qemu.sh
 # shows on the serial terminal, on the screen an ssh(1) user sees.
@@ -17,6 +15,10 @@
 # stub's lines for a corrupt packed image, each command's prompt on its own
 # row; then lines measured against the console's width, each line exactly
 # that wide followed by the next on the very next row.
+#
+# The expected screens are written with a boot's prompt, `FS0:\>`; on a
+# lease the Shell runs in the share's directory, so its prompt
+# (TEST_GUEST_CWD, common-test.sh) replaces it once the guest is up.
 #
 # Usage: ./test/integration/test-sshd-stderr-row-qemu.sh [--arch X64|AARCH64]
 
@@ -79,6 +81,8 @@ cp "$TEST_TMPDIR/key.pub" "$TEST_STAGING/authorized_keys"
 
 echo "=== sshd: stderr shares the session's cursor ($TEST_ARCH) ==="
 sshd_boot ""
+PROMPT="$TEST_GUEST_CWD>"
+EXPECTED=${EXPECTED//'FS0:\>'/"$PROMPT"}
 
 send 'sshd\r'
 if ! wait_guest "sshd: serving the UEFI Shell on $GUEST_IP port $GUEST_PORT" 1 60; then
@@ -87,19 +91,26 @@ if ! wait_guest "sshd: serving the UEFI Shell on $GUEST_IP port $GUEST_PORT" 1 6
     exit 1
 fi
 tmux_ssh_open S
-if ! tmux_wait_screen S 'FS0:\>' 40; then
+if ! tmux_wait_screen S "$PROMPT" 40; then
     echo "FAIL: the ssh session never showed the Shell"
     tmux_screen S; tail -20 "$TEST_TMPDIR/ssh-S.log"
     exit 1
 fi
+# 80x25, set here rather than taken from the firmware (whose default text
+# mode is its own choice): at 80 columns the pack stub's 80-character re-read
+# lines are exactly a row wide, the edge this suite exists to show; mode 0 is
+# 80x25 on every console. Set once the session has joined: a console device
+# joining makes the console pick its mode again (the firmware's default, the
+# largest), so a `mode` before `sshd` does not survive it.
+sh_cmd 'mode 80 25'
+sleep 1
 
-# The console's width (the session is one of its devices). A UEFI console
-# moves to the next row the moment it writes the last column, and so does
-# the session's device; a line exactly that wide must still be followed by
-# the next line on the very next row, as on a Unix terminal. At 80 columns
-# the stub's re-read lines are exactly that wide (aa64's console here; x64's
-# is 100x31), and `stderr-row.efi wrap` measures its lines against the width
-# at either.
+# The console's width (the session is one of its devices), as the guest
+# reports it. A UEFI console moves to the next row the moment it writes the
+# last column, and so does the session's device; a line exactly that wide
+# must still be followed by the next line on the very next row, as on a Unix
+# terminal. At the 80 columns set above the stub's re-read lines are exactly
+# that wide, and `stderr-row.efi wrap` measures its lines against the width.
 sh_cmd 'stderr-row.efi size'
 if ! wait_guest_re 'SR-SIZE [0-9]+x[0-9]+$' 1 30; then
     echo "FAIL: the guest did not report its console size"
@@ -108,6 +119,7 @@ fi
 test_clean_log
 COLS=$(grep -aoE 'SR-SIZE [0-9]+x' "$TEST_CLEAN_LOG" | tail -1 | tr -dc '0-9')
 echo "  console: $COLS columns"
+check "the console is the 80 columns \`mode 80 25\` set ($COLS)" test "$COLS" = 80
 
 sh_cmd 'cls'
 sleep 1
@@ -142,9 +154,9 @@ sleep 1
 sh_cmd 'echo %T%-wrapped'
 wait_guest "p4f-wrapped" 1 20 || true
 sleep 1
-WRAP_EXPECTED=$(printf 'FS0:\\> stderr-row.efi wrap\n'
+WRAP_EXPECTED=$(printf '%s stderr-row.efi wrap\n' "$PROMPT"
                 wrap_rows
-                printf 'FS0:\\> echo %%T%%-wrapped\np4f-wrapped\nFS0:\\>')
+                printf '%s echo %%T%%-wrapped\np4f-wrapped\n%s' "$PROMPT" "$PROMPT")
 SCREEN=$(session_screen)
 if [[ "$SCREEN" == "$WRAP_EXPECTED" ]]; then
     pass "session: a line exactly the width is followed by the next on the very next row"

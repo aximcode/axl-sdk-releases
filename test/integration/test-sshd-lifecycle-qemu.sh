@@ -1,15 +1,13 @@
 #!/bin/bash
-# test-meta: arch=both needs=ssh,ssh-keygen,tmux est=120 local-only=0 builds=sshd,console-device-hold guest=none
-# guest=none: it types on the guest's USB keyboard (QMP send-key) and into
-#   its Shell (test_send_stdin); a leased guest takes neither.
+# test-meta: arch=both needs=ssh,ssh-keygen,tmux est=70 local-only=0 builds=sshd,console-device-hold guest=standard
 # test-sshd-lifecycle-qemu.sh -- the `sshd` tool's life around its sessions:
 # the launcher's refusals and options, read-only sessions, a client that
-# stops reading, `sshd stop` with sessions open, a typed `exit`, and a second
-# console take-over. What a session sees while it runs is test-sshd-qemu.sh.
+# stops reading, `sshd stop` with sessions open, and a second console
+# take-over. What a session sees while it runs is test-sshd-qemu.sh; a typed
+# `exit` (the boot manager's part) is test-sshd-remote-exit-qemu.sh.
 #
-# The host types into the Shell over the serial console (test_enable_stdin).
-# The run's authorized_keys is at \keys\ak, NOT at the root of sshd.efi's
-# volume, so a start without -k or -P has no way to log in.
+# The setup and the helpers are lib/sshd-lifecycle-lib.sh, whose header says
+# how the suite is split, and where the keys and the paths are.
 #
 # Scenarios, in run order:
 #   refusals        the launcher refuses, with its own line and deploying
@@ -38,49 +36,33 @@
 #   stop-sessions   two sessions open, `sshd stop`: both ssh(1) exit, the
 #                   serial console still runs commands, the driver's unload
 #                   prints one clean leak verdict, and `sshd` starts again
-#   remote-exit     two sessions open, one types `exit`: both receive the
-#                   goodbye exactly once and close, the driver releases the
-#                   console; a third, a tmux terminal 20 columns and 10 rows
-#                   larger than the console (so confined to a scroll region), shows the
-#                   goodbye as exactly its own line BELOW the console's last
-#                   line -- not on row 2 over the console's text, where
-#                   resetting the region homed the cursor; in the next Shell (Continue from the boot
-#                   manager) typing faults nothing, `sshd status` says the
-#                   server lost its Shell, and `sshd` replaces it and serves
 #   conflict        a console-device fixture driver holds the take-over:
 #                   `sshd` refuses with its message and status 1, and
 #                   deploys nothing
+#   nested-shell    `sshd` started from a Shell run inside the Shell (in the
+#                   directory the outer one runs in), then
+#                   `sshd stop`: it stops cleanly and the outer Shell runs
+#                   commands. Each Shell registers 8 key notifies through
+#                   ConSplitter, which re-registers its whole list on the
+#                   take-over device when it adds it -- 17 with two Shells.
+#                   A device that refused one failed ConSplitter's ConInEx
+#                   add, its ConIn binding could then never be stopped, and
+#                   `sshd stop` reported it could not stop the server
 #
 # Usage: ./test/integration/test-sshd-lifecycle-qemu.sh [--arch X64|AARCH64]
 
-export TEST_SKIP_RATCHET=1
+source "$(dirname "$0")/lib/sshd-lifecycle-lib.sh"
 
-source "$(dirname "$0")/common-test.sh"
-source "$(dirname "$0")/lib/sshd-lib.sh"
-source "$(dirname "$0")/lib/sshd-tmux-lib.sh"
-
-# The sessions are real ones; remote-exit's larger terminal is tmux's.
-sshd_require_tools ssh ssh-keygen tmux
-if ! tmux_probe; then
-    missing_tool "tmux at $(command -v tmux) cannot start a server and capture its pane"
-fi
-
-test_parse_args "$@"
-test_setup
-
-PW=p4f-demo-pw
-# A documentation range (RFC 5737) first: the host is in the SECOND range.
-EXEMPT="-x 192.0.2.0/24 -x $HOST_AS_SEEN"
-GOODBYE="[sshd] the UEFI Shell exited; console released"
 # The channel limit sshd sets, and the stalled peer's window.
 CHAN_LIMIT=16384
 STALL_WINDOW=2048
-# Lines of the file `type` prints while the peer is stalled.
-BIG_N=120
+# Lines of the file `type` prints while the peer is stalled: 800 x 46 bytes,
+# about 36 KB of TEXT, twice the window plus the channel's limit. The
+# text alone must be: the encoder sends an SGR only when the pen changes, so
+# the stream is little more than the text (120 lines once sufficed only
+# because every character carried two SGRs, ~21x the bytes).
+BIG_N=800
 
-sshd_build
-mkdir -p "$TEST_STAGING/keys"
-cp "$TEST_TMPDIR/key.pub" "$TEST_STAGING/keys/ak"
 for i in $(seq -w 1 "$BIG_N"); do
     printf 'big-%s-abcdefghijklmnopqrstuvwxyz0123456789\r\n' "$i"
 done > "$TEST_STAGING/big.txt"
@@ -91,20 +73,27 @@ declare -A _HOLD_ARCH=([X64]=x64 [AARCH64]=aa64)
 "$PROJECT_DIR/scripts/axl-build.sh" ARCH="${_HOLD_ARCH[$TEST_ARCH]}" console-device-hold \
     2>&1 | tail -1
 test_add_efi "$TEST_BUILD_DIR/drivers/console-device-hold.efi" console-device-hold.efi
+# nested-shell runs a second Shell from the first: a standalone Shell.efi at
+# the root (the boot one may be the launcher's).
+SHELL_SRC=$(find_shell_efi "$TEST_ARCH" 2>/dev/null || true)
+if [[ -z "$SHELL_SRC" || ! -f "$SHELL_SRC" ]]; then
+    missing_tool "a standalone Shell.efi for $TEST_ARCH (find_shell_efi)"
+fi
+test_add_efi "$SHELL_SRC" nested-shell.efi
 
 echo "=== sshd lifecycle ($TEST_ARCH) ==="
 sshd_boot ""
+lifecycle_paths
 
 RAND=$(rand_tag)
-KEYOPT='-k \\keys\\ak'
 
 # --- refusals -----------------------------------------------------------------
 send 'sshd\r'
 check "refusals: no -k, no default file and no -P is refused" \
-    wait_guest 'sshd: no way to log in - give -k with an authorized_keys file, put one at FS0:\authorized_keys, or give -P' 1 20
-send 'sshd -k \\nokeys\r'
+    wait_guest "sshd: no way to log in - give -k with an authorized_keys file, put one at ${TEST_GUEST_CWD}authorized_keys, or give -P" 1 20
+send "sshd -k ${GDIR}nokeys\\r"
 check "refusals: a -k file that is not there is refused" \
-    wait_guest 'sshd: cannot read FS0:\nokeys' 1 20
+    wait_guest "sshd: cannot read ${TEST_GUEST_CWD}nokeys" 1 20
 send 'sshd -P x -x 1.0.0.1/32 -x 1.0.0.2/32 -x 1.0.0.3/32 -x 1.0.0.4/32 -x 1.0.0.5/32 -x 1.0.0.6/32 -x 1.0.0.7/32 -x 1.0.0.8/32 -x 1.0.0.9/32\r'
 check "refusals: a ninth -x range is refused" \
     wait_guest 'sshd: at most 8 -x ranges' 1 20
@@ -117,8 +106,10 @@ send "sshd $SSHD_LOG_HERE $KEYOPT -P $PW $EXEMPT\\r"
 check "explicit-k: \`sshd -k\` serves" \
     wait_guest "sshd: serving the UEFI Shell on $GUEST_IP port $GUEST_PORT" 1 60
 check "explicit-k: with no sshd.conf, the start names the file it looked for" \
-    test "$(guest_lines 'sshd: no FS0:\sshd.conf; using defaults')" = 1
-sshd_read_geometry || true
+    test "$(guest_lines "sshd: no ${TEST_GUEST_CWD}sshd.conf; using defaults")" = 1
+# The console's size (R below is sized from it): a missing serving line is
+# a failure here, not a default that might be smaller than the console.
+check "explicit-k: the driver's serving line gives the console size" sshd_read_geometry
 ssh_open K
 ssh_wait_repaint K 40 || true
 ssh_type K "echo %T%-k$RAND\\r"
@@ -228,11 +219,12 @@ check "stalled-client: the burst's last line is not replayed, only repainted ($n
 ssh_close W
 
 # --- stop-sessions ------------------------------------------------------------------
-# R is LARGER than either console (x64 100x31, aa64 80x50): sshd confines it
-# to the console's rows with a scroll region, which `sshd stop` must reset.
+# R is LARGER than the console both ways (its size, from the serving line
+# read above, is the firmware's choice): sshd confines it to the console's
+# rows with a scroll region, which `sshd stop` must reset.
 ssh_open P
 ssh_open Q
-ssh_open_sized R 132 60
+ssh_open_sized R $(( ${COLS:-0} + 20 )) $(( ${ROWS:-0} + 10 ))
 ssh_wait_repaint P 40 || true
 ssh_wait_repaint Q 40 || true
 ssh_wait_repaint R 40 || true
@@ -271,79 +263,6 @@ send "sshd $SSHD_LOG_HERE $KEYOPT -P $PW $EXEMPT\\r"
 check "stop-sessions: \`sshd\` starts again cleanly" \
     wait_guest "sshd: serving the UEFI Shell on $GUEST_IP port $GUEST_PORT" $((serving0 + 1)) 60
 
-# --- remote-exit --------------------------------------------------------------------
-ssh_open E1
-ssh_open E2
-# remain-on-exit keeps the pane -- and the screen the goodbye left -- after
-# ssh(1) exits.
-# Larger than the console both ways (x64's is 100x31, aa64's 80x50), so the
-# session is confined to a scroll region.
-E3_COLS=$(( ${COLS:-112} + 20 )) E3_ROWS=$(( ${ROWS:-50} + 10 ))
-tmux_ssh_open_sized E3 "$E3_COLS" "$E3_ROWS" 'set -g remain-on-exit on'
-ssh_wait_repaint E1 40 || true
-ssh_wait_repaint E2 40 || true
-send "echo %T%-e3$RAND\\r"
-tmux_wait_screen E3 "p4f-e3$RAND" 40 || true
-sleep 1
-ssh_type E1 'exit\r'
-check "remote-exit: the driver releases the console when the Shell exits" \
-    wait_guest_re "${LOG_PFX}sshd: the UEFI Shell exited; console released\$" 1 30
-check "remote-exit: the session that typed exit is told, and closes" ssh_wait_exit E1 20
-check "remote-exit: so is the other session" ssh_wait_exit E2 20
-n1=$(session_count "$(ssh_out E1)" "$GOODBYE")
-n2=$(session_count "$(ssh_out E2)" "$GOODBYE")
-check "remote-exit: each session received the goodbye exactly once ($n1, $n2)" \
-    test "$n1" = 1 -a "$n2" = 1
-tmux_wait_screen E3 "$GOODBYE" 20 || true
-E3_SCREEN=$(tmux_screen E3 2>/dev/null || true)
-printf '%s\n' "$E3_SCREEN" > "$TEST_TMPDIR/E3.screen"
-# Rows are 1-based. The console's last line is the Shell's prompt the
-# `exit` was typed at (`FS0:\>`, with or without the echoed `exit`: the
-# Shell may be gone before its echo is flushed); the goodbye goes on a line
-# of its own below it.
-n=$(grep -cF -- '[sshd]' <<< "$E3_SCREEN" || true)
-row_bye=$(awk -v w="$GOODBYE" '$0 == w { print NR; exit }' <<< "$E3_SCREEN")
-row_prompt=$(awk '/^FS[0-9]+:.*>( ?exit)?$/ { r = NR } END { if (r) print r }' <<< "$E3_SCREEN")
-check "remote-exit: the ${E3_COLS}x${E3_ROWS} terminal shows one goodbye, exactly its own line ($n, row ${row_bye:-none})" \
-    test "$n" = 1 -a -n "$row_bye"
-check "remote-exit: and BELOW the console's last line (goodbye row ${row_bye:-none}, prompt row ${row_prompt:-none})" \
-    test -n "$row_bye" -a -n "$row_prompt" -a "${row_bye:-0}" -gt "${row_prompt:-99}"
-if [[ $FAIL -gt 0 ]]; then
-    echo "--- E3 (${E3_COLS}x${E3_ROWS}) screen ---"; cat -A "$TEST_TMPDIR/E3.screen" | head -40
-fi
-tmux_close E3
-# The boot manager's front page, highlight on its first entry: four Downs
-# reach Continue, which boots the Shell again.
-wait_guest_re 'Boot Maintenance Manager' 1 30 || true
-sleep 3
-for _i in 1 2 3 4; do send '\e[B'; sleep 0.5; done
-send '\r'
-check "remote-exit: a fresh Shell is back at its prompt" \
-    wait_guest "SSHD-BOOTED" 2 90
-sleep 1
-send 'set -v T p4f\r'
-send 'sshd status\r'
-check "remote-exit: \`sshd status\` says the server lost its Shell" \
-    wait_guest "sshd: stopped (the Shell it served exited)" 1 20
-# A keyboard the take-over evicted, still holding the exited Shell's notifies,
-# calls freed code on a key that matches one: TerminalDxe's IsKeyRegistered
-# compares only scan code and character, so a plain 's' (in `sshd status`)
-# matches its Ctrl-S notify and a plain 'c' its Ctrl-C break. Type both.
-send 'echo %T%-c-typed\r'
-wait_guest "p4f-c-typed" 1 20 || true
-n=$(cpu_exceptions)
-check "remote-exit: typing at the new Shell faults nothing ($n CPU exceptions)" \
-    test "$n" = 0
-serving0=$(guest_lines "sshd: serving the UEFI Shell on $GUEST_IP port $GUEST_PORT")
-send "sshd $SSHD_LOG_HERE $KEYOPT -P $PW $EXEMPT\\r"
-check "remote-exit: \`sshd\` replaces the server left behind and serves the new Shell" \
-    wait_guest "sshd: serving the UEFI Shell on $GUEST_IP port $GUEST_PORT" $((serving0 + 1)) 60
-ssh_open N
-ssh_wait_repaint N 40 || true
-ssh_type N "echo %T%-new$RAND\\r"
-check "remote-exit: a session on the new Shell runs a command" \
-    wait_session "$(ssh_out N)" "p4f-new$RAND" 1 30
-ssh_close N
 stopped0=$(guest_lines "sshd: stopped")
 send 'sshd stop\r'
 wait_guest "sshd: stopped" $((stopped0 + 1)) 30 || true
@@ -363,20 +282,50 @@ check "conflict: nothing was deployed" wait_guest "sshd: stopped" $((stopped0 + 
 send 'echo cdh-release\r'
 wait_guest "HOLD-RELEASED" 1 20 || true
 
-sshd_poweroff
-n=$(heap_corruptions)
-check "no heap corruption reported in the run ($n)" test "$n" = 0
-test_clean_log
-if test_check_leaks; then
-    pass "leak gate: every verdict in the run is clean"
+# --- nested-shell -------------------------------------------------------------------
+# -nostartup: the boot's startup.nsh is not this Shell's to run again. The
+# variable T is volatile and the nested Shell reads the same store.
+# The outer Shell runs nothing while the nested one is up, so the marker can
+# only come from the nested Shell: type it until that Shell answers.
+send 'nested-shell.efi -nostartup -noversion\r'
+for _i in $(seq 1 30); do
+    send "echo %T%-nested$RAND\r"
+    wait_guest "p4f-nested$RAND" 1 1 && break
+done
+check "nested-shell: a Shell runs inside the Shell" \
+    test "$(guest_lines "p4f-nested$RAND")" -ge 1
+# Into the directory the outer Shell runs in: fs0:\ booted (as typed
+# before), the lease's share directory pooled.
+if _test_pooled; then
+    send "${TEST_GUEST_CWD%%\\*}\\r"
+    send "cd ${GDIR}\\r"
 else
-    fail "leak gate: a leak or a missing verdict"
+    send 'fs0:\r'
 fi
+serving0=$(guest_lines "sshd: serving the UEFI Shell on $GUEST_IP port $GUEST_PORT")
+send "sshd $SSHD_LOG_HERE $KEYOPT -P $PW $EXEMPT\\r"
+check "nested-shell: \`sshd\` serves the nested Shell" \
+    wait_guest "sshd: serving the UEFI Shell on $GUEST_IP port $GUEST_PORT" $((serving0 + 1)) 60
+ssh_open X
+ssh_wait_repaint X 40 || true
+ssh_type X "echo %T%-nx$RAND\\r"
+check "nested-shell: a session runs a command in the nested Shell" \
+    wait_session "$(ssh_out X)" "p4f-nx$RAND" 1 30
+ssh_close X
+stopped0=$(guest_lines "sshd: stopped")
+refused0=$(guest_lines "sshd: could not stop the server")
+send 'sshd stop\r'
+check "nested-shell: \`sshd stop\` stops the server" \
+    wait_guest "sshd: stopped" $((stopped0 + 1)) 30
+n=$(( $(guest_lines "sshd: could not stop the server") - refused0 ))
+check "nested-shell: and does not report that it could not ($n)" test "$n" = 0
+# `exit 7`: only the OUTER Shell sees 7 as %lasterror% -- the status of the
+# Shell.efi it ran -- so the marker proves the nested Shell is gone (both
+# Shells expand %T% alike).
+send 'exit 7\r'
+sleep 2
+send "echo %T%-outer%lasterror%\\r"
+check "nested-shell: the outer Shell runs commands after the nested one exits" \
+    wait_guest "p4f-outer0x7" 1 30
 
-echo ""
-printf "sshd-lifecycle: %d passed, %d failed (%s)\n" "$PASS" "$FAIL" "$TEST_ARCH"
-if [[ $FAIL -gt 0 ]]; then
-    echo "--- Serial log ---"; tail -60 "$TEST_CLEAN_LOG"
-fi
-
-[[ $FAIL -eq 0 && $PASS -eq 48 ]] && exit 0 || exit 1
+lifecycle_finish sshd-lifecycle 44

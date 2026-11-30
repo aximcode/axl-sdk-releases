@@ -46,7 +46,11 @@ but not yet authenticated, such as one sending KEXINIT (`send:20:HEX`) there.
                       BACKGROUND THREAD while the   seqs=A..B`, and at the
                       script goes on -- so the      end of the script
                       peer can read while that      `peer: wrote N x T`
-                      write is blocked
+                      write is blocked. While it
+                      is sealed, its first packet
+                      leaves a byte at a time, so
+                      the server keeps hearing
+                      the peer (Conn.seal_heard)
   hold:SEC            sleep, reading nothing
   idle:SEC            read for SEC seconds         (no line of its own; a
                       (keepalives answered, see    close is `peer: closed`)
@@ -546,6 +550,78 @@ def _behind_flood_ok() -> bool:
             and out.getvalue() == "flood done\n")
 
 
+def _seal_heard_wire(every: float) -> tuple[int, int, bool]:
+    """Conn.seal_heard of 300 packets (seqs 7..306) at interval EVERY, over
+    loopback: (bytes on the wire before the run was written, the first
+    packet's length, whether the early bytes and then the run are exactly
+    the 300 packets, each verifying under its own seq -- and not one seq
+    off, the control)."""
+    lst = socket.create_server(("127.0.0.1", 0))
+    c = Conn("127.0.0.1", lst.getsockname()[1])
+    srv, _ = lst.accept()
+    lst.close()
+    key = os.urandom(64)
+    c.tx_key = key
+    c.tx_seq = 7
+    sealed = c.seal_heard(bytes([MSG_IGNORE]) + sshstr(b"f"), 300, every)
+    # Everything sent early is on the socket before the run: drain it,
+    # waiting a little for loopback, then write the run behind it.
+    early = bytearray()
+    srv.settimeout(0.5)
+    try:
+        while True:
+            chunk = srv.recv(1 << 16)
+            if not chunk:
+                break
+            early.extend(chunk)
+    except socket.timeout:
+        pass
+    srv.settimeout(None)
+    c.sock.sendall(b"".join(pkt for _, pkt in sealed))
+    c.sock.shutdown(socket.SHUT_WR)
+    wire = bytearray(early)
+    while True:
+        chunk = srv.recv(1 << 16)
+        if not chunk:
+            break
+        wire.extend(chunk)
+    c.sock.close()
+    srv.close()
+
+    def opens(data: bytes, seq: int) -> tuple[bool, int]:
+        """Packet SEQ verifies at the head of DATA; its length on the wire."""
+        seqb = struct.pack(">Q", seq)
+        n = struct.unpack(">I", chacha20(key[32:], seqb, 0, data[:4]))[0]
+        if n > len(data) - 4 - 16:
+            return False, 0
+        tag = poly1305(chacha20(key[:32], seqb, 0, bytes(32)), data[:4 + n])
+        return hmac.compare_digest(tag, data[4 + n:4 + n + 16]), 4 + n + 16
+
+    data = bytes(wire)
+    _, first_len = opens(data, 7)
+    off = 0
+    ok = [s for s, _ in sealed] == list(range(7, 307))
+    for seq in range(7, 307):
+        good, size = opens(data[off:], seq)
+        ok = ok and good
+        off += size
+    off_by_one, _ = opens(data, 8)
+    return len(early), first_len, ok and off == len(data) and not off_by_one
+
+
+def _seal_heard_ok() -> bool:
+    """Conn.seal_heard, at the two ends of its interval. Never due (an hour):
+    exactly the first byte goes early, at once -- a count no load can move.
+    Due at every packet (0): all but the first packet's last byte go early,
+    so the trickle itself is what is checked -- one byte at the start, one
+    per seal, never the whole packet. Both runs still verify packet by
+    packet, so the early bytes were the right ones, in order."""
+    early_long, _, ok_long = _seal_heard_wire(3600.0)
+    early_zero, first_len, ok_zero = _seal_heard_wire(0.0)
+    return (ok_long and early_long == 1 and ok_zero and first_len > 1
+            and early_zero == first_len - 1)
+
+
 def _flood_drains_queue_ok() -> bool:
     """The flood FINISHES while the main thread is blocked reading: the
     packet queued behind it must leave then, with no further send or join
@@ -646,6 +722,7 @@ def selftest() -> int:
     ))))
     checks.append(("chan-track", _chan_track_ok()))
     checks.append(("behind-flood", _behind_flood_ok()))
+    checks.append(("seal-heard", _seal_heard_ok()))
     checks.append(("flood-drains-queue", _flood_drains_queue_ok()))
     checks.append(("escape", escape(b'a\\"\n\r\t\x00\x7f~')
                    == 'a\\\\\\"\\n\\r\\t\\x00\\x7f~'))
@@ -941,6 +1018,13 @@ def escape(b: bytes) -> str:
 # window. Checked before every send(), so a write that never completes ends
 # within this plus one I/O timeout.
 FLOOD_WRITE_SEC = 30.0
+# While a `flood` is sealed, one byte of its first packet goes out this
+# often (Conn.seal_heard). Sealing 8000 packets of pure-Python
+# chacha20-poly1305 takes 1.9-6.6 s on a loaded host, and a peer that sent
+# nothing for that long was probed by the server's keepalive rule (2 s)
+# before a scenario meant it to be (test-ssh-idle-hostile-pause-qemu.sh's
+# paused-half-close).
+FLOOD_HEARD_EVERY_SEC = 0.5
 
 
 # How long `--report-disconnect` waits for the server to close after its
@@ -1171,6 +1255,33 @@ class Conn:
         self.write(pkt)
         self._flush_keepalive()
         return seq
+
+    def seal_heard(self, payload: bytes, reps: int,
+                   every: float = FLOOD_HEARD_EVERY_SEC) -> list[tuple[int, bytes]]:
+        """REPS seals of PAYLOAD, as many calls of seal would make them,
+        sealed whole before the run's first packet is whole on the wire --
+        so the server still parses one back-to-back run, as `burst` and
+        `flood` promise -- while the server keeps HEARING us: the first
+        packet's bytes go out one at a time, one at once and then one every
+        EVERY seconds of sealing, because any byte restarts the
+        server's silence clock (AxlSsh as sshd: serverloop.c) whether or not
+        it completes a packet, and nothing is parsed until the packet is
+        whole. Returns the packets, the first without the bytes already
+        sent; at most all but its last byte goes early."""
+        sealed = [self.seal(payload)]
+        first = sealed[0][1]
+        self.write(first[:1])
+        sent = 1
+        last = time.monotonic()
+        for _ in range(reps - 1):
+            sealed.append(self.seal(payload))
+            now = time.monotonic()
+            if now - last >= every and sent < len(first) - 1:
+                self.write(first[sent:sent + 1])
+                sent += 1
+                last = now
+        sealed[0] = (sealed[0][0], first[sent:])
+        return sealed
 
     def seal(self, payload: bytes) -> tuple[int, bytes]:
         """Frame and, if keys are active, encrypt one packet WITHOUT writing
@@ -1789,8 +1900,10 @@ def run_script(c: Conn, actions: list[Action]) -> None:
             read_data(c, a.num, a.verb == "expectdata", a.among, a.reps
                       if a.among >= 0 else 0)
         elif a.verb == "flood":
+            # Sealed whole before its first packet is, the server hearing
+            # us meanwhile (Conn.seal_heard).
             body = c.chans.resolve(a.data, a.at)
-            sealed = [c.seal(bytes([a.num]) + body) for _ in range(a.reps)]
+            sealed = c.seal_heard(bytes([a.num]) + body, a.reps)
             say(f"peer: writing {a.reps} x {a.num} "
                 f"seqs={sealed[0][0]}..{sealed[-1][0]}")
             c.write_bg(b"".join(pkt for _, pkt in sealed),

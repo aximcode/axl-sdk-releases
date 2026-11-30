@@ -1,7 +1,5 @@
 #!/bin/bash
-# test-meta: arch=both needs=ssh,ssh-keygen,tmux est=120 local-only=0 builds=sshd guest=none
-# guest=none: it types on the guest's USB keyboard (QMP send-key) and into
-#   its Shell (test_send_stdin); a leased guest takes neither.
+# test-meta: arch=both needs=ssh,ssh-keygen,tmux est=120 local-only=0 builds=sshd guest=standard
 # test-sshd-qemu.sh -- the `sshd` tool: the live UEFI Shell over SSH, as real
 # ssh(1) sessions see it.
 #
@@ -68,7 +66,7 @@
 #                   its stream starts with the repaint's clear, it gets no
 #                   line twice (the join flushes what is buffered to everyone
 #                   before it snapshots) and the burst's end once
-#   ctrl-c          a looping script (`stall` per iteration) is broken by
+#   ctrl-c          a looping script (`sleep.efi 0.1` per iteration) is broken by
 #                   Ctrl-C typed in A: the prompt is back within CTRL_C_S
 #                   seconds (a command typed after it runs), the script never
 #                   finished, and sshd is still running
@@ -119,7 +117,7 @@ test_setup
 # Seconds of quiet console with a session attached (the idle scenario).
 IDLE_S=8
 # The prompt is back this soon after a Ctrl-C (host seconds; one iteration
-# of the script is 0.1 s of stall).
+# of the script is a 0.1 s sleep.efi).
 CTRL_C_S=3
 # The negative control's stall, and the least time its prompt can take.
 STALL_US=5000000
@@ -152,13 +150,22 @@ endfor
 NSH
 # A page of output, longer than any console, to put the prompt at the bottom.
 for ((i = 1; i <= 80; i++)); do printf 'fill-%d\r\n' "$i"; done > "$TEST_STAGING/fill.txt"
+# `loop.nsh TAG`: every line it prints carries TAG, which each scenario makes
+# its own. A scenario's "the script is running" wait and its "never finished"
+# count must see only ITS run: an untagged it3 left on the screen by an earlier
+# run is in the repaint every later session receives, so it satisfied the
+# wait at once -- the Ctrl-C then went in before the Shell had even read the
+# line, and the Shell's own reset of its break before each command it reads
+# (Shell.c, "Reset the CTRL-C event just before running the command")
+# discarded it: the script ran its 30 s and the scenarios after it counted
+# its loopdone as theirs.
 cat > "$TEST_STAGING/loop.nsh" << 'NSH'
 @echo -off
 for %a run (1 300)
-  echo %T%-it%a
-  stall 100000
+  echo %T%-%1-it%a
+  sleep.efi 0.1
 endfor
-echo %T%-loopdone
+echo %T%-%1-loopdone
 NSH
 
 echo "=== sshd: the live UEFI Shell over SSH ($TEST_ARCH) ==="
@@ -187,11 +194,9 @@ serial_paste() {
 # for 30 s) and the loop never finishes. $1 tags it.
 AHEAD_S=10
 ctrl_c_ahead() {
-    local tag=$1 label=$2 it0 done0 t0 t1 dt n
-    it0=$(guest_lines "p4f-it3")
-    done0=$(guest_lines "p4f-loopdone")
-    send 'loop.nsh\r'
-    wait_guest "p4f-it3" $((it0 + 1)) 30 || true
+    local tag=$1 label=$2 t0 t1 dt n
+    send "loop.nsh $tag$SQ_RAND\\r"
+    check "$label: the looping script is running" wait_guest "p4f-$tag$SQ_RAND-it3" 1 30
     send "$(printf 'y%.0s' $(seq 1 "$AHEAD_N"))"
     send '\x03'
     t0=$(date +%s.%N)
@@ -204,8 +209,8 @@ ctrl_c_ahead() {
         awk -v d="$dt" -v m="$AHEAD_S" 'BEGIN { exit !(d <= m) }'
     n=$(guest_lines "p4f-$tag$SQ_RAND")
     check "$label: the command typed after it runs exactly once ($n)" test "$n" = 1
-    n=$(guest_lines "p4f-loopdone")
-    check "$label: the script never finished ($((n - done0)))" test "$n" = "$done0"
+    n=$(guest_lines "p4f-$tag$SQ_RAND-loopdone")
+    check "$label: the script never finished ($n)" test "$n" = 0
 }
 
 # --- status-before ----------------------------------------------------------
@@ -269,7 +274,7 @@ check "shell-command: the serial console shows the same line exactly once ($n)" 
 # stays whole: that is the case asserted, after a page of output.
 ERRLINE='sshd: -x bogus is not an IPv4 address or CIDR range'
 tmux_ssh_open_sized T "$COLS" "$ROWS"
-tmux_wait_screen T 'FS0:' 40 || true
+tmux_wait_screen T "$TEST_GUEST_CWD>" 40 || true
 tmux_text T 'cls'
 tmux_keys T Enter
 sleep 1
@@ -285,7 +290,7 @@ n=$(grep -cxF -- "$ERRLINE" <<< "$T_SCREEN" || true)
 check "stderr: the session's screen shows the tool's error line exactly once (${n:-0})" \
     test "${n:-0}" = 1
 last=$(grep -v '^$' <<< "$T_SCREEN" | tail -1 || true)
-check "stderr: and the next prompt is drawn after it ('$last')" test "$last" = 'FS0:\>'
+check "stderr: and the next prompt is drawn after it ('$last')" test "$last" = "$TEST_GUEST_CWD>"
 tmux_close T
 # The same line in A's byte stream: the control for the sshd-log checks below.
 n=$(session_count "$(ssh_out A)" "$ERRLINE")
@@ -310,7 +315,7 @@ check "sshd-log: the serial log has A's and T's 'ssh: Accepted publickey' lines 
     test "$n" = 2
 # The control: a Shell command's own error (its StdOut) is seen once either way.
 ssh_type A "ls nosuch$RAND\\r"
-LSERR="ls: File Not Found - 'FS0:\\'"
+LSERR="ls: File Not Found - '$TEST_GUEST_CWD'"
 wait_session "$(ssh_out A)" "$LSERR" 1 20 || true
 sleep 1
 n=$(session_count "$(ssh_out A)" "$LSERR")
@@ -321,7 +326,7 @@ check "stderr: control -- the serial console shows it exactly once ($n)" test "$
 # --- paste ------------------------------------------------------------------
 # 200 bytes in one write: `echo %T%-<rand>-` (18), a 181-digit payload, CR. Any
 # key lost past the ring's 63 changes the payload or loses the Enter.
-PAYLOAD=$(printf '%s' 0123456789{0..17} | head -c 181)
+PAYLOAD=$(printf '%s' 0123456789{0..17}); PAYLOAD=${PAYLOAD:0:181}
 LINE=$(printf 'echo %%T%%-%s-%s' "$RAND" "$PAYLOAD")
 if (( ${#LINE} + 1 != 200 )); then
     echo "FAIL: the paste fixture is $(( ${#LINE} + 1 )) bytes, not 200"
@@ -442,11 +447,11 @@ n=$(session_count "$TEST_TMPDIR/D.out" "p4f-ls$BURST_N")
 check "late-joiner-stream: the burst's last line reached D exactly once ($n)" test "$n" = 1
 
 # --- ctrl-c -----------------------------------------------------------------
-# One iteration is 0.1 s of stall plus an echo, so 300 take 30 s or more: a
+# One iteration is a 0.1 s sleep.efi plus an echo, so 300 take 30 s or more: a
 # prompt within CTRL_C_S seconds of the Ctrl-C means the break landed.
-ssh_type A 'loop.nsh\r'
+ssh_type A "loop.nsh lc$RAND\\r"
 check "ctrl-c: the looping script is running" \
-    wait_session "$(ssh_out A)" "p4f-it3" 1 30
+    wait_session "$(ssh_out A)" "p4f-lc$RAND-it3" 1 30
 ssh_type A '\x03'
 t0=$(date +%s.%N)
 ssh_type A "echo %T%-ac$RAND\\r"
@@ -457,7 +462,7 @@ check "ctrl-c: the prompt is back and runs a command within ${CTRL_C_S}s of Ctrl
     awk -v d="$dt" -v m="$CTRL_C_S" 'BEGIN { exit !(d <= m) }'
 n=$(session_count "$(ssh_out A)" "p4f-ac$RAND")
 check "ctrl-c: the command typed after it runs exactly once ($n)" test "$n" = 1
-n=$(session_count "$(ssh_out A)" "p4f-loopdone")
+n=$(session_count "$(ssh_out A)" "p4f-lc$RAND-loopdone")
 check "ctrl-c: the script never finished ($n)" test "$n" = 0
 ssh_type A 'sshd status\r'
 check "ctrl-c: sshd is still running" wait_guest "sshd: running on $GUEST_IP" 1 20
@@ -482,9 +487,10 @@ check "ctrl-c-stall: the command typed behind it runs exactly once ($n)" test "$
 # break the Shell reads the type-ahead as the start of its next line, and
 # the Enter sent last completes it -- so the paste's output line proves no
 # key of it was lost or reordered, and Ctrl-C itself added none.
-PB=$(printf '%s' 0123456789{0..9} | head -c 100)
-ssh_type A 'loop.nsh\r'
-wait_session "$(ssh_out A)" "p4f-it3" 2 30 || true
+PB=$(printf '%s' 0123456789{0..9}); PB=${PB:0:100}
+ssh_type A "loop.nsh lp$RAND\\r"
+check "ctrl-c-paste: the looping script is running" \
+    wait_session "$(ssh_out A)" "p4f-lp$RAND-it3" 1 30
 ssh_type A "echo %T%-pb$RAND-$PB"
 sleep 1
 ssh_type A '\x03'
@@ -501,17 +507,15 @@ check "ctrl-c-paste: Ctrl-C behind a ${#PB}-digit paste breaks the script (the p
 sleep 1
 n=$(session_joined_count "$(ssh_out A)" "p4f-pb$RAND-$PB")
 check "ctrl-c-paste: the paste then runs whole, exactly once ($n)" test "$n" = 1
-n=$(session_count "$(ssh_out A)" "p4f-loopdone")
+n=$(session_count "$(ssh_out A)" "p4f-lp$RAND-loopdone")
 check "ctrl-c-paste: the script never finished ($n)" test "$n" = 0
 
 # --- ctrl-c-serial ----------------------------------------------------------
 # Session A stays open but idle: everything here is typed on the serial
-# console, as an operator at the machine would. Earlier loops painted their
-# lines on the serial console too, so the start is counted from a baseline.
-it0=$(guest_lines "p4f-it3")
-send 'loop.nsh\r'
+# console, as an operator at the machine would.
+send "loop.nsh lsr$RAND\\r"
 check "ctrl-c-serial: the looping script is running" \
-    wait_guest "p4f-it3" $((it0 + 1)) 30
+    wait_guest "p4f-lsr$RAND-it3" 1 30
 send '\x03'
 t0=$(date +%s.%N)
 send "echo %T%-sc$RAND\\r"
@@ -522,13 +526,13 @@ check "ctrl-c-serial: a local Ctrl-C brings the prompt back within ${CTRL_C_S}s 
     awk -v d="$dt" -v m="$CTRL_C_S" 'BEGIN { exit !(d <= m) }'
 n=$(guest_lines "p4f-sc$RAND")
 check "ctrl-c-serial: the command typed after it runs exactly once ($n)" test "$n" = 1
-n=$(guest_lines "p4f-loopdone")
+n=$(guest_lines "p4f-lsr$RAND-loopdone")
 check "ctrl-c-serial: the script never finished ($n)" test "$n" = 0
 
 # --- split-input ------------------------------------------------------------
 # Each `send:94` is its own SSH packet, and each packet is its own data
 # callback in the server. Session A watches.
-SP_LONG=$(printf '%s' 0123456789{0..14} | head -c 150)
+SP_LONG=$(printf '%s' 0123456789{0..14}); SP_LONG=${SP_LONG:0:150}
 OPEN=$(peer_open 1048576)
 script="send:90:$OPEN,expect:91,send:98:$(peer_req shell 1),expect:99"
 # a UTF-8 character (e-acute, C3 A9) cut after its lead byte, then an escape
@@ -633,4 +637,4 @@ if [[ $FAIL -gt 0 ]]; then
     echo "--- Serial log ---"; tail -60 "$TEST_CLEAN_LOG"
 fi
 
-[[ $FAIL -eq 0 && $PASS -eq 76 ]] && exit 0 || exit 1
+[[ $FAIL -eq 0 && $PASS -eq 79 ]] && exit 0 || exit 1

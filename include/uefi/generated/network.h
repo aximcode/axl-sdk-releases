@@ -75,7 +75,7 @@ typedef struct _EFI_TCP4_CONFIG_DATA {
   EFI_TCP4_ACCESS_POINT    AccessPoint;
 
   // TCP Control Options
-  EFI_TCP4_OPTION          ControlOption;
+  EFI_TCP4_OPTION         *ControlOption;
 
 }   EFI_TCP4_CONFIG_DATA;
 

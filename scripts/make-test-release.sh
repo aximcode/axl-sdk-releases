@@ -596,7 +596,7 @@ cmd_update() {
     if [[ -z "$tag" ]]; then
         local dates
         dates=$(list_tag_dates) || return 1
-        tag=$(test_prereleases "$dates" <<< "$listing" | head -1 | cut -f1)
+        tag=$(test_prereleases "$dates" <<< "$listing" | sed -n 1p | cut -f1)
         [[ -n "$tag" ]] || { mtr_die "no test pre-release on $RELEASES_REPO to update"; return 1; }
     fi
     require_test_prerelease "$tag" "$listing" update || return 1
@@ -608,9 +608,9 @@ cmd_update() {
     old=$(tag_source "$tag") || return 1
     body=$(gh release view "$tag" --repo "$RELEASES_REPO" --json body --jq .body) \
         || { mtr_die "reading the notes of $tag failed"; return 1; }
-    described=$(sed -nE 's/^Source: axl-sdk ([0-9a-f]{40}(-dirty-[0-9a-f]{8})?)\r?$/\1/p' <<< "$body" | head -1)
+    described=$(sed -nE 's/^Source: axl-sdk ([0-9a-f]{40}(-dirty-[0-9a-f]{8})?)\r?$/\1/p' <<< "$body" | sed -n 1p)
     if [[ -z "$described" ]]; then   # notes from before the Source line
-        described=$(sed -nE 's/^Commit: ([0-9a-f]{40}) .*/\1/p' <<< "$body" | head -1)
+        described=$(sed -nE 's/^Commit: ([0-9a-f]{40}) .*/\1/p' <<< "$body" | sed -n 1p)
     fi
     new=$(mtr_source_id) || return 1
     extra+=("Updated in place on $(date -u +%Y-%m-%d) from axl-sdk $new.")

@@ -2,6 +2,7 @@
 # sshd-tmux-lib.sh -- ssh sessions that TYPE like a terminal, and a keyboard
 # that types like a keyboard. Sourced after sshd-lib.sh (it uses ssh_argv,
 # TEST_TMPDIR and _sshd_cleanup). Never run on its own.
+# exit-trap: helpers-from common-test.sh -- sshd-lib.sh is sourced after it
 #
 # A FIFO session (ssh_open) sends the bytes a test writes. A tmux session
 # sends what a TERMINAL sends for a named key (`C-End` is `ESC[1;5F`), which is
@@ -29,14 +30,36 @@ _tmux() {
     timeout 5 env -u TMUX tmux -S "${TMUX_SOCK[$name]}" "$@"
 }
 
-# tmux_ssh_open NAME [tmux conf lines...] -- a 132x60 tmux window running
-# ssh_argv's `ssh -tt` session (stderr in NAME.err). The terminal is
-# xterm-256color with no escape delay and no status line; each extra
-# argument is one more line of the server's configuration.
+# tmux_ssh_open NAME [tmux conf lines...] -- a tmux window running
+# ssh_argv's `ssh -tt` session (stderr in NAME.err), at least 132x60 and
+# never smaller than the console. sshd holds a terminal smaller than the
+# console behind a notice, and the console's size is the firmware's choice
+# (edk2-stable202602's serial console is 240x56), so it is READ: from the
+# banner every connection gets before it authenticates ("sshd: the console
+# is WxH; ..."), after which the window is enlarged to fit -- sshd serves a
+# held terminal the moment it is. Returns 1, saying so, when no banner came:
+# the size was never learned, and a session that may be held is no session.
+# The terminal is xterm-256color with no escape delay and no status line;
+# each extra argument is one more line of the server's configuration.
 tmux_ssh_open() {
-    local name="$1"
+    local name="$1" i line w=0 h=0
     shift
-    tmux_ssh_open_sized "$name" 132 60 "$@"
+    tmux_ssh_open_sized "$name" 132 60 "$@" || return 1
+    for ((i = 0; i < 150; i++)); do
+        line=$(grep -aoE 'sshd: the console is [0-9]+x[0-9]+;' "$TEST_TMPDIR/$name.err" 2>/dev/null \
+            | tail -1 || true)
+        [[ -n "$line" ]] && break
+        sleep 0.2
+    done
+    if [[ ! "$line" =~ ([0-9]+)x([0-9]+) ]]; then
+        echo "  tmux_ssh_open $name: no console-size banner in 30 s ($TEST_TMPDIR/$name.err)"
+        return 1
+    fi
+    w=${BASH_REMATCH[1]} h=${BASH_REMATCH[2]}
+    (( w > 132 || h > 60 )) || return 0
+    (( w < 132 )) && w=132
+    (( h < 60 )) && h=60
+    _tmux "$name" resize-window -t "$name" -x "$w" -y "$h"
 }
 
 # tmux_ssh_open_sized NAME COLS ROWS [tmux conf lines...] -- tmux_ssh_open on
@@ -45,7 +68,7 @@ tmux_ssh_open_sized() {
     local name="$1" cols="$2" rows="$3" conf
     shift 3
     TMUX_SOCK[$name]="$TEST_TMPDIR/tmux-$name.sock"
-    trap _sshd_tmux_cleanup EXIT
+    axl_trap_exit _sshd_tmux_cleanup
     conf="$TEST_TMPDIR/tmux-$name.conf"
     {
         echo "set -g default-terminal xterm-256color"
@@ -140,7 +163,7 @@ hmp_open() {
     socat - "UNIX-CONNECT:$TEST_TMPDIR/mon.sock" <&"$MON_FD" \
         > "$TEST_TMPDIR/mon.log" 2>&1 &
     MON_PID=$!
-    trap _sshd_tmux_cleanup EXIT
+    axl_trap_exit _sshd_tmux_cleanup
 }
 
 # hmp_sendkey COMBO -- press COMBO (`ctrl-end`) on the guest's keyboard.

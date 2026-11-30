@@ -36,7 +36,7 @@ source "$SCRIPT_DIR/common-test.sh"
 set +e
 set -uo pipefail
 
-WORK="$(mktemp -d -t axl-buildid.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-buildid.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 echo "=== .efi build identity ==="
 echo ""

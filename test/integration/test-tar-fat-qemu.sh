@@ -2,6 +2,14 @@
 # test-meta: arch=x64 needs=virtiofsd est=15 local-only=0 guest=none
 # guest=none: --mount: a FAT volume of its own that fills up, fixed when
 #   QEMU starts.
+#   A lease cannot gain one: measured 2026-11-16, a vhost-user-fs device
+#   hot-plugged on an empty root port is accepted by QEMU but never seen by
+#   the firmware (map -u, connect -r, map -r: no new volume) -- OVMF scans
+#   PCI only at boot, and a root-bridge rescan would drop the agent's NIC and
+#   share. Booted by decision (design §6.12); the mount class (the pool's
+#   second virtio-fs volume, which its siblings lease) does not move it
+#   either -- a FAT volume is not virtio-fs, and it also writes fs0:\, the
+#   boot disk.
 # test-tar-fat-qemu.sh -- tar -x safe writes on FAT, where test-tar-qemu.sh
 # (virtiofs) cannot reach: a volume that fills up, and 8.3 aliases.
 #
@@ -37,6 +45,8 @@
 #
 # Usage: test/integration/test-tar-fat-qemu.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,7 +63,7 @@ pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $1"; [[ -n "${2:-}" ]] && echo "$2"; FAIL=$((FAIL + 1)); }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 if [[ ! -x "$TAR" || ! -f "$MKRD" ]]; then
     "$PROJECT_DIR/scripts/axl-build.sh" ARCH=x64 tools 2>&1 | tail -1
@@ -110,7 +120,11 @@ reset -s
 EOF
 
 LOG="$WORK/guest.log"
-timeout 120s "$RUN_QEMU" --mount "$D" --extra "$MKRD" --nsh "$WORK/fat.nsh" "$TAR" \
+# --timeout 60: the script's bound, counted from its start (the boot has
+# run-qemu.sh's own --boot-timeout); the 15 s default was outrun at 4x CPU
+# oversubscription. The outer limit clears both bounds (60 s boot + 60 s
+# script + 10), so run-qemu.sh's own verdict, not this wrapper, ends a hang.
+timeout 130s "$RUN_QEMU" --timeout 60 --mount "$D" --extra "$MKRD" --nsh "$WORK/fat.nsh" "$TAR" \
     > "$LOG" 2>&1 || true
 CLEAN="$(tr -d '\r' < "$LOG")"
 # One step's lines: after its FAT:STEP marker, up to the next.

@@ -142,7 +142,7 @@ check_absent_in_section() {
     local pattern="$3"
     local section
     section=$(awk "/$start_marker/,0" "$TEST_CLEAN_LOG")
-    if echo "$section" | grep -q "$pattern"; then
+    if grep -q "$pattern" <<< "$section"; then
         echo "  FAIL: $name (saw unwanted: $pattern)"
         FAIL=$((FAIL + 1))
     else

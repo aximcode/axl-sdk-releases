@@ -1,7 +1,11 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=71 local-only=0 guest=none
-# guest=none: --mount: a host directory as a virtio-fs volume of its own,
-#   fixed when QEMU starts.
+# test-meta: arch=x64 needs= est=71 local-only=0 guest=mount
+# guest=mount: --mount, a host directory as a virtio-fs volume of its own: the
+#   mount class's (axlvmpool DESIGN §11 item 51), its fs1: as a boot's
+#   --mount is. run-qemu.sh fills it from $WORK and copies the guest's
+#   changes back, beside the guest log this script writes into $WORK
+#   meanwhile. The script starts `@echo -off` so it pools (a boot echoes
+#   each command without it; step_out reads either transcript).
 # test-tar-qemu.sh -- end-to-end test for tools/tar.efi over virtiofs.
 #
 # Exercises the ustar tool against a virtiofs-mounted host directory:
@@ -16,6 +20,8 @@
 # Auxiliary; opts out of the test-axl.sh ratchet. x86-only (virtiofs
 # --mount depends on OVMF VirtioFsDxe; aa64 OVMF lacks it) — mirrors
 # test-mkfixture-qemu.sh / test-spd-qemu.sh policy.
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -euo pipefail
 
@@ -37,7 +43,7 @@ fi
 [[ -x "$TAR" ]] || { echo "FAIL: tar.efi not found at $TAR"; exit 1; }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # Source tree to archive: a top file + a nested subdirectory.
 mkdir -p "$WORK/src/sub"
@@ -201,6 +207,7 @@ chmod 0444 "$WORK/outR/ro.txt"
 
 NSH="$WORK/tar.nsh"
 {
+    echo '@echo -off'
     echo 'fs0:'
     echo 'echo TARSTEP:1'
     echo 'tar.efi -c FS1:\a.tar FS1:\src'
@@ -257,7 +264,10 @@ NSH="$WORK/tar.nsh"
 
 echo "=== one boot: 24 tar invocations over virtiofs ==="
 GUEST_LOG="$WORK/guest.log"
-timeout 200s "$RUN_QEMU" --mount "$WORK" --nsh "$NSH" "$TAR" \
+# --timeout 60: the script's bound, counted from its start (the boot has
+# run-qemu.sh's own --boot-timeout). 24 tar invocations outran the 15 s default
+# at 4x CPU oversubscription.
+timeout 200s "$RUN_QEMU" --timeout 60 --mount "$WORK" --nsh "$NSH" "$TAR" \
     > "$GUEST_LOG" 2>&1 || true
 tr -d '\r' < "$GUEST_LOG" > "$WORK/guest.clean"
 
@@ -272,12 +282,14 @@ fi
 
 # Slice one step's output out of the single transcript.
 #
-# The shell echoes the command BEFORE its output, so the transcript carries
-# `FS0:\> echo TARSTEP:2` and then `TARSTEP:2` on the next line. A sed range
-# ending at the next /TARSTEP:/ therefore closes on the echoed marker itself
-# and yields one line -- which read as "tar -t listed nothing", a guest bug that
-# was not there. Start AFTER the bare marker line, stop at the next command
-# echo. POSIX awk only (mawk in CI; see check-awk-portability).
+# A shell that echoes commands puts the command BEFORE its output, so the
+# transcript carries `FS0:\> echo TARSTEP:2` and then `TARSTEP:2` on the next
+# line. A sed range ending at the next /TARSTEP:/ therefore closes on the
+# echoed marker itself and yields one line -- which read as "tar -t listed
+# nothing", a guest bug that was not there. Start AFTER the bare marker line,
+# stop at the next command echo or marker, so an echoing transcript and this
+# script's `@echo -off` one slice alike. POSIX awk only (mawk in CI; see
+# check-awk-portability).
 step_out() {
     awk -v m="TARSTEP:$1" '
         $0 == m            { on = 1; next }

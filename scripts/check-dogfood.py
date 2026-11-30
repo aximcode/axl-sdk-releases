@@ -169,7 +169,7 @@ BASELINE: dict[str, int] = {
     "src/smbus/axl-smbus.c": 4,
     "src/util/axl-boot.c": 5,
     "src/util/axl-console-device.c": 43,
-    "src/util/axl-console-input.c": 12,
+    "src/util/axl-console-input.c": 10,
     "src/util/axl-console-tap.c": 23,
     "src/util/axl-cpu.c": 8,
     "src/util/axl-diag.c": 3,

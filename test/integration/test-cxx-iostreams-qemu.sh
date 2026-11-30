@@ -38,6 +38,8 @@
 #
 # Usage: ./test/integration/test-cxx-iostreams-qemu.sh [X64|AARCH64|both]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,7 +58,7 @@ esac
 AXL_CXX="$("$PROJECT_DIR/scripts/sdk-prefix.sh" --abs)/bin/axl-c++"
 SRC="$SCRIPT_DIR/cxx-iostreams-selftest.cpp"
 WORK="$(mktemp -d -t axl-cxx-iostreams.XXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # THE SIZE CEILING, per arch, in .text bytes. §4d asks for this: the P4 cost
 # is accepted, so what a test has to pin is that it "has not grown further".

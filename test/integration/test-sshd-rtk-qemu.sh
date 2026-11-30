@@ -1,7 +1,12 @@
 #!/bin/bash
-# test-meta: arch=both needs=sftp est=80 cpu=2 local-only=0 builds=sshd,sshd-rtk,sshd-full-rtk,release-drivers,devhandle-driver guest=none
-# guest=none: it types into the guest Shell (test_send_stdin), and a leased
-#   guest takes no typed serial input.
+# test-meta: arch=both needs=sftp est=80 cpu=2 local-only=0 builds=sshd,sshd-rtk,sshd-full-rtk,release-drivers,devhandle-driver guest=sshd_rtk
+# guest=sshd_rtk: no NIC the firmware drives -- a ROM-less e1000 on x64
+#   that only sshd-rtk's embedded driver binds, no NIC at all on aarch64 --
+#   a class of its own in axlvmpool.toml (P6 slice 5), its agent off the
+#   guest's network (axlvmpool's resident agent, serial alone). axlpool
+#   cannot serve it: the registration boots the test there, saying so. Both
+#   boots (one, nodir) are that class; an x64 host with no e1000 driver
+#   misses the lease and boots, as the class has the e1000 it lacks.
 # test-sshd-rtk-qemu.sh -- sshd-rtk.efi, sshd with a NIC driver inside it
 # (`scripts/axl-build.sh sshd-rtk RTK_USB_UNDI=...`). Realtek's driver cannot
 # run in QEMU and never enters this tree, so the build hook is given a stand-in: on x64 the
@@ -25,9 +30,9 @@
 #             the next `sshd -v` uses the addressed NIC as it is -- no sweep
 # Boot 2: the same, with NO drivers directory anywhere -- one file on the
 # stick, sshd-rtk's own use case. Then sshd-full-rtk.efi, built around the
-# same stand-in: on x64 it serves and an sftp(1) `get` is answered by its
-# embedded SFTP helper; on aarch64 it fails as sshd-rtk does, naming its
-# embedded driver.
+# same stand-in: on x64 it serves and an sftp(1) `get` of a file on a
+# second FAT stick is answered by its embedded SFTP helper; on aarch64 it
+# fails as sshd-rtk does, naming its embedded driver.
 #   nodir     the embedded driver is still given a volume as its DeviceHandle
 #             (the launcher's): x64 -- iPXE's e1000 driver, which refuses to
 #             start without one, starts and sshd serves; aarch64 -- DevProbe
@@ -99,7 +104,6 @@ if ! RTK_USB_UNDI="$STANDIN" SSHD_RTK_OUT="$RTK_OUT" "$PROJECT_DIR/scripts/axl-b
 fi
 test_add_efi "$RTK_OUT/sshd-full-rtk.efi"
 cp "$TEST_TMPDIR/key.pub" "$TEST_STAGING/authorized_keys"
-printf 'over sshd-full-rtk\n' > "$TEST_STAGING/full.txt"
 mkdir -p "$TEST_STAGING/drivers/$NAT"
 cp "$RDRV/UsbCdcNcm.efi" "$TEST_STAGING/drivers/$NAT/Aaa.efi"
 
@@ -127,11 +131,10 @@ check_phases() {
 
 echo "=== sshd-rtk ($TEST_ARCH, embedding $EMB) ==="
 SSHD_NO_DHCP=1
-SSHD_NET=(-nic none)   # aarch64: no NIC at all (an empty array would get the default)
-if [[ -n "$E1000" ]]; then
-    SSHD_NET=(-device "e1000,netdev=net0,mac=52:54:00:ee:00:01,romfile="
-              -netdev "user,id=net0@HOSTFWD@")
-fi
+# The boot's NIC set: lib/sshd-pool-nics.sh, booted; its class, on a lease --
+# named before EACH boot (sshd_boot consumes it).
+sshd_boot_nics sshd_rtk
+SSHD_NET=("${SSHD_NIC_ARGS[@]}")
 sshd_boot ""
 
 # --- embedded --------------------------------------------------------------------
@@ -142,7 +145,7 @@ send "sshd-rtk -v -P $PW\\r"
 check "embedded: sshd-rtk says it is starting" wait_guest "$STARTING" 1 30
 PHASES=(
     'bringing up the network (NIC auto, up to 60 s)'
-    "drivers directory: FS0:\\drivers\\$NAT"
+    "drivers directory: $SSHD_GUEST_DIR\\drivers\\$NAT"
     "firmware pass: connecting the firmware's NIC drivers"
     'firmware pass: no NIC with a link'
     "trying embedded driver $EMB"
@@ -158,10 +161,10 @@ if [[ -n "$E1000" ]]; then
             'taking over the console' \
             'building the server (host key, authorized keys)' \
             'listening on port 22' \
-            'the log is not written while serving: every serial port carries the console')"
+            "$SSHD_NOLOG")"
 else
     check "embedded: with no NIC, fails saying no driver produced an interface" \
-        wait_guest "sshd: no network: no NIC driver produced an interface (searched the firmware and FS0:\\drivers\\$NAT)" 1 60
+        wait_guest "sshd: no network: no NIC driver produced an interface (searched the firmware and $SSHD_GUEST_DIR\\drivers\\$NAT)" 1 60
     check_phases "embedded: -v names the embedded driver first, then the directory's" \
         "p4f-v-$RAND" "sshd: no network:" \
         "$(printf '%s\n' "${PHASES[@]}" \
@@ -194,7 +197,7 @@ if [[ -n "$E1000" ]]; then
             'taking over the console' \
             'building the server (host key, authorized keys)' \
             'listening on port 22' \
-            'the log is not written while serving: every serial port carries the console')"
+            "$SSHD_NOLOG")"
     send 'sshd-rtk stop\r'
     check "shared: \`sshd-rtk stop\` stops sshd's server" \
         wait_guest "sshd: stopped" 2 30
@@ -229,7 +232,40 @@ end_boot one
 
 # --- nodir --------------------------------------------------------------------
 rm -rf "$TEST_STAGING/drivers"
-sshd_boot ""
+# The file sftp(1) gets is on a FAT stick of its own (TEST_DISK2: attached at
+# boot, hot-plugged on a lease), never beside the image: the SFTP helper does
+# its file I/O in sshd's TPL_CALLBACK tick, and a lease's boot volume is its
+# virtio-fs share, which VirtioFsDxe cannot serve from there (it is not
+# reentrant). The startup script finds the stick by its marker. It holds no
+# drivers directory, so the sweep below still finds none.
+STICK="$TEST_TMPDIR/fullstick"
+mkdir -p "$STICK"
+printf 'fullmark\r\n' > "$STICK/fullmark.txt"
+printf 'over sshd-full-rtk\n' > "$STICK/full.txt"
+export TEST_DISK2="$TEST_TMPDIR/fullstick.img"
+if ! qemu_stage_disk "$STICK" "$TEST_DISK2" FULL; then
+    echo "FAIL: cannot build the full.txt stick image"
+    exit 1
+fi
+sshd_boot_nics sshd_rtk
+SSHD_NET=("${SSHD_NIC_ARGS[@]}")
+sshd_boot "$(cat <<'NSH'
+set -v FV none
+for %v in fs0 fs1 fs2 fs3 fs4 fs5 fs6 fs7 fs8 fs9
+  if exist %v:\fullmark.txt then
+    set -v FV %v
+  endif
+endfor
+echo FULL-VOLUME %FV%
+NSH
+)"
+test_clean_log
+FV=$(grep -m1 -aoxE 'FULL-VOLUME fs[0-9]+' "$TEST_CLEAN_LOG" | sed -E 's/^FULL-VOLUME //' || true)
+if [[ -z "$FV" ]]; then
+    echo "FAIL: the startup script found no full.txt stick ($(grep -a 'FULL-VOLUME' "$TEST_CLEAN_LOG" | head -1))"
+    tail -30 "$TEST_CLEAN_LOG"
+    exit 1
+fi
 RAND=$(rand_tag)
 send "echo %T%-n-$RAND\\r"
 wait_guest "p4f-n-$RAND" 1 20 || true
@@ -252,7 +288,7 @@ if [[ -n "$E1000" ]]; then
             'taking over the console' \
             'building the server (host key, authorized keys)' \
             'listening on port 22' \
-            'the log is not written while serving: every serial port carries the console')"
+            "$SSHD_NOLOG")"
     send 'sshd stop\r'
     wait_guest "sshd: stopped" 1 30 || true
 
@@ -261,13 +297,13 @@ if [[ -n "$E1000" ]]; then
     check "full: sshd-full-rtk serves" \
         wait_guest_re "sshd: serving the UEFI Shell on 10\\.0\\.2\\.15 port 22( |\$)" 2 60
     rm -f "$TEST_TMPDIR/full.txt"
-    printf 'get /fs0/full.txt %s\n' "$TEST_TMPDIR/full.txt" > "$TEST_TMPDIR/full.batch"
+    printf 'get /%s/full.txt %s\n' "$FV" "$TEST_TMPDIR/full.txt" > "$TEST_TMPDIR/full.batch"
     timeout 120 sftp -b "$TEST_TMPDIR/full.batch" -P "$HOST_PORT" -o StrictHostKeyChecking=no \
         -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o IdentitiesOnly=yes \
         -o IdentityAgent=none -o LogLevel=ERROR -i "$TEST_TMPDIR/key" anyone@127.0.0.1 \
         > "$TEST_TMPDIR/full.out" 2>&1 < /dev/null || true
     check "full: an sftp get returns the file, byte for byte" \
-        cmp -s "$TEST_TMPDIR/full.txt" "$TEST_STAGING/full.txt"
+        cmp -s "$TEST_TMPDIR/full.txt" "$STICK/full.txt"
     check "full: the SFTP helper was the embedded copy" \
         wait_guest_re '\[INFO\]  sftp: SFTP helper loaded from \(embedded\)$' 1 10
     send 'sshd stop\r'

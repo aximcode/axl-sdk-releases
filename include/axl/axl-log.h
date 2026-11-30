@@ -235,6 +235,11 @@ axl_log_add_domain_handler(
 
 /**
  * @brief Remove a previously added handler.
+ *
+ * Matches the function alone and removes the FIRST entry registered with
+ * it. A function registered more than once with different data is one
+ * this cannot target; an AxlLogRing is removed by axl_log_ring_free(),
+ * which removes that ring's own entry.
  */
 void
 axl_log_remove_handler(
@@ -340,6 +345,12 @@ typedef struct {
        between entries. To recover wallclock, capture
        (mono_us, AxlTime) once at app start and add the offset. */
     uint64_t     timestamp;
+    /* The record's real time, as the log dispatcher stamped it (the value
+       every sink formats). Valid only when has_realtime is true: false when
+       the clock could not be read for that record. For a transcript line,
+       pass &realtime (or NULL) to axl_time_format_at(). */
+    AxlRealtime  realtime;
+    bool         has_realtime;   ///< realtime holds the record's time
 } AxlLogEntry;
 
 /**
@@ -355,6 +366,10 @@ axl_log_ring_new(
 
 /**
  * @brief Free a log ring buffer. NULL-safe.
+ *
+ * Detaches the ring first when it is attached, removing its own handler
+ * entry only: other rings attached in the same image keep receiving
+ * records.
  */
 void
 axl_log_ring_free(
@@ -367,8 +382,15 @@ AXL_DEFINE_AUTOPTR_CLEANUP(AxlLogRing, axl_log_ring_free)
 
 /**
  * @brief Attach a ring as a log handler.
+ *
+ * The handler table is shared by every handler in the image and holds 8,
+ * so attaching can fail; a caller that relies on the ring catching records
+ * (because it turned the console off, say) must check.
+ *
+ * @return AXL_OK when attached; AXL_ERR for a NULL ring or a full handler
+ *     table, in which case the ring receives nothing.
  */
-void
+int
 axl_log_ring_attach(
     AxlLogRing *ring  ///< ring to attach
 );
@@ -454,10 +476,10 @@ typedef struct AxlSerial AxlSerial;
  *     to get one -- the dispatcher stamps each record once and hands the
  *     value to every sink. That read goes through the backend's RTC
  *     re-entrancy guard, so logging from a notify function that preempted
- *     the caller's own clock read is safe: it is served from the last
- *     completed reading rather than re-entering GetTime(), which the UEFI
- *     spec forbids while a call is merely INTERRUPTED. The cost is a stamp
- *     that may be as old as that reading. See axl_time_realtime().
+ *     the caller's own clock read, or from one above `TPL_CALLBACK` (where
+ *     GetTime may not be called at all), is safe: it is served from the
+ *     last completed reading advanced by the monotonic time since, rather
+ *     than reaching GetTime(). See axl_time_realtime().
  *
  * @warning Not retrying removes the spin, but not the BLOCK. The underlying
  *     write is synchronous against the port's own timeout, and firmware

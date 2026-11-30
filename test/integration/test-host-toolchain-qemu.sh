@@ -40,7 +40,7 @@ if [[ ! -x "$AXL_CC" || ! -x "$AXL_CXX" || ! -d "$SDK/lib/axl/x64" ]]; then
 fi
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # Per-file, as every host-side test in this tree defines it; the tally itself
 # comes from common-test.sh so the summary line is the shared one. NOT
@@ -455,11 +455,12 @@ echo "=== the no-compiler-anywhere diagnostic ==="
 #        override NOR `command -v gcc` resolves anything, so gcc is shadowed
 #        from PATH for exactly this one subprocess instead: every OTHER tool
 #        axl-cc needs before this check runs (readlink, dirname, basename,
-#        mkdir, plus grep/sed/cat/rm for the harness itself) is symlinked
+#        mkdir, mktemp for its scratch directory, plus grep/sed/cat/rm for
+#        the harness itself) is symlinked
 #        into a private directory that has no gcc in it.
 NOGCC_BIN="$WORK/nogcc-bin"
 mkdir -p "$NOGCC_BIN"
-for _t in readlink dirname basename mkdir cat sed grep rm; do
+for _t in readlink dirname basename mkdir mktemp cat sed grep rm; do
     _p="$(command -v "$_t" 2>/dev/null || true)"
     [[ -n "$_p" ]] && ln -sf "$_p" "$NOGCC_BIN/$_t"
 done
@@ -510,28 +511,26 @@ check $? "auto: no compiler anywhere names BOTH ways forward"
 #        outcome by output alone. That is why this checks the filesystem for
 #        the leaked tmpdir instead of the message.
 #
-#        Scoped to THIS invocation's own PID, not a global
-#        /tmp/axl-cc-* glob: run-integration.sh defaults to nproc-2
-#        parallel jobs (:139) and other suites invoke axl-cc too, so a
-#        concurrent IN-FLIGHT axl-cc's tmpdir would look exactly like a
-#        leak to a before/after glob diff -- an intermittent failure in a
-#        shared gate, which is worse than no gate at all. `$AXL_CC` is run
-#        in the background so `$!` names its own PID before it exits, and
-#        axl-cc's TMPDIR is literally "/tmp/axl-cc-$$" (its own PID), so
-#        `$!` from here IS that suffix -- confirmed by running this
-#        exact background+wait shape against the pre-fix script and
-#        finding /tmp/axl-cc-$child_pid left behind.
+#        Scoped to THIS invocation: axl-cc makes its scratch directory in
+#        $TMPDIR (mktemp), so it runs here with a fresh, empty TMPDIR of its
+#        own, which must be empty again afterwards -- not a /tmp glob, where
+#        a concurrent in-flight axl-cc (parallel jobs, other suites, other
+#        sessions) would look exactly like a leak.
 printf 'int main(void) { this is not valid C; }\n' > "$WORK/synerr.c"
-AXL_TOOLCHAIN=host "$AXL_CC" "$WORK/synerr.c" -o "$WORK/synerr.efi" \
-    > "$WORK/synerr.log" 2>&1 &
-synerr_child=$!
-wait "$synerr_child"
+mkdir -p "$WORK/synerr-tmp"
+# -v echoes the commands, which name the scratch dir: the control that it
+# really was made in this TMPDIR, so an empty one afterwards means removed.
+TMPDIR="$WORK/synerr-tmp" AXL_TOOLCHAIN=host "$AXL_CC" -v "$WORK/synerr.c" -o "$WORK/synerr.efi" \
+    > "$WORK/synerr.log" 2>&1
 synerr_rc=$?
-if [[ $synerr_rc -ne 0 && ! -d "/tmp/axl-cc-$synerr_child" ]]; then
+synerr_left=$(ls -A "$WORK/synerr-tmp")
+grep -qF "$WORK/synerr-tmp/axl-cc." "$WORK/synerr.log"
+check $? "host: control -- axl-cc made its scratch directory in TMPDIR"
+if [[ $synerr_rc -ne 0 && -z "$synerr_left" ]]; then
     check 0 "host: a non-header compile failure still cleans up its tmpdir"
 else
     check 1 "host: a non-header compile failure still cleans up its tmpdir (rc=$synerr_rc)"
-    [[ -d "/tmp/axl-cc-$synerr_child" ]] && printf '      leaked: /tmp/axl-cc-%s\n' "$synerr_child"
+    [[ -n "$synerr_left" ]] && printf '      leaked: %s\n' "$synerr_left"
 fi
 ! grep -q 'NOTE:' "$WORK/synerr.log"
 check $? "host: a non-header compile failure prints no spurious hosted-header note"

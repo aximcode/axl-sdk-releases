@@ -18,6 +18,8 @@
 #
 # Usage: ./test/integration/test-pk-verify-qemu.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,7 +34,7 @@ EFI="$PROJECT_DIR/$PREFIX_DIR/AxlTestCrypto.efi"
 
 LOG="$(mktemp)"
 cleanup() { rm -f "$LOG"; }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 # Generous timeout: this build exercises a live RSA-3072 keygen, which is
 # slow under TCG (no KVM) on CI runners.

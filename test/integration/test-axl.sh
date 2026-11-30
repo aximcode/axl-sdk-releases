@@ -3,6 +3,7 @@
 #
 # Usage: ./test/integration/test-axl.sh [--arch X64|AARCH64] [--log <path>]
 #        ./test/integration/test-axl.sh --list-apps
+#        TEST_SMP=4 TEST_APPS_ONLY=AxlTestTask ./test/integration/test-axl.sh
 #
 # --log <path>   Save the raw QEMU serial log (full firmware boot,
 #                Shell session, every test's PASS/FAIL lines) to the
@@ -13,6 +14,9 @@
 #                copy of TEST_APPS in verify.sh would drift the first time a
 #                binary was added, and a validator that accepts a name the
 #                suite does not run refuses nothing at all.
+# --list-apps-mp Print the binaries the unit-mp pass runs AGAIN on a
+#                four-vCPU guest (TEST_APPS_MP below), one per line -- the
+#                CTest registration's unit-mp.<App> tests.
 # --check-inventory DIR
 #                Only the inventory guard below (every built AxlTest*.efi in
 #                DIR is run or deliberately skipped), booting nothing. The
@@ -30,10 +34,12 @@ while [[ $# -gt 0 ]]; do
         --log)  TEST_KEEP_LOG="$2"; export TEST_KEEP_LOG; shift 2 ;;
         --list-apps) LIST_APPS=1; shift ;;
         --list-apps-skipped) LIST_APPS=2; shift ;;
+        --list-apps-mp) LIST_APPS=5; shift ;;
         --budget) LIST_APPS=4; shift ;;
+        --pooled-budget) LIST_APPS=6; shift ;;
         --check-inventory) LIST_APPS=3; INVENTORY_DIR="${2:?--check-inventory needs a directory}"; shift 2 ;;
         *)      echo "Usage: $0 [--arch X64|AARCH64] [--log <path>]" \
-                     "| --list-apps | --list-apps-skipped | --check-inventory DIR | --budget"; exit 1 ;;
+                     "| --list-apps | --list-apps-skipped | --list-apps-mp | --check-inventory DIR | --budget | --pooled-budget"; exit 1 ;;
     esac
 done
 
@@ -42,7 +48,7 @@ done
 # the arch jobs, and a build here would be a third build racing the two it is
 # about to start -- the concurrent-build hazard axl-build.sh's per-tree lock
 # exists for.
-TEST_APPS=(AxlTestMem AxlTestString AxlTestIO AxlTestLog AxlTestData AxlTestUtil AxlTestLoop AxlTestSmbus AxlTestTask AxlTestNet AxlTestIpmi AxlTestPlatform AxlTestEvent AxlTestRuntime AxlTestXml AxlTestFsProvider AxlTestGfx AxlTestTruetype AxlTestPixmap AxlTestMath AxlTestInput AxlTestFileView AxlTestPieceTree AxlTestFind AxlTestDriver AxlTestCursor AxlTestCompositor AxlTestGfxRegion AxlTestCrypto AxlTestJose AxlTestNvme AxlTestAta AxlTestScsi AxlTestSmart AxlTestHii AxlTestAuth AxlTestFw AxlTestVterm AxlTest9p AxlTestJsonConformance AxlTestSsh AxlTestEd25519 AxlTestSshdBind AxlTestSshdConf AxlTestSshdSftp AxlTestPack AxlTestReplace AxlTestSshHostKey AxlTestSshHostKeyWeak)
+TEST_APPS=(AxlTestMem AxlTestString AxlTestIO AxlTestLog AxlTestData AxlTestUtil AxlTestLoop AxlTestSmbus AxlTestTask AxlTestNet AxlTestIpmi AxlTestPlatform AxlTestEvent AxlTestRuntime AxlTestXml AxlTestFsProvider AxlTestGfx AxlTestTruetype AxlTestPixmap AxlTestMath AxlTestInput AxlTestFileView AxlTestPieceTree AxlTestFind AxlTestDriver AxlTestCursor AxlTestCompositor AxlTestGfxRegion AxlTestCrypto AxlTestJose AxlTestNvme AxlTestAta AxlTestScsi AxlTestSmart AxlTestHii AxlTestAuth AxlTestFw AxlTestVterm AxlTest9p AxlTestJsonConformance AxlTestSsh AxlTestEd25519 AxlTestConsoleShare AxlTestSshdBind AxlTestSshdConf AxlTestSshdSftp AxlTestPack AxlTestReplace AxlTestSshHostKey AxlTestSshHostKeyWeak)
 # Tests deliberately NOT in the default run, each with a reason. The
 # guard below treats anything here as accounted-for.
 TEST_APPS_SKIP=(
@@ -52,6 +58,23 @@ TEST_APPS_SKIP=(
     # Run by test-json-corpus-qemu.sh, from the bucket that opts out.
     AxlTestJsonCorpus
 )
+
+# THE unit-mp PASS: binaries whose library code changes with the processor
+# count, run a SECOND time (each its own CTest test, unit-mp.<App>) on the
+# four-vCPU `unit_smp4` guest with TEST_SMP=4. On `unit` (one vCPU) the
+# MP-dependent code only ever takes its no-AP fallback:
+#   AxlTestTask      AxlTaskPool's AP workers and AxlAsync over them
+#                    (src/task/) -- work dispatched to, run on and reaped
+#                    from real APs, a full pool refusing, the queue draining
+#   AxlTestPlatform  axl_cpu_topology (src/util/axl-cpu.c) over
+#                    EFI_MP_SERVICES_PROTOCOL -- every processor counted and
+#                    filled, one BSP
+# Each asserts its count-dependent results against `--cpus=N` (the harness's
+# count, test_expected_cpus) and runs the same assertions on both guests, so
+# its count on unit_smp4 equals its count on unit (unit-mp.balance checks).
+# A binary belongs here when its assertions would DIFFER on four vCPUs; one
+# that merely runs there proves nothing the unit pass did not.
+TEST_APPS_MP=(AxlTestTask AxlTestPlatform)
 
 # GUEST time (setup is not graded; see test_timing_breakdown). Measured idle
 # (load 2-4, contention x1.00) at 14,235 assertions: x64 87.2, 83.6, 86.1 s;
@@ -64,10 +87,25 @@ TEST_APPS_SKIP=(
 # so on a busy box they can spend part of this margin without anything
 # having got slower.
 TEST_MAX_DURATION="${TEST_MAX_DURATION:-110}"
-# --budget: that number, for the pooled per-binary runs' ratchet
-# (lib/unit-ratchet.sh), which judges their sum against it -- one copy.
+# --budget: that number -- one copy.
 if [[ $LIST_APPS -eq 4 ]]; then
     echo "$TEST_MAX_DURATION"
+    exit 0
+fi
+# THE POOLED BUDGET: the per-binary runs (each its own CTest test on a leased
+# guest) are judged by their SUM of guest time (lib/unit-ratchet.sh), and
+# that sum carries what one boot does not -- ~50 binaries each starting,
+# entering its directory and printing its own leak verdict. Measured quiet
+# (contention x1.00) at 15,154 assertions, 2026-11-24: 114.7 and 117.1 s on
+# axlvmpool, 119.7 s on axlpool, against 97.3 s for the one boot of the same
+# binaries. 150 s is ~25% over the slowest, the margin 110 s had over the
+# one boot when it was set. Its own number, not 110 x a factor: the two
+# budgets move for different reasons. A handed TEST_MAX_DURATION (CI's slower
+# runner, verify's AXL_VERIFY_UNIT_BUDGET) still overrides both. Raise it
+# deliberately, in a commit that says why.
+TEST_POOLED_MAX_DURATION=150
+if [[ $LIST_APPS -eq 6 ]]; then
+    echo "$TEST_POOLED_MAX_DURATION"
     exit 0
 fi
 
@@ -80,6 +118,10 @@ fi
 # reason recorded two lines above it.
 if [[ $LIST_APPS -eq 2 ]]; then
     printf '%s\n' "${TEST_APPS_SKIP[@]}"
+    exit 0
+fi
+if [[ $LIST_APPS -eq 5 ]]; then
+    printf '%s\n' "${TEST_APPS_MP[@]}"
     exit 0
 fi
 
@@ -141,6 +183,18 @@ if [ -n "${TEST_APPS_ONLY:-}" ]; then
     read -r -a RUN_APPS <<< "$TEST_APPS_ONLY"
 else
     check_inventory "$NATIVE_DIR" || exit 1
+fi
+
+# TEST_SMP=N: the guest has N vCPUs (common-test.sh boots them, or holds the
+# lease's class to them), and every binary is TOLD so: `--cpus=N`. The
+# MP-sensitive binaries assert their processor-count-dependent results
+# against that number (test_expected_cpus, test/unit/axl-test.h), never
+# against what the library reports -- so a pass that lands on fewer vCPUs
+# than it asked for fails instead of passing on the no-AP fallback. Unset,
+# no argument: the binaries expect the unit class's one vCPU.
+APP_ARGS=""
+if [[ -n "${TEST_SMP:-}" ]]; then
+    APP_ARGS=" --cpus=$(_test_smp)" || exit 1
 fi
 
 for app in "${TEST_APPS[@]}"; do
@@ -288,7 +342,7 @@ if _test_pooled; then
         # disk's only name). The binaries reach it as fs0: from here.
         printf 'map FS21 FS0:\nmap -d FS0:\nmap FS0 %s:\nmap -d FS20:\nmap -d %s:\n' "$_rd" "$_rd"
         for app in "${RUN_APPS[@]}"; do
-            printf 'fs0:\ncd \\\n%s.efi\n' "$app"
+            printf 'fs0:\ncd \\\n%s.efi%s\n' "$app" "$APP_ARGS"
         done)
     # No way back to the share at the end: on AARCH64 the share IS fs0 before
     # the remap (it enumerates first), so its name now means the RAM disk and
@@ -321,12 +375,12 @@ else
         echo "cd \\"
         echo ""
         echo "connect -r"
-        echo "stall 1000000"
+        echo "sleep.efi 1"
         echo "ifconfig -s eth0 dhcp"
-        echo "stall 3000000"
+        echo "netinfo.efi wait"
         echo ""
         for app in "${RUN_APPS[@]}"; do
-            echo "$app.efi"
+            echo "$app.efi$APP_ARGS"
         done
         echo "reset -s"
     } | test_set_startup

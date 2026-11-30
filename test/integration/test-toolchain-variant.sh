@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=none needs=cmake,ninja est=20 cpu=2 local-only=0
+# test-meta: arch=none needs=cmake,ninja est=94 cpu=2 local-only=0
 # test-toolchain-variant.sh — AXL_TOOLCHAIN selects WHICH toolchain provides
 # the compiler and binutils, and says so when the answer is unusable.
 #
@@ -27,6 +27,8 @@
 #
 # Usage: ./test/integration/test-toolchain-variant.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,7 +40,7 @@ axl_use_pinned_cmake || exit 1
 
 WORK="$(mktemp -d)"
 cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 PASS=0
 FAIL=0
@@ -80,12 +82,12 @@ expect() {
     fi
     if [[ "$want" == "ok" && "$rc" -ne 0 ]]; then
         fail "$label (expected success, the configure exited $rc)"
-        printf '%s\n' "$out" | head -5 | sed 's/^/      /'
+        head -5 <<< "$out" | sed 's/^/      /'
         return
     fi
-    if [[ -n "$want_re" ]] && ! printf '%s\n' "$out" | grep -qE "$want_re"; then
+    if [[ -n "$want_re" ]] && ! grep -qE "$want_re" <<< "$out"; then
         fail "$label (output did not match /$want_re/)"
-        printf '%s\n' "$out" | head -5 | sed 's/^/      /'
+        head -5 <<< "$out" | sed 's/^/      /'
         return
     fi
     pass "$label"
@@ -129,7 +131,7 @@ if [[ "$host_rc" -ne 0 ]] && grep -qE '\bhost\b' <<<"$host_mk" \
     pass "the build refuses host by name, not as an unknown-variant typo"
 else
     fail "host refusal (rc=$host_rc)"
-    printf '%s\n' "$host_mk" | head -4 | sed 's/^/      /'
+    head -4 <<< "$host_mk" | sed 's/^/      /'
 fi
 expect "the host refusal says the SDK builds itself bare-metal" fail \
     "bare-metal" AXL_TOOLCHAIN=host
@@ -191,8 +193,8 @@ expect_reconf() {   # expect_reconf LABEL REGEX ENV...
     local label="$1" re="$2" out rc; shift 2
     out="$(reconf "$@")" && rc=0 || rc=$?
     # CMake wraps a message across lines: read it as one.
-    if [[ "$rc" -ne 0 ]] && tr -s '\n ' '  ' <<<"$out" | grep -qE "$re"; then pass "$label"
-    else fail "$label (rc=$rc)"; printf '%s\n' "$out" | { grep -m3 -E 'Error|configured' || true; } | sed 's/^/      /'; fi
+    if [[ "$rc" -ne 0 ]] && grep -qE "$re" <<< "$(tr -s '\n ' '  ' <<< "$out")"; then pass "$label"
+    else fail "$label (rc=$rc)"; { grep -m3 -E 'Error|configured' <<< "$out" || true; } | sed 's/^/      /'; fi
 }
 expect_reconf "a reconfigure naming another compiler is refused, with the way out" \
     "AXL_X64_GCC=$AXL_X64_GCC_DEFAULT, but this tree was configured with $WORK/bin/my-gcc.*cmake --fresh" \
@@ -209,7 +211,7 @@ if [[ "$check_one" == "$WORK/bin/my-gcc rc=0" ]]; then
     pass "an axl tree with one locator from the environment regenerates without it"
 else
     fail "an axl tree with one overridden locator: $check_one"
-    printf '%s\n' "$out" | { grep -m3 'Error\|configured' || true; } | sed 's/^/      /'
+    { grep -m3 'Error\|configured' <<< "$out" || true; } | sed 's/^/      /'
 fi
 # 3d. ...while a locator that came from the conf DEFAULT is held to it: a
 #     toolchain bump must not leave a tree half on the old one. Played on a
@@ -225,11 +227,11 @@ out="$(conf_cfg)" && rc=0 || rc=$?
 sed -i.bak "s|^AXL_X64_GCC_DEFAULT=.*|AXL_X64_GCC_DEFAULT=$WORK/bin/my-gcc|" "$CT/scripts/axl-toolchains.conf"
 rm -f "$CT/scripts/axl-toolchains.conf.bak"
 out="$(conf_cfg)" && rc=0 || rc=$?
-if [[ $rc -ne 0 ]] && tr -s '\n ' '  ' <<<"$out" | grep -qF "scripts/axl-toolchains.conf now names $WORK/bin/my-gcc for AXL_X64_GCC, but this tree was configured with $AXL_X64_GCC_DEFAULT"; then
+if [[ $rc -ne 0 ]] && grep -qF "scripts/axl-toolchains.conf now names $WORK/bin/my-gcc for AXL_X64_GCC, but this tree was configured with $AXL_X64_GCC_DEFAULT" <<< "$(tr -s '\n ' '  ' <<< "$out")"; then
     pass "a conf default that moved is refused, naming both"
 else
     fail "a moved conf default (rc=$rc)"
-    printf '%s\n' "$out" | { grep -m3 'Error\|configured' || true; } | sed 's/^/      /'
+    { grep -m3 'Error\|configured' <<< "$out" || true; } | sed 's/^/      /'
 fi
 
 # 3e. newlib's struct mallinfo, PROBED from the toolchain's libc.a: a
@@ -319,7 +321,7 @@ fi
 # configure error about a variable that was knowably unset beforehand.
 if grep -q "Building (" <<<"$out"; then
     fail "install.sh started a build before refusing"
-    printf '%s\n' "$out" | grep -n "Building (" | head -2 | sed 's/^/      /'
+    grep -m2 -n "Building (" <<< "$out" | sed 's/^/      /'
 else
     pass "install.sh refuses before starting a build"
 fi
@@ -369,7 +371,7 @@ out="$(cd "$PROJECT_DIR" && AXL_TOOLCHAIN=auto AXL_X64_GCC=/nonexistent/gcc \
         && rc=0 || rc=$?
 if grep -q "is not a toolchain variant" <<<"$out"; then
     fail "install.sh rejects auto as an unknown variant (rc=$rc)"
-    printf '%s\n' "$out" | grep -m2 "not a toolchain variant" | sed 's/^/      /'
+    grep -m2 "not a toolchain variant" <<< "$out" | sed 's/^/      /'
 else
     pass "install.sh accepts auto"
 fi
@@ -394,7 +396,7 @@ if [[ "$rc" -ne 0 ]] && grep -qE "\baxl\b" <<<"$out" \
                      && grep -qE "\bcross\b" <<<"$out"; then
     pass "axl-cc refuses an unknown variant, naming both"
 else
-    fail "axl-cc unknown variant (rc=$rc)"; printf '%s\n' "$out" | head -4 | sed 's/^/      /'
+    fail "axl-cc unknown variant (rc=$rc)"; head -4 <<< "$out" | sed 's/^/      /'
 fi
 
 out="$(AXL_TOOLCHAIN=cross AXL_X64_GCC= AXL_X64_GXX= AXL_X64_BINUTILS_PREFIX= \
@@ -402,7 +404,7 @@ out="$(AXL_TOOLCHAIN=cross AXL_X64_GCC= AXL_X64_GXX= AXL_X64_BINUTILS_PREFIX= \
 if [[ "$rc" -ne 0 ]] && grep -q "AXL_X64_GCC" <<<"$out"; then
     pass "axl-cc refuses cross with no locator, naming the variable"
 else
-    fail "axl-cc cross-without-locator (rc=$rc)"; printf '%s\n' "$out" | head -4 | sed 's/^/      /'
+    fail "axl-cc cross-without-locator (rc=$rc)"; head -4 <<< "$out" | sed 's/^/      /'
 fi
 
 # ...and does not send them to the installer, for the same reason the CMake
@@ -410,7 +412,7 @@ fi
 # themselves.
 if grep -qE "axl-install-toolchain|install-toolchain\.sh" <<<"$out"; then
     fail "axl-cc tells a 'cross' user to run the installer"
-    printf '%s\n' "$out" | head -6 | sed 's/^/      /'
+    head -6 <<< "$out" | sed 's/^/      /'
 else
     pass "axl-cc does not tell a 'cross' user to run the installer"
 fi

@@ -48,7 +48,13 @@ typedef struct AxlCancellable AxlCancellable;
  *   connections' pending deferred closes — so the bound port is immediately
  *   reusable with **no event-loop pumping**. For an in-place server upgrade /
  *   port hand-off where the connections are being discarded anyway. The peer
- *   sees a connection reset.
+ *   sees a connection reset. It does not wait: like lwIP's `tcp_abort` or a
+ *   Linux close with `SO_LINGER{0}`, the socket is released at once, so a
+ *   server can reset many connections from its own callbacks without
+ *   stalling its loop. A firmware that has still not completed the close
+ *   token once the socket is released keeps the close's small context --
+ *   abandoned to it rather than freed under it, and logged at ERROR in the
+ *   `tcp` domain.
  */
 typedef enum {
     AXL_TEARDOWN_GRACEFUL = 0,   ///< orderly FIN close (default)
@@ -570,7 +576,11 @@ axl_tcp_accept_async(
  * fires with (sock, AXL_CANCELLED, data) — the sock is still a
  * valid connected TCP socket, and the caller can start another
  * recv or send, or close it. Contrast with connect, which destroys
- * the sock on cancel.
+ * the sock on cancel. Cancel is terminal for the receive even when it
+ * lands while the receive's own callback is still running (the callback
+ * cancelled, or waited in a nested loop): `AXL_CANCELLED` is delivered
+ * then, and the running callback's `true` no longer re-arms it. A receive
+ * the callback armed itself with `axl_tcp_recv_async` is not affected.
  *
  * **A failed call leaves the receive's callback, buffer and loop as they
  * were.** Once the arguments are accepted (valid, and the socket not

@@ -84,9 +84,12 @@ QEMU_TIMEOUT=25
 # explicitly rather than reuse build_qemu_base_cmd, which enables KVM
 # when /dev/kvm is usable.
 #
-# x64: -cpu max is required — the default qemu64 cannot boot this OVMF
-# under TCG (it exits instantly with no output); max exposes the CPU
-# features the firmware needs. aa64 boots fine on cortex-a57 under TCG.
+# x64: -cpu max. It was REQUIRED with axl-firmware edk2-stable202611-r1,
+# whose X64 images were built for x86-64-v3 (BMI1/BMI2/MOVBE/LZCNT): the
+# default qemu64 lacks those, and the firmware died with no output. From r2
+# the images are baseline x86-64 and qemu64 boots them under TCG too
+# (docs/AXL-Firmware.md); max is kept, not needed. aa64 boots fine on
+# cortex-a57 under TCG.
 # FW_CODE / TEST_NVRAM / TEST_QEMU_BIN are set by test_setup.
 build_crash_qemu_cmd() {
     CRASH_QEMU_CMD=("$TEST_QEMU_BIN")
@@ -112,7 +115,7 @@ run_boot() {
     local rc=0 pid
     # Backgrounded and waited, so the boot reading has a pid to watch.
     test_timing_begin
-    timeout "$QEMU_TIMEOUT" "${CRASH_QEMU_CMD[@]}" > "$1" 2>&1 < /dev/null &
+    timeout "$QEMU_TIMEOUT" ${TEST_QEMU_NAMED[@]+"${TEST_QEMU_NAMED[@]}"} "${CRASH_QEMU_CMD[@]}" > "$1" 2>&1 < /dev/null &
     pid=$!
     test_timing_watch "$pid" "$1"
     wait "$pid" || rc=$?

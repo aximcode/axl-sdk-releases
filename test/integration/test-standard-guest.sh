@@ -43,7 +43,7 @@ export TEST_SKIP_RATCHET=1
 echo "=== One standard guest from both launchers ==="
 echo ""
 
-WORK="$(mktemp -d -t axl-stdguest.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-stdguest.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 EFI="$WORK/probe.efi"
 printf 'MZ' > "$EFI"   # staged, never run
 # The stub QEMU: records the argv it was started with, one token per line.
@@ -186,7 +186,7 @@ if [[ "$hand" == *"-M"* ]] && ! grep -qE '^-(net|netdev|nic)$' <<< "$hand"; then
     test_host_pass "a hand-built TEST_QEMU_CMD launches with no NIC added"
 else
     test_host_fail "a hand-built TEST_QEMU_CMD launches with no NIC added"
-    printf '%s\n' "$hand" | sed 's/^/      /' | head -8
+    head -8 <<< "$hand" | sed 's/^/      /'
 fi
 
 echo ""

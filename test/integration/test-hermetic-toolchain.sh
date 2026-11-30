@@ -49,7 +49,7 @@ if ! cmp -s "$PROJECT_DIR/scripts/axl-cc" "$AXL_CC"; then
     exit 2
 fi
 
-WORK="$(mktemp -d -t axl-hermetic.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-hermetic.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
@@ -94,7 +94,7 @@ if [[ "$rc" -eq 0 ]]; then
     pass "builds with no host toolchain on PATH (rc=0)"
 else
     fail "build FAILED without a host toolchain (rc=$rc)"
-    printf '%s\n' "$out" | head -6 | sed 's/^/      /'
+    head -6 <<< "$out" | sed 's/^/      /'
 fi
 [[ -s "$WORK/app.efi" ]] && pass "produced a non-empty .efi" \
                          || fail "no .efi was produced"
@@ -113,7 +113,7 @@ echo "=== 4. a plain (full-runtime) build is hermetic as well ==="
 out="$(PATH="$SHIM:$PATH" "$AXL_CC" "$WORK/app.c" -o "$WORK/full.efi" 2>&1)"
 rc=$?
 [[ "$rc" -eq 0 ]] && pass "plain build succeeds with no host toolchain (rc=0)" \
-                  || { fail "plain build FAILED (rc=$rc)"; printf '%s\n' "$out" | head -5 | sed 's/^/      /'; }
+                  || { fail "plain build FAILED (rc=$rc)"; head -5 <<< "$out" | sed 's/^/      /'; }
 [[ -s "$CALLS" ]] && { fail "plain build touched the host toolchain"; sort -u "$CALLS" | head -4 | sed 's/^/      /'; } \
                   || pass "plain build made zero host toolchain invocations"
 

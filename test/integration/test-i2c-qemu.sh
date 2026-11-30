@@ -1,9 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=9 local-only=1 builds=smbus-hc-shim guest=none
-# guest=none: not converted yet (pool design §6.7 step 8 item 9): its SMBus
-#   EEPROM is backed by test/data/spd-ddr4-micron-8gb.bin, named by absolute
-#   path (memory-backend-file mem-path=$PROJECT_DIR/...); classes.toml has no
-#   tree-relative path form, and the pool keys no class on a mem-path file.
+# test-meta: arch=x64 needs= est=9 local-only=1 builds=smbus-hc-shim guest=spd_eeprom
 # test-i2c-qemu.sh — exercise tools/i2c.efi against a canned SMBus
 # EEPROM (SPD blob at 0x50) under QEMU's ICH9 SMBus + SmbusHcShim.
 #
@@ -50,30 +46,9 @@ fi
 test_add_efi "$NATIVE_DIR/tools/i2c.efi"
 test_add_efi "$NATIVE_DIR/SmbusHcShim.efi"
 
-{
-    echo "@echo -off"
-    echo "fs0:"
-    echo "cd \\"
-    echo "load SmbusHcShim.efi"
-    echo "echo === LIST ==="
-    echo "i2c.efi list"
-    echo "echo === PROBE ==="
-    # --read uses byte-data read at register 0; QEMU's smbus-eeprom
-    # device does not implement SMBus Receive Byte, so AUTO mode
-    # would NACK every address in 0x50..0x5F. Force --read to
-    # exercise byte-data path which the fixture supports.
-    echo "i2c.efi probe --read 0"
-    echo "echo === GET ONE ==="
-    echo "i2c.efi get 0 0x50 0x02"
-    echo "echo === GET RANGE ==="
-    echo "i2c.efi get 0 0x50 0x00 16"
-    echo "echo === DUMP ==="
-    echo "i2c.efi dump 0 0x50"
-    echo "echo === SET REFUSED ==="
-    echo "i2c.efi set 0 0x50 0x00 0xAA"
-    echo "echo === DONE ==="
-    echo "reset -s"
-} | test_set_startup
+# Its commands are in test-i2c-qemu.nsh (booted, test_use_nsh
+# appends the reset -s that powers the guest off).
+test_use_nsh
 
 test_build_image
 test_build_qemu_cmd

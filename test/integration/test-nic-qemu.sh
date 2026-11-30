@@ -15,6 +15,8 @@
 #
 # Usage: ./test/integration/test-nic-qemu.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,7 +29,7 @@ EFI="$("$PROJECT_DIR/scripts/build-prefix.sh" --abs x64)/tools/netinfo.efi"
 WORK="$(mktemp -d)"
 LOG="$WORK/serial.log"
 cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 # --net gives a virtio-net-pci NIC that OVMF binds via its built-in
 # VirtioNetDxe; -v makes netinfo print the driver + bus columns.

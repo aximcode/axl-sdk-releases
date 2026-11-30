@@ -195,7 +195,7 @@ if wants unused-ssh-N; then
     un_port=$(accepted_port "$m2" publickey root)
     un_dt=$(awk -v a="$un_t0" -v b="$un_t1" 'BEGIN { printf "%.1f", b - a }')
     tr -d '\r' < "$TEST_TMPDIR/ssh-unusedN.log" > "$TEST_TMPDIR/unusedN.clean"
-    un_close=$(tr -d '\r' < "$TEST_TMPDIR/unusedN.err" | head -1)
+    un_close=$(head -1 "$TEST_TMPDIR/unusedN.err"); un_close=${un_close//$'\r'/}
     echo "  unused-ssh-N: ssh -N rc $un_rc after ${un_dt}s; port ${un_port:-?}; close line: ${un_close:-<none>}"
     check "unused-ssh-N PRECONDITION: 15 holders each started a session ($un_open)" \
         test "$un_open" = 15

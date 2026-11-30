@@ -28,6 +28,8 @@
 #
 # Host-only. Usage: ./test/integration/test-axl-build-lock.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,7 +38,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # shellcheck source=lib/cmake-stub.sh
 source "$SCRIPT_DIR/lib/cmake-stub.sh"
 WORK="$(mktemp -d -t axl-buildlock.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 REPO="$WORK/repo"
 mkdir -p "$REPO/scripts" "$REPO/build/x64-debug" "$REPO/build/aa64-debug" "$WORK/bin"
 # Both copies named through variables: check-test-meta reads a line with
@@ -130,6 +132,39 @@ check "a call to build waits while the tree is locked (control)" "$?" "124"
 check "...and never reached the build (control)" "$(grep -c '^start ' "$LOG")" "0"
 exec {held}>&-
 unset AXL_PREBUILT_MANIFEST
+
+echo "=== a wait for the lock is recorded in the test's log ==="
+# A test that sends the build's output to /dev/null hid the "waiting" line,
+# and with it any minutes spent queued. The wait is also appended to the
+# test's TIMING log (AXL_TEST_TIMING_LOG, which the runner sets to the
+# test's own log), whatever the test did with stderr.
+export AXL_TEST_TIMING_LOG="$WORK/timing.log"
+: > "$AXL_TEST_TIMING_LOG"
+exec {held}>"$REPO/build/x64-debug.axl-build.lock"
+flock "$held"
+# {held}>&-: the call must not inherit the held lock's descriptor, or it
+# would hold the lock it waits for.
+"$BUILD_SH" ARCH=x64 tools > /dev/null 2> "$WORK/waiter.err" {held}>&- &
+waiter=$!
+# Held for 1 s from the moment the call SAYS it is waiting -- not from its
+# start, whose own startup a loaded host can stretch past the second.
+for _ in $(seq 100); do
+    grep -q 'waiting for another build' "$WORK/waiter.err" 2>/dev/null && break
+    sleep 0.1
+done
+sleep 1
+exec {held}>&-
+wait "$waiter"
+check "a call that waited records how long, in the test's log" \
+      "$(sed -E 's/[0-9]+\.[0-9]{3}/S/' "$AXL_TEST_TIMING_LOG")" \
+      "axl-build.sh: waited S s for another build in build/x64-debug"
+check "...and the wait it records is the real one (at least the 1 s held)" \
+      "$(awk '{ print ($3 >= 1.0) ? "yes" : "no: " $3 }' "$AXL_TEST_TIMING_LOG")" "yes"
+# Control: a call that never waited records nothing.
+: > "$AXL_TEST_TIMING_LOG"
+"$BUILD_SH" ARCH=x64 tools > /dev/null 2>&1
+check "a call that did not wait records nothing (control)" "$(wc -c < "$AXL_TEST_TIMING_LOG")" "0"
+unset AXL_TEST_TIMING_LOG
 
 echo ""
 echo "axl-build-lock: $PASS passed, $FAIL failed"

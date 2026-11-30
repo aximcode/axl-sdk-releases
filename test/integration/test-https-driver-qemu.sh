@@ -71,7 +71,7 @@ CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "HTTPS GET /api/version returns 200 (handshake completed under driver loop)" \
                        || fail "HTTPS GET (got '$CODE' — handshake likely stalled)"
-echo "$BODY" | grep -q '"version"' && pass "HTTPS response body intact" || fail "HTTPS missing version"
+grep -q '"version"' <<< "$BODY" && pass "HTTPS response body intact" || fail "HTTPS missing version"
 
 # A second request proves the loop keeps serving (not a one-shot fluke).
 RESP=$(test_curl "${CURL_OPTS[@]}" -w "\n%{http_code}" "${BASE_URL}/plain" || true)

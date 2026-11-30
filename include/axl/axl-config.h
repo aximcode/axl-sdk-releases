@@ -32,6 +32,7 @@ extern "C" {
 
 /// Value type of a config option (AxlConfigDesc::type).
 typedef enum {
+    AXL_CFG_NONE   = 0,  ///< no type: a table's zero-filled terminator (`{ 0 }`, key NULL)
     AXL_CFG_BOOL   = 1,  ///< "true"/"false"/"1"/"0"
     AXL_CFG_INT    = 2,  ///< signed integer
     AXL_CFG_UINT   = 3,  ///< unsigned integer

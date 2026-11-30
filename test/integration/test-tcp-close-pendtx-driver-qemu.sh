@@ -149,7 +149,7 @@ echo "------------------------"
 
 # Informational: on RED the loop wedges on the FIRST close, so later connects
 # hang — the authoritative check is the post-close GET below.
-echo "$WS_RESULT" | grep -qE "WS_ATTEMPTS_OK|CONN_._ERROR" \
+grep -qE "WS_ATTEMPTS_OK|CONN_._ERROR" <<< "$WS_RESULT" \
     && echo "  INFO: WS client phase ran" \
     || echo "  INFO: WS client produced no summary"
 

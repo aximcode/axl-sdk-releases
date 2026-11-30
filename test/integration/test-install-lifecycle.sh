@@ -44,7 +44,7 @@ WORK="$(mktemp -d)"
 # shellcheck source=/dev/null
 source "$(dirname "$0")/lib/podman-run.sh"
 podman_owned_init
-trap 'podman_owned_cleanup; rm -rf "$WORK"' EXIT
+axl_trap_exit 'podman_owned_cleanup; rm -rf "$WORK"'
 
 # shellcheck source=/dev/null
 source "$(dirname "$0")/release-fixture.sh"
@@ -803,10 +803,10 @@ axl update --base-url "file:///rel/'"$V3"'" > /tmp/8i.log 2>&1; u8i=$?
 # THE ANNOUNCEMENT, exact and x64-ONLY. A silent multi-megabyte download is its
 # own defect; and "x64" rather than "all" IS the per-arch rule holding.
 #
-# IT COMES FROM install.sh, not from `axl update`: main() returns at
-# already_installed() before maybe_toolchain(), so a line printed by the caller
-# promised a download on an already-current update and then did nothing. Step
-# 8j is that case.
+# IT COMES FROM install.sh, not from `axl update`: on an already-current SDK
+# install.sh skips maybe_toolchain() when axl-install-toolchain --check says the
+# toolchain is in place, so a line printed by the caller promised a download on
+# an already-current update and then did nothing. Step 8j is that case.
 if grep -q "^  installing the x64 cross toolchain (uses sudo for /opt;$" /tmp/8i.log; then
     ok "it names the arch it is installing, and names only x64"
 else
@@ -1178,15 +1178,16 @@ rm -rf "/opt/axl-fixture-aa64-'"$V1"'" "/opt/axl-fixture-aa64-'"$V3"'"
 
 echo "--- 8j. an ALREADY-CURRENT update announces no download, because it does none"
 # THE MOST COMMON INVOCATION OF THE VERB, and the one the first version of this
-# feature got wrong. install.sh main() returns at already_installed() BEFORE it
-# reaches maybe_toolchain(), so an announce printed by `axl update` just before
-# exec-ing the installer promised "may download ~55-96 MB" and then did
-# nothing -- 21a.6-s own guarantee inverted. Neither 8h nor 8i can see it: both
-# perform a real install.
+# feature got wrong. On an already-current SDK install.sh main() asks
+# axl-install-toolchain --check and skips maybe_toolchain() when the toolchain
+# is in place, so an announce printed by `axl update` just before exec-ing the
+# installer promised "may download ~55-96 MB" and then did nothing -- 21a.6-s
+# own guarantee inverted. Neither 8h nor 8i can see it: both perform a real
+# install.
 #
 # The state here is 8ic-s: SDK current at '"$V3"', x64 toolchain installed, and
-# AXL_TOOLCHAIN unset -- so the ONLY reason nothing is announced is that
-# already_installed() returned before the toolchain step.
+# AXL_TOOLCHAIN unset -- so the ONLY reason nothing is announced is that the
+# SDK is current and --check found x64 in place, so the step was skipped.
 # CONTROL, and 8j was the one step without it: the negative below is equally
 # satisfied by there having been nothing to carry. Assert x64 IS detected
 # installed under the CURRENT manifest, so the silence means what it claims.

@@ -110,7 +110,7 @@ echo "=== AxlSsh userauth (publickey + password) vs $(ssh -V 2>&1) ($TEST_ARCH) 
 test_build_qemu_cmd
 test_add_port_forward "$HOST_PORT" "$GUEST_PORT"
 test_run_background
-trap 'test_cleanup' EXIT
+axl_trap_exit 'test_cleanup'
 
 echo "  QEMU PID: $TEST_QEMU_PID, host :$HOST_PORT -> guest :$GUEST_PORT"
 
@@ -250,13 +250,21 @@ fi
 # is written before the send it describes, so by the time the peer has read
 # its replies the lines are in the log -- and the next connection starts after
 # the second mark. See the checks after the ssh(1) runs.
-TX_MARK_BURST0=$(wc -l < "$TEST_LOG")
+#
+# A MARK IS A CLEAN-LOG LINE COUNT, because the slices are cut from the clean
+# log. A raw-log count does not address the same line there: test_clean_log
+# DELETES the startup sentinel line, which a booted guest's console carries
+# and a pooled one's does not -- so raw marks cut every booted slice one line
+# late, and the first send read as the second. ssh-session and ssh-rekey take
+# their marks the same way.
+mark() { test_clean_log; wc -l < "$TEST_CLEAN_LOG" | tr -d ' '; }
+TX_MARK_BURST0=$(mark)
 PEER_BURST_RC=0
 PEER_BURST=$(timeout 60 python3 "$PEER" login 127.0.0.1 "$HOST_PORT" \
                  --user pwuser --password "$PW_OK" \
                  --script "burst:50:90:$X11_OPEN_HEX,expectn:50:92" 2>&1) \
     || PEER_BURST_RC=$?
-TX_MARK_BURST1=$(wc -l < "$TEST_LOG")
+TX_MARK_BURST1=$(mark)
 check "peer: a 50-packet burst draws 50 CHANNEL_OPEN_FAILUREs (rc=$PEER_BURST_RC)" \
     test "$PEER_BURST" = $'peer: authenticated\npeer: sent burst 50 x 90 seqs=2..51\npeer: got 50 x 92' \
          -a "$PEER_BURST_RC" = 0
@@ -284,9 +292,9 @@ GOOD_LOG="$TEST_TMPDIR/ssh-good.log"
 BAD_LOG="$TEST_TMPDIR/ssh-bad.log"
 SEQ_LOG="$TEST_TMPDIR/ssh-seq.log"
 
-TX_MARK_GOOD0=$(wc -l < "$TEST_LOG")
+TX_MARK_GOOD0=$(mark)
 run_ssh "$GOOD_LOG" -i "$TEST_TMPDIR/good"
-TX_MARK_GOOD1=$(wc -l < "$TEST_LOG")
+TX_MARK_GOOD1=$(mark)
 run_ssh "$BAD_LOG"  -i "$TEST_TMPDIR/bad"
 run_ssh "$SEQ_LOG"  -i "$TEST_TMPDIR/bad" -i "$TEST_TMPDIR/good"
 
@@ -827,9 +835,7 @@ check "audit log: eleven refused attempts, at most 3 INFO lines (got ${n_audit_f
 # shape and only the text after it is compared exactly.
 TX_RE='^[0-9:.]+ \[DEBUG\] ssh:[A-Za-z_]+:[0-9]+: tx: [0-9]+ frames, [0-9]+ bytes$'
 # tx_tail: the `tx:` lines of its input, reduced to their pinned tail.
-# tx_lines: the same for clean-log lines (FROM, TO]. Line numbers survive
-# test_clean_log (it edits within lines and deletes only '\r'), so a mark
-# taken on $TEST_LOG addresses the same line here.
+# tx_lines: the same for clean-log lines (FROM, TO], both marks from mark().
 tx_tail() {
     { grep -aE "$TX_RE" || true; } \
         | sed -E 's/^.*: (tx: [0-9]+ frames, [0-9]+ bytes)$/\1/'

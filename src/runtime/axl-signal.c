@@ -17,6 +17,7 @@
 #include <stddef.h>
 
 #include "../backend/axl-backend.h"
+#include "axl-atexit-internal.h"
 #include "axl-runtime-internal.h"
 #include "axl-signal-internal.h"
 #include <axl/axl-signal.h>
@@ -35,6 +36,7 @@ AXL_LOG_DOMAIN("signal");
 
 volatile bool           g_axl_interrupted;
 static AxlSignalHandler g_handler;
+static bool             g_reraise;   /* axl_signal_reraise(): hand the break back */
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -58,6 +60,12 @@ axl_interrupted(void)
     return g_axl_interrupted;
 }
 
+void
+axl_signal_reraise(void)
+{
+    g_reraise = true;
+}
+
 AXL_NORETURN void
 axl_exit(int rc)
 {
@@ -71,6 +79,7 @@ axl_exit(int rc)
     _axl_cleanup_note_exit(rc);
     _axl_cleanup();
     _axl_cleanup_finish_exit();
+    _axl_signal_return_break();
     axl_backend_boot_exit(rc);
 }
 
@@ -113,4 +122,33 @@ bool
 _axl_signal_has_handler(void)
 {
     return g_handler != NULL;
+}
+
+void
+_axl_signal_return_break(void)
+{
+    /* Observing a Ctrl-C read the Shell's ExecutionBreak event, and reading
+     * consumes it -- so the script runner, which checks that event after
+     * each line, would never see the break, and a script running this
+     * program (a loop of AXL tools, say) would go on as if no Ctrl-C had
+     * come. Signal it again so the script stops, as for any Shell command;
+     * the interactive Shell clears it before each command it reads.
+     *
+     * Which programs hand it back is bash's rule (its "wait and cooperative
+     * exit"): an interrupted one with no handler always does -- the break is
+     * what ended it; one with a handler only when it said the interrupt ended
+     * it (axl_signal_reraise, the analogue of re-raising SIGINT on itself),
+     * whatever its exit code. A handler that dealt with the interrupt -- a
+     * tool whose exit 1 means "cancelled", a script branching on it -- lets
+     * the script go on.
+     *
+     * Not from a driver image: resident code does not own the Shell's break.
+     * A program that uses Ctrl+C for something else (its loop does not
+     * intercept the break) is not marked interrupted by the loop. */
+    if (_axl_atexit_is_driver_image()) {
+        return;
+    }
+    if (g_reraise || (g_axl_interrupted && g_handler == NULL)) {
+        axl_backend_shell_break_raise();
+    }
 }

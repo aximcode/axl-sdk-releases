@@ -42,12 +42,13 @@
  */
 
 #include <axl.h>
+#include <uefi/axl-uefi.h>
 
-/* UEFI scan code for Esc (EFI_INPUT_KEY.ScanCode); used as the quit key. */
-#define SCAN_ESC 0x17
+/* The quit key is Esc: SCAN_ESC (0x17), from the UEFI headers. */
 
 static uint64_t opt_debounce_ms = 0;   /* drop a same-key repeat within this window */
 static uint64_t opt_throttle_ms = 0;   /* sleep after each key (mimic a heavy loop)  */
+static uint64_t opt_stall_ms    = 0;   /* gBS->Stall after each key: EDK2 edit's pass */
 
 /* Render a UCS-2 char as a printable 'c' or a 0xNNNN hex escape. */
 static const char *
@@ -76,6 +77,8 @@ main(int argc, char **argv)
             opt_debounce_ms = parse_ms(argv[++i]);
         } else if (axl_strcmp(argv[i], "--throttle") == 0 && i + 1 < argc) {
             opt_throttle_ms = parse_ms(argv[++i]);
+        } else if (axl_strcmp(argv[i], "--stall") == 0 && i + 1 < argc) {
+            opt_stall_ms = parse_ms(argv[++i]);
         } else if (axl_strcmp(argv[i], "--help") == 0
                    || axl_strcmp(argv[i], "-h") == 0) {
             axl_printf(
@@ -151,6 +154,9 @@ main(int argc, char **argv)
 
         if (opt_throttle_ms != 0) {
             axl_msleep(opt_throttle_ms);
+        }
+        if (opt_stall_ms != 0) {
+            gBS->Stall(opt_stall_ms * 1000);   /* reads no key: EDK2 edit's per-pass Stall */
         }
     }
 

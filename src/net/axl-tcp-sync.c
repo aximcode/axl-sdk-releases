@@ -22,6 +22,7 @@
 #include "axl-net-internal.h"
 #include "axl-tcp-internal.h"
 #include "../loop/axl-loop-internal.h"   /* _axl_loop_has_source */
+#include "../mem/axl-mem-internal.h"     /* _axl_mem_abandon */
 
 AXL_LOG_DOMAIN("tcp");
 
@@ -34,11 +35,6 @@ bool _axl_loop_in_callback(void);
 /* 10 ms Poll cadence between close-completion checks — matches the Tier-4
    per-protocol wait helpers (axl-net-wait.c). */
 #define AXL_TCP_CLOSE_POLL_US  AXL_NET_POLL_TICK_US
-
-/* Inline wait cap for an ABORTIVE close. A RST completes with no TIME_WAIT, so
-   the completion event signals almost immediately; this only bounds a wedged
-   firmware. Shorter than the graceful cap below. */
-#define AXL_TCP_ABORT_WAIT_US  (1000ULL * 1000ULL)
 
 /* Wait cap for a GRACEFUL close with no loop to defer to. The wait normally
    ends a round trip after the FIN (close_wire_done); this bounds a peer that
@@ -126,6 +122,9 @@ typedef struct AxlTcpCloseCtx {
     uint64_t                     reg_listener_id;
     struct AxlTcpCloseCtx        *reg_prev;
     struct AxlTcpCloseCtx        *reg_next;
+    /* Close() accepted &close_token: from here the firmware owes it a
+       completion, and finalize_close_ctx must see one before freeing it. */
+    bool                          token_parked;
 } AxlTcpCloseCtx;
 
 /* Monotonic listener id source (single-threaded UEFI, no lock). 0 is reserved
@@ -920,22 +919,48 @@ finalize_sock(AxlTcp *sock)
     return released;
 }
 
+/* Whether the firmware still owes @p ctx's parked close token its
+   completion. Asked AFTER the socket is released, which completes a parked
+   token on any firmware that follows the spec: Configure(NULL) aborts it
+   (SockConnFlush) and DestroyChild frees the socket that held it.
+
+   A completion writes the token's Status and then signals its event
+   (EDK2's SIGNAL_TOKEN). The event alone cannot say it happened: every wait
+   that saw it signalled -- the loop's sweeper, close_wait_inline,
+   _axl_tcp_wait -- CONSUMED the signal with CheckEvent. So the token is
+   owed only while BOTH say so: Status still the EFI_NOT_READY placed before
+   Close(), and the event not signalled now. */
+static bool
+close_token_owed(AxlTcpCloseCtx *ctx)
+{
+    if (!ctx->token_parked || ctx->close_token.CompletionToken.Event == NULL) {
+        return false;
+    }
+    return ctx->close_token.CompletionToken.Status == EFI_NOT_READY
+           && axl_backend_event_check(
+                  (AxlEventHandle)ctx->close_token.CompletionToken.Event) > 0;
+}
+
 static void
 finalize_close_ctx(AxlTcpCloseCtx *ctx)
 {
     /* Drop from the deferred-close registry first (no-op for a sync-path ctx
        that was never linked). Idempotent — a ctx is finalized exactly once. */
     deferred_close_unlink(ctx);
-    if (!finalize_sock(ctx->sock)
-        && ctx->close_token.CompletionToken.Event != NULL
-        && axl_backend_event_check(
-               (AxlEventHandle)ctx->close_token.CompletionToken.Event) > 0) {
-        /* The firmware released nothing and never signalled the token: it may
-           still hold &ctx->close_token (a sync close finalizes before the
-           close completes). Leak ctx and its event rather than hand the
-           firmware freed memory -- the same trade as finalize_sock's. */
-        axl_error("close: firmware release failed with the close pending; "
-                  "leaking its %zu-byte context", sizeof(*ctx));
+    bool released = finalize_sock(ctx->sock);
+    if (close_token_owed(ctx)) {
+        /* The firmware may still write &ctx->close_token -- it never
+           completed it, even though the release should have. Freeing ctx
+           would hand it freed memory, so ctx and its event are left to it:
+           a bounded, logged leak beats a use-after-free (finalize_sock makes
+           the same trade for a transmit). Abandoned rather than merely
+           leaked, so the teardown leak report does not pin a firmware's
+           defect on this image; this line is how it is seen. */
+        axl_error("close: the firmware never completed the close token %s; "
+                  "abandoning its context to the firmware",
+                  released ? "after releasing the socket"
+                           : "and the socket release failed");
+        _axl_mem_abandon(ctx);
         return;
     }
     if (ctx->close_token.CompletionToken.Event != NULL) {
@@ -1329,6 +1354,15 @@ tcp_close_impl(AxlTcp *sock, bool abortive)
         axl_loop_remove_source(sock->recv_loop, sock->recv_cancel_source);
         sock->recv_cancel_source = 0;
     }
+    /* Closed from inside a receive callback: that receive's sources are off
+       recv_source but still in the loop, and the event closed below is one
+       of them (AxlTcpRecvFrame). */
+    for (AxlTcpRecvFrame *f = sock->recv_frame; f != NULL; f = f->prev) {
+        axl_loop_remove_source(f->loop, f->recv_src);
+        axl_loop_remove_source(f->loop, f->cancel_src);
+        f->closed = true;
+    }
+    sock->recv_frame = NULL;
     if (sock->tcp4 != NULL && sock->rx_token.CompletionToken.Event != NULL) {
         axl_efi_call(sock->tcp4->Cancel, 2, sock->tcp4,
                      &sock->rx_token.CompletionToken);
@@ -1439,6 +1473,9 @@ tcp_close_impl(AxlTcp *sock, bool abortive)
     ctx->wire.tcp4                         = sock->tcp4;
     ctx->close_token.CompletionToken.Event = close_event;
     ctx->close_token.AbortOnClose          = abortive;
+    /* Not a status any completion writes: close_token_owed reads the token
+       as still owed while it is unchanged. */
+    ctx->close_token.CompletionToken.Status = EFI_NOT_READY;
 
     EFI_STATUS status = axl_efi_call(sock->tcp4->Close, 2,
                                      sock->tcp4, &ctx->close_token);
@@ -1448,35 +1485,51 @@ tcp_close_impl(AxlTcp *sock, bool abortive)
         finalize_close_ctx(ctx);
         return;
     }
+    ctx->token_parked = true;
+
+    if (abortive && _axl_tcp_test_point("abort-unsignalled")) {
+        /* Test only: make this a firmware that completed nothing inside
+           Close() -- the token's signal consumed, its Status put back. Safe
+           on EDK2: the completion already dropped the token from the socket
+           (SockConnClosed), so the release below never writes it again,
+           and close_token_owed then finds it owed exactly as it would on a
+           firmware that broke the spec. */
+        axl_backend_event_check((AxlEventHandle)close_event);
+        ctx->close_token.CompletionToken.Status = EFI_NOT_READY;
+    }
 
     if (abortive) {
-        /* Abortive teardown: the RST completes with no TIME_WAIT, so finalize
-           synchronously and loop-free, then return with the port released.
-           close_wait_inline nests no loop and dispatches no sources, so this is
-           safe at a raised TPL and leaves no deferred close-event source on any
-           loop. Configure(NULL) in finalize is safe even if the completion event
-           lags: the RST already tore the PCB down, so there is no graceful FIN
-           for TcpFlushPcb to drop -- the hazard that makes the default (graceful)
-           path defer finalization to a later loop tick.
+        /* Abortive teardown: finalize NOW, with no wait, and return with the
+           port released -- lwIP's tcp_abort, Linux's SO_LINGER{0}. There is
+           nothing to wait for: EDK2 completes an abortive Close() inside the
+           call (SockClose -> TcpOnAppAbort -> TcpSetState(CLOSED) signals the
+           token before Close returns), and Configure(NULL) in finalize_sock
+           completes a token still parked anyway (the spec has it abort a
+           pending close, EFI_ABORTED). Configure(NULL) is safe here because
+           the RST already tore the PCB down: there is no graceful FIN for
+           TcpFlushPcb to drop -- the hazard that makes the graceful path
+           defer. A firmware that completes neither is the case
+           finalize_close_ctx guards: the context is abandoned to it, logged.
 
-           THIS STAYS SYNCHRONOUS FOR CONNECTION SOCKETS TOO, and it was
-           briefly not. Deferring a connection's abortive close onto the loop
-           looks like an easy win -- close_wait_inline busy-polls, and a server
-           dropping N connections from its own callbacks pays that N times --
-           but it moves a guarantee THREE subsystems depend on. AxlHttpServer
-           and Axl9pServer free their LISTENER FIRST and their live connections
-           second, deliberately (94a603b5, f558bc5d, 9f960b7b): the listener's
-           PHASE 0 sweep is what finalizes deferred closes of children accepted
-           from it. Make the children defer and that sweep has already run --
-           nothing finalizes them, their EFI_TCP4 children keep PCBs on the
-           listen port, and the port-free-on-return promise in
-           axl-http-server.h breaks. Reached in driver mode, where
-           axl_loop_is_running() stays true.
+           There used to be a bounded busy-poll here (up to 1 s per close).
+           On EDK2 it exited after one Poll; measured 2026-11-16, 208 of 208
+           abortive closes across the HTTP, 9P and SSH servers on both
+           arches signalled inside Close(). It protected nothing, and on a
+           firmware where it did run it stalled the caller's loop a second
+           per connection.
 
-           The busy-poll cost is real, and it belongs to the CALLER: a server
-           that can drop many connections at once should bound how many it
-           holds, which is what AxlSsh's MAX_CONNS does. */
-        close_wait_inline(sock->tcp4, close_event, NULL, NULL, AXL_TCP_ABORT_WAIT_US);
+           THIS STAYS SYNCHRONOUS FOR CONNECTION SOCKETS. Deferring a
+           connection's abortive close onto the loop looks like the same win
+           and is not: AxlHttpServer and Axl9pServer free their LISTENER
+           FIRST and their live connections second, deliberately (94a603b5,
+           f558bc5d, 9f960b7b) -- AxlSsh does too, for a security reason
+           (axl-ssh-server.c's free) -- and the listener's PHASE 0 sweep is
+           what finalizes deferred closes of children accepted from it. Make
+           the children defer and that sweep has already run: nothing
+           finalizes them, their EFI_TCP4 children keep PCBs on the listen
+           port, and the port-free-on-return promise in axl-http-server.h
+           breaks. 6c2f5995 did exactly that and was reverted (38585974);
+           test-service-reset-rebind-qemu.sh is the gate. */
         finalize_close_ctx(ctx);
         return;
     }

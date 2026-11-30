@@ -1,7 +1,15 @@
 #!/bin/bash
 # test-meta: arch=x64 needs=ssh,ssh-keygen,sftp est=60 local-only=0 builds=sshd,sshd-faults,sftp-server guest=none
-# guest=none: it types into the guest Shell (test_send_stdin), and a leased
-#   guest takes no typed serial input.
+# guest=none: the standard machine with a virtio-net NIC on x64 (the NIC the
+#   knob is measured on; QEMU's e1000 drops frames under the extra
+#   polling) -- the standard class's X64 NIC is the e1000, and no class
+#   with --bridges has virtio-net there. Needs a pool class: standard with
+#   --nic-model virtio-net-pci,romfile= on X64. Then two test-side changes:
+#   sshd-t's recv-stats hook reads sshd-tcp-stats in the script's directory
+#   from sshd's TPL_CALLBACK tick, and on a lease that directory is the
+#   virtio-fs share, which a tick must not touch (design doc 6.12;
+#   sshd-test-hook.c), and the idle sample reads TEST_QEMU_PID (test_guest_qemu_pid
+#   serves both). Typed Shell input is served already (2026-11-13).
 # test-sshd-linger-qemu.sh -- sshd's AxlTcpLinger (--tcp-linger), which sets
 # AxlTcpPacing.linger_us: after a reply's send retires, the connection stays
 # polled, so a client with one request in flight is answered at once
@@ -12,7 +20,8 @@
 # received there and then; a faster transfer is a consequence of that, and
 # host load moves the consequence without moving the mechanism (a 2x
 # wall-clock margin collapsed once under load). The image is sshd-t.efi, the
-# test build: its hook's "recv-stats" point (armed by fs0:\sshd-tcp-stats)
+# test build: its hook's "recv-stats" point (armed by sshd-tcp-stats, staged
+# in fs0:\, the script's directory)
 # makes AxlTcp log, as each connection that received closes, how many
 # receives it completed, how many lingers began, and how many receives
 # completed inside one. Wall times are printed, not judged.

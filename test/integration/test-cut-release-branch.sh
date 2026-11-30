@@ -20,6 +20,8 @@
 #
 # Usage: ./test/integration/test-cut-release-branch.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -83,7 +85,7 @@ refuses "a malformed version is still refused" \
 # PATH instead would take `dirname` with it and the script would die earlier,
 # for a reason that says nothing about the branch validation.)
 STUB_BIN="$(mktemp -d)"
-trap 'rm -rf "$STUB_BIN"' EXIT
+axl_trap_exit 'rm -rf "$STUB_BIN"'
 printf '#!/bin/sh\nexit 1\n' > "$STUB_BIN/gh"
 chmod +x "$STUB_BIN/gh"
 

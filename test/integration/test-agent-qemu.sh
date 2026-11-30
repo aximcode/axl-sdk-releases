@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=120 local-only=0 builds=agent,exit-status-selftest,shell-launcher guest=none
+# test-meta: arch=both needs= est=120 local-only=0 builds=agent,exit-status-selftest,shell-launcher,shell-status-selftest guest=none
 # guest=none: it tests the pool's own agent, on Shells booted -nonest and
 #   nested: the guest the agent runs in is the subject.
 # test-agent-qemu.sh -- tools/agent.c's protocol, driven over HTTP from the
@@ -13,6 +13,8 @@
 # that otherwise never exits are invisible to every other check.
 #
 # Usage: ./test/integration/test-agent-qemu.sh [--arch X64|AARCH64]
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -uo pipefail
 
@@ -33,7 +35,7 @@ declare -A _NATIVE=([X64]=x64 [AARCH64]=aa64)
 NATIVE="${_NATIVE[$TEST_ARCH]:-x64}"
 
 "$PROJECT_DIR/scripts/axl-build.sh" ARCH="$NATIVE" agent exit-status-selftest \
-    shell-launcher 2>&1 | tail -1
+    shell-launcher shell-status-selftest 2>&1 | tail -1
 PREFIX="$("$PROJECT_DIR/scripts/build-prefix.sh" --abs "$NATIVE")"
 WORK="$(mktemp -d -t axl-agent.XXXXXXXX)"
 QPIDS=()
@@ -42,7 +44,7 @@ cleanup() {
     for p in "${QPIDS[@]}"; do kill "$p" 2>/dev/null; done
     rm -rf "$WORK"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 # big.txt: UCS-2 with a BOM, an x then 524,300 U+00E9 (lib/agent-cases.py's
 # BIG), for the 1 MiB truncation case.
 python3 -c 'import sys; sys.stdout.buffer.write(b"\xff\xfe" + ("x" + "\u00e9" * 524300).encode("utf-16-le"))' \
@@ -60,10 +62,14 @@ FAIL=0
 run_mode() {
     local mode="$1" log="$WORK/$1.run" nsh="$WORK/$1.nsh" opts=""
     [[ "$mode" == nonest ]] && opts="-nonest"
-    printf 'fs0:\\agent.efi --port 8080\n' > "$nsh"
+    # The nested guest leaves the firmware tick alone (--latency firmware): its
+    # /park cases read the relax exactly (lib/agent-cases.py park_cases).
+    local lat=""
+    [[ "$mode" == nested ]] && lat=" --latency firmware"
+    printf 'fs0:\\agent.efi --port 8080%s\n' "$lat" > "$nsh"
     AXL_SHELL_OPTIONS="$opts" timeout 60s "$PROJECT_DIR/scripts/run-qemu.sh" \
         --arch "$TEST_ARCH" --background --timeout 300 --net --hostfwd auto:8080 \
-        --nsh "$nsh" --extra "$PREFIX/exit-status-selftest.efi" --extra "$WORK/big.txt" --extra "$WORK/sexitb.nsh" --extra "$WORK/snest.nsh" \
+        --nsh "$nsh" --extra "$PREFIX/exit-status-selftest.efi" --extra "$PREFIX/shell-status-selftest.efi" --extra "$WORK/big.txt" --extra "$WORK/sexitb.nsh" --extra "$WORK/snest.nsh" \
         "$PREFIX/tools/agent.efi" > "$log" 2>&1
     local qpid port serial
     qpid=$(grep -oP '^QEMU_PID=\K\d+' "$log")
@@ -98,24 +104,29 @@ run_mode() {
         sleep 0.2
     done
     sleep 0.5   # a verdict beyond the expected count must have time to show
-    verdicts=$(tr -d '\r' < "$serial" | grep -acE '^[0-9:.]+ \[INFO\]  mem: no leaks detected$')
-    reports=$(tr -d '\r' < "$serial" | grep -ac '=== AxlMem leak report:')
+    # The console as it stands, CRs dropped, read by each check below from a
+    # FILE: a `tr < serial | grep -q` loses its match to tr's SIGPIPE under
+    # pipefail (check-pipefail-sigpipe).
+    local lf="$WORK/$mode.serial.lf"
+    tr -d '\r' < "$serial" > "$lf"
+    verdicts=$(grep -acE '^[0-9:.]+ \[INFO\]  mem: no leaks detected$' "$lf")
+    reports=$(grep -ac '=== AxlMem leak report:' "$lf")
     if [[ "$verdicts" == "$want_verdicts" && "$reports" == 0 ]]; then
         echo "  PASS: $mode: the agent quits with a clean leak verdict"
         PASS=$((PASS + 1))
     else
         echo "  FAIL: $mode: the agent quits with a clean leak verdict (verdicts=$verdicts, want $want_verdicts; reports=$reports)"
-        tr -d '\r' < "$serial" | grep -a -A6 'AxlMem leak report' | head -8 | sed 's/^/      /'
+        grep -a -A6 'AxlMem leak report' "$lf" | sed -n '1,8s/^/      /p'
         FAIL=$((FAIL + 1))
     fi
     # The ready line, exact: what a pool waits for on the console.
     local want="AXL-AGENT-READY port=8080 nonest=$([[ $mode == nonest ]] && echo 1 || echo 0)"
-    if tr -d '\r' < "$serial" | grep -aqx "$want"; then
+    if grep -aqx -- "$want" "$lf"; then
         echo "  PASS: $mode: console ready line"
         PASS=$((PASS + 1))
     else
         echo "  FAIL: $mode: console ready line (want '$want')"
-        tr -d '\r' < "$serial" | grep -a 'AXL-AGENT\|agent:' | head -3 | sed 's/^/      /'
+        grep -a 'AXL-AGENT\|agent:' "$lf" | sed -n '1,3s/^/      /p'
         FAIL=$((FAIL + 1))
     fi
     kill "$qpid" 2>/dev/null

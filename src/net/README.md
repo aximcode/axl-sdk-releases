@@ -117,7 +117,8 @@ nor ping/DNS.
 
 `embedded` / `embedded_count` hand the sweep NIC drivers held in memory
 (`AxlNetEmbeddedDriver`: a file name, the image -- raw or packed by
-`axl-efi-pack` -- and its size), for a tool that carries its NIC driver
+`axl-efi-pack`, which loads only after `axl_driver_support_packed()` -- and
+its size), for a tool that carries its NIC driver
 inside itself (`sshd-rtk.efi`). They are tried FIRST, in order, before any
 file in the sweep directory (iPXE-named ones after every other candidate),
 under the same crash guard, quarantine (keyed by the name), companions,
@@ -749,6 +750,41 @@ Which to turn when:
   to the client helps -- after measuring on the NIC: on QEMU's e1000 it slowed
   uploads.
 
+### Known firmware limit: `reconnect -r` with an accepted connection open
+
+EDK2's TcpDxe cannot tear down a NIC while a connection that a listener
+ACCEPTED is still open (seen on edk2-stable202505; the code is unchanged
+through edk2-stable202611). `TcpCloneTcb` gives the
+accepted socket a reference to its listener's IP child, but TcpDxe's `Stop`
+is never handed that socket. `Stop` then reports success with its socket
+list still not empty, and the DXE core's
+`CoreDisconnectControllersUsingProtocolInterface` calls it again, forever, at
+`TPL_CALLBACK`. The firmware hangs.
+
+The trigger is a Shell `reconnect -r`, or a `disconnect` of the NIC, while a
+resident AXL server (an `AxlHttpServer`, AxlSsh, the test agent) holds a
+client's connection. A connection still in the listen queue, never accepted,
+does not trigger it, and neither does a server whose clients have all gone.
+A Shell application meets it only if it runs that command itself while it
+holds an accepted connection. The Shell runs nothing else while an
+application is running.
+
+AXL does not work around it. The known workaround installs a Driver Binding
+whose `Supported` always declines and opens the listener's TCP4 child
+`BY_DRIVER`. The DXE core then calls that driver's `Stop` first, and `Stop`
+destroys the accepted connections itself. That shrinks the hang but does
+not remove it: one implementation still hung about one run in four, because
+the firmware's own teardown order stopped the layers below before other
+drivers' TCP4 children. Before you run `reconnect -r` on a machine with a
+resident server, stop the server or drop its clients.
+
+The firmware the SDK's QEMU tooling boots, axl-firmware
+edk2-stable202611-r3 and later, carries the fix (its patch 0013): there
+`reconnect -r` returns with an accepted connection open, and the connection
+is torn down (verified by axl-firmware's own test of the patch; nothing in
+this repository runs `reconnect -r`). Any firmware with EDK2's unpatched
+TcpDxe still hangs, so the rule above stands for real machines.
+
 ### Round-trip latency (`axl_net_set_latency`)
 
 With no receive interrupt, a frame reaching an idle firmware waits for the
@@ -1008,7 +1044,22 @@ and loop-free** before returning, so a fresh `axl_http_server_new(port)` +
 `axl_http_server_start` on the same port succeeds **immediately with no loop
 pumping**, even with connections in flight. The RST discards un-ACKed
 in-flight bytes — the intended trade for a guaranteed, immediate port
-release.
+release. An abortive close never waits for the firmware: like lwIP's
+`tcp_abort` or a Linux close with `SO_LINGER{0}`, each socket is released at
+once, so resetting many connections from a loop callback does not stall the
+loop. (A firmware that has still not completed a close token once its socket
+is released keeps that close's small context, logged at ERROR in the `tcp`
+domain, rather than having it freed under it.)
+
+A full HTTP or 9P server refuses a new arrival the same way: accepted, then
+reset at once, before anything is read or sent. A graceful close from the
+accept callback would wait inline for the FIN exchange — a just-accepted
+socket has no loop to defer its close to — and stall the loop per arrival.
+Both servers apply that as one rule in their connection teardown: **a
+connection that has never armed a receive is reset, whatever close was
+asked for** — so an arrival whose TLS setup or first receive fails is reset
+too. A connection that did receive closes as asked: a keep-alive or
+`Connection: close` response still ends with a FIN.
 
 ```c
 axl_http_server_free(s, AXL_TEARDOWN_RESET);  // port :443 free on return
@@ -1058,6 +1109,22 @@ frees with `axl_json_free`).
 The server supports middleware, WebSocket endpoints, authentication,
 response caching, streaming uploads, and WebDAV mounts. See the
 API reference for details.
+
+### WebSocket back-pressure: shed or refuse
+
+Every outbound frame goes through a per-connection queue capped at 512 KB
+(and 1024 frames). Two senders use it differently:
+
+- `axl_ws_send` and `axl_http_server_ws_broadcast` are **lossy**: when the
+  queue is full they shed its oldest unsent frames. Right for a feed where
+  only the latest value matters.
+- `axl_ws_try_send` is **all or nothing**: a frame that does not fit is
+  refused with `AXL_BUSY` (nothing queued, nothing dropped), and frames it
+  queued are never shed by the lossy senders. The refusal arms the
+  connection; once its queue drains to half the budget the per-connection
+  handler gets one `AXL_WS_WRITABLE`. Right for a stream a gap would corrupt
+  (a VT terminal stream): the consumer stops sending to that client on
+  `AXL_BUSY` and resynchronises it from its own state on `AXL_WS_WRITABLE`.
 
 ### WebDAV class-1 + MOVE/COPY
 

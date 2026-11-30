@@ -1874,6 +1874,27 @@ fails (sabotaged). nFPM (the fallback the owner named) was not needed.
 5. **Toolchain not packaged** (recommended) vs `axl-toolchain-*` packages.
 6. **Unsigned packages verified by SHA256SUMS** (recommended for now) vs a
    signing key now.
+   **Reversed for the .rpm 2026-11-21** (below): rpm 6 refuses unsigned packages.
+
+**The .rpm is signed (2026-11-21).** rpm 6 -- Fedora 45 first, the RHEL
+after it -- refuses an unsigned package: `rpm -U` and `dnf install ./x.rpm`
+both stop at "does not verify: no signature". release.yml signs the .rpm
+after it is built (`scripts/sign-rpm.sh`, `rpmsign --addsign` in a private
+GnuPG home) in a job of its own whose `release` Environment admits only
+`v*` tags and holds the RSA-4096 key's two secrets, and verifies it
+against the committed public key, `packaging/RPM-GPG-KEY-axl-sdk`, which is
+published beside the packages and listed by the driver's `assets`. Signing
+after the build keeps the reproducible-build check comparing the unsigned
+package; signing before the upload keeps SHA256SUMS over the signed one.
+The published .rpm is therefore not byte-identical to a rebuild: compare
+after `rpmsign --delsign`.
+test-packages.sh signs its packages the same way with a throwaway key, and
+on Fedora shows that rpm refuses to verify them until the key is imported
+and that every install then runs with the check on. Prior art: Fedora,
+EPEL and most vendors sign with rpmsign and publish an
+`RPM-GPG-KEY-<name>` file; a dnf repository with `gpgkey=` is the step after,
+not taken. The .deb stays unsigned: dpkg does not verify a lone .deb, and apt
+signs repositories, not files.
 
 ## 18. Prior art for the installer — what exists, and what we copy
 
@@ -2974,6 +2995,49 @@ this section makes, inverted, on the default path. Announcing from the function
 that performs the work makes the two inseparable, and removes a second copy of
 one statement.
 
+**On an install that is already current, the step runs only when it has work
+to do.** `main()` used to return "already at X -- nothing to do" before
+`maybe_toolchain()` unconditionally, which made `sh install.sh --version X
+--toolchain ARCH` on an installed X silently ignore `--toolchain` -- a consumer
+bumping its pin found it. Running the step unconditionally instead would cost
+every repeat `axl update` (which passes `--toolchain` for each arch already
+installed) a `sudo` prompt to re-mark a receipt under `/opt`. So `main()` asks
+the SDK's own `axl-install-toolchain --check ARCH` first: exit 0 means every
+requested arch's pinned toolchain is in place, and "nothing to do" is then true
+and printed; anything else runs the step. `--check` is the same test the
+installer uses to skip a download (`pinned_installed`), and it prints and
+writes nothing. Pinned by `test-installer-cli.sh`.
+
+`--use VERSION --toolchain ARCH` takes the step the same way, on both of its
+paths (the version already on disk, or fetched): it used to return before the
+step and never install a toolchain at all. `--host-tools --toolchain` is refused
+while the arguments are parsed, so a fresh install and an installed one fail
+the same way, before anything is fetched.
+
+**An installer that cannot answer.** An SDK older than `--check` rejects it
+(exit 2). That reads as "cannot tell", not "missing" -- and either way the step
+runs, because skipping on an answer nobody gave is the bug this fixes. The cost
+is the old cost: on such an SDK every repeat `axl update` that carries an arch
+runs the full step, whose already-installed path rewrites the receipt under
+`/opt` and so asks for `sudo` each time (as root, or with a prefix the user
+owns, nothing is asked). It ends once that SDK is updated to one that knows
+`--check`.
+
+**The steady state of a partial tree.** `axl update` carries an arch when
+EITHER driver is present at the pinned root (`tc_installed_arches`, §21a.4), but
+`--check` -- like the installer's own skip -- needs `g++`, and for aa64 its
+version too. So a tree with `gcc` and no `g++` is carried and reported "not in
+place", and every update on an already-current SDK runs the step to repair it:
+`sudo`, the download, for x64 possibly the source-build fallback. That is
+deliberate. The tree is broken (`axl-c++` cannot build), and the step is the
+repair; reporting "nothing to do" over it would be the silent downgrade this
+section exists to prevent. Once the repair succeeds the next update is silent
+again. A repair that keeps failing -- offline, no `sudo`, a mirror refusing --
+exits 1 with the "BUT the ARCH cross toolchain did NOT update" report on
+every update, which is honest: the toolchain really is not in step, and the
+remedy it prints (`axl toolchain install ARCH`, or `--no-toolchain`) is the way
+out. Both halves are in `test-installer-cli.sh`.
+
 Its wording is **caller-neutral**, and that took a second pass: the function
 serves both `axl update` (which computed the arch, so the user needs the reason)
 and a direct `sh install.sh --toolchain aa64` first install (where they asked,
@@ -3055,7 +3119,9 @@ vacuous.
 - **8j — an already-current update says nothing**, because it does nothing.
   Neither 8h nor 8i can see this: both perform a real install. Carries the same
   control as its neighbours — x64 *is* detected installed at that point — so the
-  silence is the short-circuit's doing and not an empty machine's.
+  silence is the short-circuit's doing and not an empty machine's. (The
+  short-circuit now asks `axl-install-toolchain --check` first, §21a.6; x64 is
+  in place, so it still does nothing and says nothing.)
 - **8k — `--no-toolchain`**, with a control asserting the toolchain *is*
   installed so the default would otherwise carry it; the refusal of
   `--no-toolchain --toolchain` together **and** that it happened above the

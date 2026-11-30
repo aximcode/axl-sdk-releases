@@ -34,6 +34,8 @@
 #   scripts/check-published-release.sh v4.5.0
 #   scripts/check-published-release.sh v4.5.0 --base-url file:///tmp/rel
 #   scripts/check-published-release.sh v4.5.0 --skip-latest   # prerelease
+source "$(dirname "${BASH_SOURCE[0]}")/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 REPO="${AXL_RELEASES_REPO:-aximcode/axl-sdk-releases}"
@@ -62,7 +64,7 @@ PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
 
-WORK="$(mktemp -d -t axl-relcheck.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-relcheck.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 echo "Checking published release $TAG of $REPO"
 echo "  from: $DL"

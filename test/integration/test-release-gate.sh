@@ -9,6 +9,8 @@
 #   - a stamp whose tree has since changed in anything but the version files
 # and exactly one about accepting: the release commit's parent, whose only
 # diff is VERSION / axl-version.h / CHANGELOG.md (design §10.3).
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
@@ -19,7 +21,7 @@ pass() { echo "  PASS: $1"; PASS=$((PASS+1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL+1)); }
 check() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi; }
 
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); axl_trap_exit 'rm -rf "$TMP"'
 export AXL_STAMP_FILE="$TMP/stamp"
 # shellcheck source=lib/release-gate.sh
 source "$SCRIPT_DIR/lib/release-gate.sh"
@@ -691,11 +693,11 @@ _cut_code=$(sed 's/#.*//' "$CUT")
 check "--tag-untested is a flag" "$(grep -cE '^ +--tag-untested\) +TAG_UNTESTED=true' <<< "$_cut_code")" "1"
 # The normal flow decides BEFORE it bumps anything, so a refusal leaves no
 # release commit stranded on main.
-_dec=$(grep -n 'release_gate_decide "\$(git rev-parse HEAD)"' <<< "$_cut_code" | head -1 | cut -d: -f1)
-_bump=$(grep -n '^scripts/bump-version.sh "\$VERSION"' <<< "$_cut_code" | head -1 | cut -d: -f1)
+_dec=$(grep -m1 -n 'release_gate_decide "\$(git rev-parse HEAD)"' <<< "$_cut_code" | cut -d: -f1)
+_bump=$(grep -m1 -n '^scripts/bump-version.sh "\$VERSION"' <<< "$_cut_code" | cut -d: -f1)
 _ok=1; [[ -n "$_dec" && -n "$_bump" && "$_dec" -lt "$_bump" ]] && _ok=0
 check "the normal flow decides the gate before the version bump" "$_ok" "0"
-_wait=$(grep -n 'release_gate_wait_push_run "\$(git rev-parse HEAD)"' <<< "$_cut_code" | head -1 | cut -d: -f1)
+_wait=$(grep -m1 -n 'release_gate_wait_push_run "\$(git rev-parse HEAD)"' <<< "$_cut_code" | cut -d: -f1)
 _ok=1; [[ -n "$_wait" && -n "$_dec" && "$_wait" -lt "$_dec" ]] && _ok=0
 check "...after waiting for HEAD's push run" "$_ok" "0"
 _resume=$(awk '/^if \$RESUME; then$/{f=1} f{print} f&&/^fi$/{exit}' "$CUT" | sed 's/#.*//')

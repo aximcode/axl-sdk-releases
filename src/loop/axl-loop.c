@@ -408,6 +408,24 @@ _axl_loop_in_callback(void)
     return g_loop_cb_depth > 0;
 }
 
+void
+_axl_loop_set_keypress_event(
+    AxlLoop        *loop,
+    AxlEventHandle  event
+    )
+{
+    loop->keypress_event = event;
+}
+
+void
+_axl_loop_set_break_event(
+    AxlLoop        *loop,
+    AxlEventHandle  event
+    )
+{
+    loop->break_event = event;
+}
+
 bool
 _axl_loop_has_source(
     const AxlLoop *loop,
@@ -500,6 +518,70 @@ wait_rotate(
     wait_reverse(events, event_to_source, 0, start);
     wait_reverse(events, event_to_source, start, count);
     wait_reverse(events, event_to_source, 0, count);
+}
+
+/* gBS->WaitForEvent refuses the whole set when one event in it is not
+   valid -- a source whose event was closed while still registered. Left in
+   the set, every wait fails at once and the loop spins dispatching nothing,
+   its own timers included. Find each such event, name its source and remove
+   it. CheckEvent CONSUMES a signal, so a valid event found signalled is
+   signalled again for the next wait. The event is not closed: it is not an
+   event any more. */
+static void
+wait_drop_invalid(
+    AxlLoop               *loop,
+    const AxlEventHandle  *events,
+    const size_t          *event_to_source,
+    size_t                 count
+    )
+{
+    size_t dropped = 0;
+
+    for (size_t k = 0; k < count; k++) {
+        int rc = axl_backend_event_check(events[k]);
+
+        if (rc == 0) {
+            axl_backend_event_signal(events[k]);
+            continue;
+        }
+        if (rc > 0) {
+            continue;
+        }
+        if (event_to_source[k] < loop->source_count) {
+            LoopSource *src = &loop->sources[event_to_source[k]];
+
+            axl_error("loop: source %llu's event is not valid (closed while registered?) -- "
+                      "removing the source", (unsigned long long)src->id);
+            src->event  = NULL;
+            src->active = false;
+        } else if (event_to_source[k] == WAIT_KEYPRESS) {
+            /* Not the loop's: the console's, captured at creation. A console
+               tap or device closes its own when it is removed. */
+            axl_error("loop: the console's key event is not valid (console replaced?) "
+                      "-- no longer waiting on it");
+            loop->keypress_event = NULL;
+        } else if (event_to_source[k] == WAIT_BREAK) {
+            /* For this loop's life: it is not looked up again. Ctrl-C still
+               reaches it through the break flag step 1 polls on every pass,
+               only no longer the instant it is pressed. */
+            axl_error("loop: the Shell's break event is not valid -- no longer waiting "
+                      "on it");
+            loop->break_event = NULL;
+        } else {
+            /* The poll timer: the loop's own, so a defect in the loop. Said
+               once per loop -- it fails every wait after this one. */
+            if (!loop->wait_fault_reported) {
+                axl_error("loop: its own poll timer is not valid");
+                loop->wait_fault_reported = true;
+            }
+            continue;
+        }
+        dropped++;
+    }
+    if (dropped == 0 && !loop->wait_fault_reported) {
+        axl_error("loop: the wait failed with no source's event invalid");
+        loop->wait_fault_reported = true;
+    }
 }
 
 int
@@ -659,8 +741,15 @@ axl_loop_next_event(AxlLoop *loop, bool blocking)
          * SOURCE_KEYPRESS source is active — a user source is drained on
          * the poll tick instead, and its dispatch path reads + screens
          * for serial Ctrl-C. The intrinsic exists so a server with no key
-         * sources still wakes on a serial 0x03 and breaks. */
-        if (keypress_src < 0 && loop->keypress_event != NULL) {
+         * sources still wakes on a serial 0x03 and breaks -- and ONLY
+         * WITHOUT A SHELL (no break event), as a boot target: under a
+         * Shell, the Shell turns that 0x03 into its break, which the
+         * break event above already wakes on. Reading the key here
+         * DISCARDS every other one, so under a Shell it would eat whatever
+         * the user typed ahead while an AXL tool ran (a command for the
+         * prompt, a paste) -- which the Shell's own `stall` never did. */
+        if (keypress_src < 0 && loop->keypress_event != NULL
+            && loop->break_event == NULL) {
             event_to_source[event_count] = WAIT_KEYPRESS;
             event_array[event_count] = loop->keypress_event;
             event_count++;
@@ -711,6 +800,7 @@ axl_loop_next_event(AxlLoop *loop, bool blocking)
         wait_rotate(event_array, event_to_source, event_count, start);
         if (axl_backend_event_wait(event_count, event_array,
                                    &fired_index) != AXL_OK) {
+            wait_drop_invalid(loop, event_array, event_to_source, event_count);
             return 1;
         }
     } else {
@@ -797,8 +887,10 @@ axl_loop_dispatch_event(AxlLoop *loop)
      * in this same just-freed slot. Without this check the epilogue
      * below would deactivate the new occupant. The remaining
      * post-cb manipulation is safe to skip on reuse — we never
-     * own_event a SOURCE_EVENT, and SOURCE_TIMEOUT slots don't get
-     * reused mid-dispatch (timeouts don't trigger remove+add). */
+     * own_event a SOURCE_EVENT, and a SOURCE_TIMEOUT's slot is not
+     * reused mid-dispatch: a timeout callback that adds another (the
+     * wait primitive re-arming a long timeout, axl-wait.c) gets a NEW
+     * slot, because this one stays active until the callback returns. */
     dispatched_id = src->id;
 
     /* Dispatch based on source type */

@@ -384,12 +384,6 @@ axl_protocol_register_multiple(
     /* Collect name/interface pairs */
     va_start(ap, handle);
     for (;;) {
-        /* clang-tidy 18's clang-analyzer-valist.Uninitialized loses
-           track of ap inside this loop and reports a false positive.
-           Fixed upstream by LLVM PR #156682 (merged 2025-09-08, valist
-           checker consolidation); remove the NOLINT once the CI
-           runner's clang-tidy is new enough. */
-        // NOLINTNEXTLINE(clang-analyzer-valist.Uninitialized)
         const char *name = va_arg(ap, const char *);
         if (name == NULL) {
             break;

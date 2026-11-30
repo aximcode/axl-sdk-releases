@@ -22,28 +22,28 @@ RESP=$(http_get "/api/version")
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "GET /api/version returns 200" || fail "GET /api/version (got $CODE)"
-echo "$BODY" | grep -q '"version"' && pass "/api/version body has version" || fail "/api/version missing version"
+grep -q '"version"' <<< "$BODY" && pass "/api/version body has version" || fail "/api/version missing version"
 
 # GET /api/health — JSON health check
 RESP=$(http_get "/api/health")
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "GET /api/health returns 200" || fail "GET /api/health (got $CODE)"
-echo "$BODY" | grep -q '"status"' && pass "/api/health body has status" || fail "/api/health missing status"
+grep -q '"status"' <<< "$BODY" && pass "/api/health body has status" || fail "/api/health missing status"
 
 # GET /plain — text response
 RESP=$(http_get "/plain")
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "GET /plain returns 200" || fail "GET /plain (got $CODE)"
-echo "$BODY" | grep -q "Hello from AxlNet" && pass "/plain has expected text" || fail "/plain wrong body"
+grep -q "Hello from AxlNet" <<< "$BODY" && pass "/plain has expected text" || fail "/plain wrong body"
 
 # POST /echo — echo body back
 RESP=$(http_post "/echo" "test payload")
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "POST /echo returns 200" || fail "POST /echo (got $CODE)"
-echo "$BODY" | grep -q "test payload" && pass "/echo returns posted body" || fail "/echo wrong body"
+grep -q "test payload" <<< "$BODY" && pass "/echo returns posted body" || fail "/echo wrong body"
 
 # GET /static-asset twice — regression for the body_static contract.
 # Handler returns the same .rodata buffer via axl_http_response_set_static.
@@ -55,13 +55,13 @@ RESP=$(http_get "/static-asset")
 CODE=$(echo "$RESP" | tail -1)
 BODY1=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "GET /static-asset (1st) returns 200" || fail "GET /static-asset 1st (got $CODE)"
-echo "$BODY1" | grep -q "embedded asset" && pass "/static-asset 1st has expected body" || fail "/static-asset 1st wrong body"
+grep -q "embedded asset" <<< "$BODY1" && pass "/static-asset 1st has expected body" || fail "/static-asset 1st wrong body"
 
 RESP=$(http_get "/static-asset")
 CODE=$(echo "$RESP" | tail -1)
 BODY2=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "GET /static-asset (2nd) returns 200" || fail "GET /static-asset 2nd (got $CODE)"
-echo "$BODY2" | grep -q "embedded asset" && pass "/static-asset 2nd has expected body" || fail "/static-asset 2nd wrong body"
+grep -q "embedded asset" <<< "$BODY2" && pass "/static-asset 2nd has expected body" || fail "/static-asset 2nd wrong body"
 [[ "$BODY1" == "$BODY2" ]] && pass "/static-asset is byte-identical across requests (no free)" \
                           || fail "/static-asset bodies diverged (heap corruption symptom)"
 
@@ -114,7 +114,7 @@ BODY=$(echo "$RESP" | sed '$d')
 
 # Content-Type header check
 CT=$(curl "${CURL_OPTS[@]}" -o /dev/null -w "%{content_type}" "${BASE_URL}/api/version" 2>/dev/null || true)
-echo "$CT" | grep -qi "application/json" && pass "Content-Type is application/json" || fail "Content-Type is '$CT'"
+grep -qi "application/json" <<< "$CT" && pass "Content-Type is application/json" || fail "Content-Type is '$CT'"
 
 # ---------------------------------------------------------------------------
 # Authentication tests
@@ -131,7 +131,7 @@ CODE=$(echo "$RESP" | tail -1)
 # The 401 carries a WWW-Authenticate challenge (set via
 # axl_http_server_set_auth_challenge) so browsers/Finder prompt for creds.
 HDRS=$(curl "${CURL_OPTS[@]}" -i "${BASE_URL}/secret" 2>/dev/null || true)
-echo "$HDRS" | grep -qi 'WWW-Authenticate: Basic realm="axl-test"' \
+grep -qi 'WWW-Authenticate: Basic realm="axl-test"' <<< "$HDRS" \
     && pass "GET /secret 401 carries WWW-Authenticate challenge" \
     || fail "GET /secret 401 missing WWW-Authenticate challenge"
 
@@ -145,7 +145,7 @@ RESP=$(curl "${CURL_OPTS[@]}" -w "\n%{http_code}" -H "Authorization: Bearer test
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "GET /secret valid token returns 200" || fail "GET /secret valid token (got $CODE)"
-echo "$BODY" | grep -q '"secret"' && pass "/secret has expected body" || fail "/secret wrong body"
+grep -q '"secret"' <<< "$BODY" && pass "/secret has expected body" || fail "/secret wrong body"
 
 # ---------------------------------------------------------------------------
 # Response caching tests
@@ -159,14 +159,14 @@ RESP=$(http_get "/cached")
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "GET /cached first request returns 200" || fail "GET /cached first (got $CODE)"
-echo "$BODY" | grep -q '"count":1' && pass "/cached first request count=1" || fail "/cached first count wrong ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/cached first request count=1" || fail "/cached first count wrong ($BODY)"
 
 # Second request — should be cached, still count=1
 RESP=$(http_get "/cached")
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "GET /cached second request returns 200" || fail "GET /cached second (got $CODE)"
-echo "$BODY" | grep -q '"count":1' && pass "/cached second request still count=1 (cached)" || fail "/cached second count changed ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/cached second request still count=1 (cached)" || fail "/cached second count changed ($BODY)"
 
 # ---------------------------------------------------------------------------
 # cache_max FIFO eviction — server is configured with use_cache(s, 3).
@@ -180,30 +180,30 @@ echo "  --- Cache Eviction Tests (cache_max) ---"
 
 RESP=$(http_get "/cm/1")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/cm/1 first request count=1" || fail "/cm/1 first count wrong ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/cm/1 first request count=1" || fail "/cm/1 first count wrong ($BODY)"
 
 RESP=$(http_get "/cm/2")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/cm/2 first request count=1" || fail "/cm/2 first count wrong ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/cm/2 first request count=1" || fail "/cm/2 first count wrong ($BODY)"
 
 RESP=$(http_get "/cm/3")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/cm/3 first request count=1" || fail "/cm/3 first count wrong ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/cm/3 first request count=1" || fail "/cm/3 first count wrong ($BODY)"
 
 # cm/1 should still be in cache at this point (size 3 = max, nothing forced eviction yet)
 RESP=$(http_get "/cm/1")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/cm/1 still cached (count=1)" || fail "/cm/1 unexpectedly re-ran ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/cm/1 still cached (count=1)" || fail "/cm/1 unexpectedly re-ran ($BODY)"
 
 # /cm/4 pushes cache over limit — oldest (/cm/1) is evicted
 RESP=$(http_get "/cm/4")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/cm/4 first request count=1" || fail "/cm/4 first count wrong ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/cm/4 first request count=1" || fail "/cm/4 first count wrong ($BODY)"
 
 # /cm/1 should now be a miss — handler re-runs
 RESP=$(http_get "/cm/1")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":2' && pass "/cm/1 evicted and re-run (count=2)" || fail "/cm/1 eviction failed ($BODY)"
+grep -q '"count":2' <<< "$BODY" && pass "/cm/1 evicted and re-run (count=2)" || fail "/cm/1 eviction failed ($BODY)"
 
 # ---------------------------------------------------------------------------
 # Per-route TTL — /ttl-short has a 1.5s TTL, /ttl-long uses the
@@ -218,21 +218,21 @@ echo "  --- Per-route TTL Tests ---"
 
 RESP=$(http_get "/ttl-short")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/ttl-short first request count=1" || fail "/ttl-short first count wrong ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/ttl-short first request count=1" || fail "/ttl-short first count wrong ($BODY)"
 
 RESP=$(http_get "/ttl-long")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/ttl-long first request count=1" || fail "/ttl-long first count wrong ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/ttl-long first request count=1" || fail "/ttl-long first count wrong ($BODY)"
 
 sleep 2
 
 RESP=$(http_get "/ttl-short")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":2' && pass "/ttl-short expired and re-run (count=2)" || fail "/ttl-short TTL not honored ($BODY)"
+grep -q '"count":2' <<< "$BODY" && pass "/ttl-short expired and re-run (count=2)" || fail "/ttl-short TTL not honored ($BODY)"
 
 RESP=$(http_get "/ttl-long")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/ttl-long still cached (count=1)" || fail "/ttl-long unexpectedly re-ran ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/ttl-long still cached (count=1)" || fail "/ttl-long unexpectedly re-ran ($BODY)"
 
 # A route TTL of 0 means "never cached": both requests reach the handler.
 # (It was stored as the hash value itself, read back as "no override", and
@@ -257,20 +257,20 @@ echo "  --- Prefix Cache Invalidation Tests ---"
 
 RESP=$(http_get "/api/users/1")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/api/users/1 first request count=1" || fail "/api/users/1 first count wrong ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/api/users/1 first request count=1" || fail "/api/users/1 first count wrong ($BODY)"
 
 RESP=$(http_get "/api/users/2")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/api/users/2 first request count=1" || fail "/api/users/2 first count wrong ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/api/users/2 first request count=1" || fail "/api/users/2 first count wrong ($BODY)"
 
 RESP=$(http_get "/api/posts/1")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/api/posts/1 first request count=1" || fail "/api/posts/1 first count wrong ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/api/posts/1 first request count=1" || fail "/api/posts/1 first count wrong ($BODY)"
 
 # Sanity: /api/users/1 should still be cached
 RESP=$(http_get "/api/users/1")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/api/users/1 cached before invalidate" || fail "/api/users/1 not cached ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/api/users/1 cached before invalidate" || fail "/api/users/1 not cached ($BODY)"
 
 # Trigger invalidate
 RESP=$(http_get "/invalidate-users")
@@ -280,16 +280,16 @@ CODE=$(echo "$RESP" | tail -1)
 # /api/users/* should now miss and re-run
 RESP=$(http_get "/api/users/1")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":2' && pass "/api/users/1 invalidated (count=2)" || fail "/api/users/1 still cached ($BODY)"
+grep -q '"count":2' <<< "$BODY" && pass "/api/users/1 invalidated (count=2)" || fail "/api/users/1 still cached ($BODY)"
 
 RESP=$(http_get "/api/users/2")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":2' && pass "/api/users/2 invalidated (count=2)" || fail "/api/users/2 still cached ($BODY)"
+grep -q '"count":2' <<< "$BODY" && pass "/api/users/2 invalidated (count=2)" || fail "/api/users/2 still cached ($BODY)"
 
 # /api/posts/1 should still be cached (prefix didn't match)
 RESP=$(http_get "/api/posts/1")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"count":1' && pass "/api/posts/1 still cached after invalidate" || fail "/api/posts/1 wrongly invalidated ($BODY)"
+grep -q '"count":1' <<< "$BODY" && pass "/api/posts/1 still cached after invalidate" || fail "/api/posts/1 wrongly invalidated ($BODY)"
 
 # ---------------------------------------------------------------------------
 # Upload streaming tests
@@ -303,8 +303,8 @@ RESP=$(curl "${CURL_OPTS[@]}" -w "\n%{http_code}" -X POST -d "hello" "${BASE_URL
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "POST /upload small returns 200" || fail "POST /upload small (got $CODE)"
-echo "$BODY" | grep -q '"chunks":1' && pass "/upload small: 1 chunk" || fail "/upload small chunks (body: $BODY)"
-echo "$BODY" | grep -q '"total":5' && pass "/upload small: 5 bytes total" || fail "/upload small total (body: $BODY)"
+grep -q '"chunks":1' <<< "$BODY" && pass "/upload small: 1 chunk" || fail "/upload small chunks (body: $BODY)"
+grep -q '"total":5' <<< "$BODY" && pass "/upload small: 5 bytes total" || fail "/upload small total (body: $BODY)"
 
 # Large upload (4KB > 1024 chunk size, so multiple chunks expected)
 LARGE_DATA=$(python3 -c "print('X' * 4096, end='')")
@@ -312,8 +312,8 @@ RESP=$(curl "${CURL_OPTS[@]}" -w "\n%{http_code}" -X POST -d "$LARGE_DATA" "${BA
 CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "POST /upload large returns 200" || fail "POST /upload large (got $CODE)"
-echo "$BODY" | grep -qE '"chunks":[2-9]' && pass "/upload large: multiple chunks" || fail "/upload large chunks (body: $BODY)"
-echo "$BODY" | grep -q '"total":4096' && pass "/upload large: 4096 bytes total" || fail "/upload large total (body: $BODY)"
+grep -qE '"chunks":[2-9]' <<< "$BODY" && pass "/upload large: multiple chunks" || fail "/upload large chunks (body: $BODY)"
+grep -q '"total":4096' <<< "$BODY" && pass "/upload large: 4096 bytes total" || fail "/upload large total (body: $BODY)"
 
 # ---------------------------------------------------------------------------
 # Middleware runs ahead of upload routes (regression: silent bypass).
@@ -336,7 +336,7 @@ CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "403" ]] && pass "POST /upload + X-Test-Reject returns 403" \
                        || fail "/upload middleware (got $CODE, body: $BODY)"
-echo "$BODY" | grep -q "rejected by middleware" \
+grep -q "rejected by middleware" <<< "$BODY" \
     && pass "/upload middleware: 403 body comes from middleware" \
     || fail "/upload middleware: wrong body ($BODY)"
 
@@ -358,19 +358,19 @@ echo "  --- WebDAV W1 (OPTIONS / MKCOL / DELETE / MOVE) ---"
 
 # OPTIONS — must include DAV: 1 and an Allow header listing the verbs.
 RESP=$(curl "${CURL_OPTS[@]}" -i -X OPTIONS "${BASE_URL}/dav/" 2>/dev/null || true)
-echo "$RESP" | head -1 | grep -q " 200 " \
+head -1 <<< "$RESP" | grep -q " 200 " \
     && pass "OPTIONS /dav/ returns 200" \
-    || fail "OPTIONS /dav/ status (got: $(echo "$RESP" | head -1))"
-echo "$RESP" | grep -qi "^DAV:.*1" \
+    || fail "OPTIONS /dav/ status (got: $(head -1 <<< "$RESP"))"
+grep -qi "^DAV:.*1" <<< "$RESP" \
     && pass "OPTIONS /dav/ advertises DAV: 1" \
     || fail "OPTIONS /dav/ missing DAV: 1 header"
-echo "$RESP" | grep -qi "^Allow:.*PROPFIND" \
+grep -qi "^Allow:.*PROPFIND" <<< "$RESP" \
     && pass "OPTIONS /dav/ Allow header lists PROPFIND" \
     || fail "OPTIONS /dav/ Allow missing PROPFIND"
-echo "$RESP" | grep -qi "^Allow:.*MOVE" \
+grep -qi "^Allow:.*MOVE" <<< "$RESP" \
     && pass "OPTIONS /dav/ Allow header lists MOVE" \
     || fail "OPTIONS /dav/ Allow missing MOVE"
-echo "$RESP" | grep -qi "^Allow:.*COPY" \
+grep -qi "^Allow:.*COPY" <<< "$RESP" \
     && pass "OPTIONS /dav/ Allow header lists COPY" \
     || fail "OPTIONS /dav/ Allow missing COPY"
 
@@ -456,29 +456,29 @@ CODE=$(curl "${CURL_OPTS[@]}" -o /dev/null -w "%{http_code}" -X PROPFIND -H "Dep
 # carrying one <D:response> for the file itself.
 RESP=$(curl "${CURL_OPTS[@]}" -i -X PROPFIND -H "Depth: 0" \
     "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-echo "$RESP" | head -1 | grep -q " 207 " \
+head -1 <<< "$RESP" | grep -q " 207 " \
     && pass "PROPFIND /dav/preset-stat (Depth:0) returns 207" \
-    || fail "PROPFIND status (got: $(echo "$RESP" | head -1))"
-echo "$RESP" | grep -qi "^Content-Type: application/xml" \
+    || fail "PROPFIND status (got: $(head -1 <<< "$RESP"))"
+grep -qi "^Content-Type: application/xml" <<< "$RESP" \
     && pass "PROPFIND emits Content-Type: application/xml" \
     || fail "PROPFIND missing application/xml content-type"
-echo "$RESP" | grep -q '<D:multistatus' \
+grep -q '<D:multistatus' <<< "$RESP" \
     && pass "PROPFIND body has <D:multistatus> root" \
     || fail "PROPFIND missing multistatus"
-echo "$RESP" | grep -q '<D:href>/dav/preset-stat</D:href>' \
+grep -q '<D:href>/dav/preset-stat</D:href>' <<< "$RESP" \
     && pass "PROPFIND href is prefixed correctly" \
     || fail "PROPFIND wrong href"
-echo "$RESP" | grep -q '<D:getcontentlength>42</D:getcontentlength>' \
+grep -q '<D:getcontentlength>42</D:getcontentlength>' <<< "$RESP" \
     && pass "PROPFIND emits getcontentlength" \
     || fail "PROPFIND missing getcontentlength"
 
 # PROPFIND on a directory (Depth: 1) — self entry + children.
 RESP=$(curl "${CURL_OPTS[@]}" -X PROPFIND -H "Depth: 1" \
     "${BASE_URL}/dav/" 2>/dev/null || true)
-echo "$RESP" | grep -q '<D:href>/dav/</D:href>' \
+grep -q '<D:href>/dav/</D:href>' <<< "$RESP" \
     && pass "PROPFIND root self-entry has trailing slash" \
     || fail "PROPFIND root href"
-echo "$RESP" | grep -q '<D:resourcetype><D:collection/></D:resourcetype>' \
+grep -q '<D:resourcetype><D:collection/></D:resourcetype>' <<< "$RESP" \
     && pass "PROPFIND emits collection resourcetype for dirs" \
     || fail "PROPFIND missing collection"
 
@@ -488,13 +488,13 @@ echo "$RESP" | grep -q '<D:resourcetype><D:collection/></D:resourcetype>' \
 # "//" double-slashes. Verify normalization: 207 + no // in any href.
 RESP=$(curl "${CURL_OPTS[@]}" -i -X PROPFIND -H "Depth: 1" \
     "${BASE_URL}/dav/preset-collection/" 2>/dev/null || true)
-echo "$RESP" | head -1 | grep -q " 207 " \
+head -1 <<< "$RESP" | grep -q " 207 " \
     && pass "PROPFIND /dav/preset-collection/ (trailing slash) returns 207" \
-    || fail "PROPFIND /dav/preset-collection/ (got: $(echo "$RESP" | head -1))"
-! echo "$RESP" | grep -q '<D:href>[^<]*//[^<]*</D:href>' \
+    || fail "PROPFIND /dav/preset-collection/ (got: $(head -1 <<< "$RESP"))"
+! grep -q '<D:href>[^<]*//[^<]*</D:href>' <<< "$RESP" \
     && pass "PROPFIND collection href has no // (rel normalized)" \
     || fail "PROPFIND emits double-slash hrefs"
-echo "$RESP" | grep -q '<D:href>/dav/preset-collection/</D:href>' \
+grep -q '<D:href>/dav/preset-collection/</D:href>' <<< "$RESP" \
     && pass "PROPFIND collection self-href ends with single /" \
     || fail "PROPFIND collection href shape"
 
@@ -531,23 +531,23 @@ done
 
 # GET — full body. preset-stat backend returns DAV_FILE_BODY.
 RESP=$(curl "${CURL_OPTS[@]}" -i "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-echo "$RESP" | head -1 | grep -q " 200 " \
+head -1 <<< "$RESP" | grep -q " 200 " \
     && pass "GET /dav/preset-stat returns 200" \
-    || fail "GET /dav/preset-stat (got: $(echo "$RESP" | head -1))"
-echo "$RESP" | grep -q "this is the contents of preset-stat" \
+    || fail "GET /dav/preset-stat (got: $(head -1 <<< "$RESP"))"
+grep -q "this is the contents of preset-stat" <<< "$RESP" \
     && pass "GET body matches DAV_FILE_BODY" \
     || fail "GET body wrong"
-echo "$RESP" | grep -qi "^Last-Modified: " \
+grep -qi "^Last-Modified: " <<< "$RESP" \
     && pass "GET emits Last-Modified" \
     || fail "GET missing Last-Modified"
 
 # GET with Range — partial content.
 RESP=$(curl "${CURL_OPTS[@]}" -i -H "Range: bytes=8-22" \
     "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-echo "$RESP" | head -1 | grep -q " 206 " \
+head -1 <<< "$RESP" | grep -q " 206 " \
     && pass "GET Range bytes=8-22 returns 206" \
     || fail "GET Range status"
-echo "$RESP" | grep -qi "^Content-Range: bytes 8-22/" \
+grep -qi "^Content-Range: bytes 8-22/" <<< "$RESP" \
     && pass "GET Range emits Content-Range" \
     || fail "GET missing Content-Range"
 
@@ -557,10 +557,10 @@ echo "$RESP" | grep -qi "^Content-Range: bytes 8-22/" \
 # handler now distinguishes via a leading-byte check).
 RESP=$(curl "${CURL_OPTS[@]}" -i -H "Range: bytes=99999-" \
     "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-echo "$RESP" | head -1 | grep -q " 416 " \
+head -1 <<< "$RESP" | grep -q " 416 " \
     && pass "GET unsatisfiable Range returns 416" \
-    || fail "GET unsatisfiable Range (got: $(echo "$RESP" | head -1))"
-echo "$RESP" | grep -qi "^Content-Range: bytes \*/" \
+    || fail "GET unsatisfiable Range (got: $(head -1 <<< "$RESP"))"
+grep -qi "^Content-Range: bytes \*/" <<< "$RESP" \
     && pass "GET 416 emits Content-Range: bytes */<size>" \
     || fail "GET 416 missing Content-Range */<size>"
 
@@ -578,13 +578,13 @@ CODE=$(curl "${CURL_OPTS[@]}" -o /dev/null -w "%{http_code}" \
 
 # HEAD — same headers as GET, no body.
 RESP=$(curl "${CURL_OPTS[@]}" -i -X HEAD "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-echo "$RESP" | head -1 | grep -q " 200 " \
+head -1 <<< "$RESP" | grep -q " 200 " \
     && pass "HEAD /dav/preset-stat returns 200" \
     || fail "HEAD status"
-echo "$RESP" | grep -qi "^Content-Length: " \
+grep -qi "^Content-Length: " <<< "$RESP" \
     && pass "HEAD emits Content-Length" \
     || fail "HEAD missing Content-Length"
-echo "$RESP" | grep -qi "^DAV: 1" \
+grep -qi "^DAV: 1" <<< "$RESP" \
     && pass "HEAD emits DAV: 1" \
     || fail "HEAD missing DAV header"
 
@@ -599,16 +599,16 @@ CODE=$(curl "${CURL_OPTS[@]}" -o /dev/null -w "%{http_code}" \
 # Read /dav-status — verify path + len + body preview match.
 RESP=$(http_get "/dav-status?seq=put1")
 BODY=$(echo "$RESP" | sed '$d')
-echo "$BODY" | grep -q '"path":"/uploaded.txt"' \
+grep -q '"path":"/uploaded.txt"' <<< "$BODY" \
     && pass "PUT delivered correct rel path to write_open" \
     || fail "PUT path (body: $BODY)"
-echo "$BODY" | grep -q "\"len\":${#PUT_BODY}" \
+grep -q "\"len\":${#PUT_BODY}" <<< "$BODY" \
     && pass "PUT delivered correct byte count" \
     || fail "PUT len (body: $BODY)"
-echo "$BODY" | grep -q "\"preview\":\"${PUT_BODY}\"" \
+grep -q "\"preview\":\"${PUT_BODY}\"" <<< "$BODY" \
     && pass "PUT body preview matches" \
     || fail "PUT preview (body: $BODY)"
-echo "$BODY" | grep -q '"aborted":false' \
+grep -q '"aborted":false' <<< "$BODY" \
     && pass "PUT delivered clean EOF (aborted=false)" \
     || fail "PUT aborted flag (body: $BODY)"
 [[ "$BODY" == "{\"path\":\"/uploaded.txt\",\"length\":${#PUT_BODY},\"len\":${#PUT_BODY},\"aborted\":false,\"preview\":\"${PUT_BODY}\"}" ]] \
@@ -850,47 +850,47 @@ CODE=$(curl "${CURL_OPTS[@]}" -o /dev/null -w "%{http_code}" \
 
 # OPTIONS
 RESP=$(curl "${CURL_OPTS[@]}" -i -X OPTIONS "${BASE_URL}/dav/" 2>/dev/null || true)
-echo "$RESP" | grep -qi "^X-Test-Dav-Hook: OPTIONS" \
+grep -qi "^X-Test-Dav-Hook: OPTIONS" <<< "$RESP" \
     && pass "before_response: OPTIONS hook fired (method echoed)" \
     || fail "before_response: OPTIONS hook missing"
 
 # PROPFIND
 RESP=$(curl "${CURL_OPTS[@]}" -i -X PROPFIND -H "Depth: 0" \
     "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-echo "$RESP" | grep -qi "^X-Test-Dav-Hook: PROPFIND" \
+grep -qi "^X-Test-Dav-Hook: PROPFIND" <<< "$RESP" \
     && pass "before_response: PROPFIND hook fired" \
     || fail "before_response: PROPFIND hook missing"
 
 # GET
 RESP=$(curl "${CURL_OPTS[@]}" -i "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-echo "$RESP" | grep -qi "^X-Test-Dav-Hook: GET" \
+grep -qi "^X-Test-Dav-Hook: GET" <<< "$RESP" \
     && pass "before_response: GET hook fired" \
     || fail "before_response: GET hook missing"
 
 # HEAD
 RESP=$(curl "${CURL_OPTS[@]}" -i -X HEAD "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-echo "$RESP" | grep -qi "^X-Test-Dav-Hook: HEAD" \
+grep -qi "^X-Test-Dav-Hook: HEAD" <<< "$RESP" \
     && pass "before_response: HEAD hook fired" \
     || fail "before_response: HEAD hook missing"
 
 # PUT — hook fires once at clean EOF, not per chunk.
 RESP=$(curl "${CURL_OPTS[@]}" -i -X PUT -d "hook-test" \
     "${BASE_URL}/dav/hook-test.txt" 2>/dev/null || true)
-echo "$RESP" | grep -qi "^X-Test-Dav-Hook: PUT" \
+grep -qi "^X-Test-Dav-Hook: PUT" <<< "$RESP" \
     && pass "before_response: PUT hook fired at clean EOF" \
     || fail "before_response: PUT hook missing"
 
 # MKCOL
 RESP=$(curl "${CURL_OPTS[@]}" -i -X MKCOL \
     "${BASE_URL}/dav/hook-mkcol" 2>/dev/null || true)
-echo "$RESP" | grep -qi "^X-Test-Dav-Hook: MKCOL" \
+grep -qi "^X-Test-Dav-Hook: MKCOL" <<< "$RESP" \
     && pass "before_response: MKCOL hook fired" \
     || fail "before_response: MKCOL hook missing"
 
 # DELETE
 RESP=$(curl "${CURL_OPTS[@]}" -i -X DELETE \
     "${BASE_URL}/dav/hook-mkcol" 2>/dev/null || true)
-echo "$RESP" | grep -qi "^X-Test-Dav-Hook: DELETE" \
+grep -qi "^X-Test-Dav-Hook: DELETE" <<< "$RESP" \
     && pass "before_response: DELETE hook fired" \
     || fail "before_response: DELETE hook missing"
 
@@ -900,26 +900,26 @@ echo "$RESP" | grep -qi "^X-Test-Dav-Hook: DELETE" \
 # Digest: sha-256=<hex>.
 RESP=$(curl "${CURL_OPTS[@]}" -i -H "Want-Digest: sha-256" \
     "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-echo "$RESP" | head -1 | grep -q " 200 " \
+head -1 <<< "$RESP" | grep -q " 200 " \
     && pass "GET with Want-Digest still returns 200" \
     || fail "GET Want-Digest status"
-echo "$RESP" | grep -qi "^Digest: sha-256=" \
+grep -qi "^Digest: sha-256=" <<< "$RESP" \
     && pass "GET emits Digest: sha-256= header" \
     || fail "GET missing Digest header"
 
 # HEAD inherits the same Digest emission.
 RESP=$(curl "${CURL_OPTS[@]}" -i -X HEAD -H "Want-Digest: sha-256" \
     "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-echo "$RESP" | head -1 | grep -q " 200 " \
+head -1 <<< "$RESP" | grep -q " 200 " \
     && pass "HEAD with Want-Digest returns 200" \
     || fail "HEAD Want-Digest status"
-echo "$RESP" | grep -qi "^Digest: sha-256=" \
+grep -qi "^Digest: sha-256=" <<< "$RESP" \
     && pass "HEAD inherits Digest emission" \
     || fail "HEAD missing Digest header"
 
 # GET without Want-Digest — no Digest header emitted.
 RESP=$(curl "${CURL_OPTS[@]}" -i "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-! echo "$RESP" | grep -qi "^Digest:" \
+! grep -qi "^Digest:" <<< "$RESP" \
     && pass "GET without Want-Digest omits Digest header" \
     || fail "GET added unsolicited Digest"
 
@@ -927,14 +927,14 @@ RESP=$(curl "${CURL_OPTS[@]}" -i "${BASE_URL}/dav/preset-stat" 2>/dev/null || tr
 # omits the header rather than emitting bogus output.
 RESP=$(curl "${CURL_OPTS[@]}" -i -H "Want-Digest: md5" \
     "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-! echo "$RESP" | grep -qi "^Digest:" \
+! grep -qi "^Digest:" <<< "$RESP" \
     && pass "GET Want-Digest unsupported-algo omits Digest" \
     || fail "GET emitted Digest despite backend AXL_ERR"
 
 # Want-Digest with a totally unknown single algo — no header.
 RESP=$(curl "${CURL_OPTS[@]}" -i -H "Want-Digest: bogus-algo" \
     "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-! echo "$RESP" | grep -qi "^Digest:" \
+! grep -qi "^Digest:" <<< "$RESP" \
     && pass "GET Want-Digest unknown-algo omits Digest" \
     || fail "GET emitted Digest for unknown algo"
 
@@ -942,7 +942,7 @@ RESP=$(curl "${CURL_OPTS[@]}" -i -H "Want-Digest: bogus-algo" \
 # one the backend supports, emit it (sha-256 here).
 RESP=$(curl "${CURL_OPTS[@]}" -i -H "Want-Digest: md5, sha-256" \
     "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-echo "$RESP" | grep -qi "^Digest: sha-256=" \
+grep -qi "^Digest: sha-256=" <<< "$RESP" \
     && pass "GET Want-Digest multi-algo picks the supported one" \
     || fail "GET multi-algo Want-Digest"
 
@@ -950,10 +950,10 @@ echo "$RESP" | grep -qi "^Digest: sha-256=" \
 # not the slice. Emission still happens on 206.
 RESP=$(curl "${CURL_OPTS[@]}" -i -H "Want-Digest: sha-256" \
     -H "Range: bytes=0-5" "${BASE_URL}/dav/preset-stat" 2>/dev/null || true)
-echo "$RESP" | head -1 | grep -q " 206 " \
+head -1 <<< "$RESP" | grep -q " 206 " \
     && pass "Range + Want-Digest returns 206" \
     || fail "Range + Want-Digest status"
-echo "$RESP" | grep -qi "^Digest: sha-256=" \
+grep -qi "^Digest: sha-256=" <<< "$RESP" \
     && pass "Range response still emits Digest (over full file)" \
     || fail "Range omitted Digest"
 

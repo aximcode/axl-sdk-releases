@@ -402,12 +402,6 @@ axl_config_setv(AxlConfig *cfg, ...)
     }
 
     va_start(ap, cfg);
-    /* clang-tidy 18's clang-analyzer-valist.Uninitialized loses track
-       of ap inside this loop and reports a false positive. Fixed
-       upstream by LLVM PR #156682 (merged 2025-09-08, valist checker
-       consolidation); remove the NOLINT once the CI runner's
-       clang-tidy is new enough. */
-    // NOLINTNEXTLINE(clang-analyzer-valist.Uninitialized)
     while ((key = va_arg(ap, const char *)) != NULL) {
         const char *value = va_arg(ap, const char *);
         if (axl_config_set(cfg, key, value) != AXL_OK) {

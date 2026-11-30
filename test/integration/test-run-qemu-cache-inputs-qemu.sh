@@ -15,6 +15,8 @@
 #
 # Usage: ./test/integration/test-run-qemu-cache-inputs-qemu.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
@@ -25,7 +27,7 @@ pass() { echo "  PASS: $1"; PASS=$((PASS+1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL+1)); }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 printf 'x' > "$WORK/dummy.efi"
 printf 'v1' > "$WORK/extra.bin"
 printf 'echo RQ-CACHE-BOOTED\r\nreset -s\r\n' > "$WORK/custom.nsh"

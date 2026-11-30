@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=none needs= est=15 local-only=0
+# test-meta: arch=none needs= est=46 local-only=0
 # test-run-integration-arch.sh -- run-integration.sh's --arch takes either
 # spelling of an arch and refuses anything else.
 #

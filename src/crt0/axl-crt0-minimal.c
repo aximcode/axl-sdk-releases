@@ -138,6 +138,11 @@ void axl_stream_init(void) __attribute__((weak));
  * so the armed status must be honored on THIS return path. */
 unsigned long long axl_backend_resolve_exit_status(int rc);
 
+/* Declared in src/mem/axl-mem-internal.h. WEAK: an image that never
+ * allocates does not link axl-mem.o, has nothing to report, and must not
+ * be made to link it by this call. */
+void _axl_mem_report_refusals_at_exit(void) __attribute__((weak));
+
 #ifdef AXL_MEM_DEBUG
 /* Declared in src/mem/axl-mem-internal.h; hand-declared here for the same
  * reason as the hooks above — this stub links against libaxl.a but does not
@@ -190,6 +195,9 @@ _AxlEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 #ifdef AXL_MEM_DEBUG
     _axl_mem_dump_leaks_at_exit();
 #endif
+    if (_axl_mem_report_refusals_at_exit != NULL) {
+        _axl_mem_report_refusals_at_exit();
+    }
 
     /* newlib's arena, if main ever malloc'd, back to the firmware -- the
      * same last step _axl_cleanup takes. See axl-libc-heap-internal.h. */

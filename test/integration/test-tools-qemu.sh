@@ -1,10 +1,14 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=31 local-only=1 guest=plain
+# test-meta: arch=x64 needs= est=20 local-only=1 guest=none
 # test-tools-qemu — behavioral coverage for the CLI tools that the
 # happy-path output test (test-tools.sh) doesn't reach: EXIT CODES
-# (%lasterror%), ERROR/failure paths (missing file, bad args), and the
-# same battery on BOTH the modern EDK2 shell AND the legacy EFI 1.x shell
-# (Shell106), where behavior can diverge.
+# (%lasterror%), ERROR/failure paths (missing file, bad args), on the
+# legacy EFI 1.x shell (Shell106), where behavior can diverge from the
+# modern EDK2 shell's. The modern-shell battery is
+# test/integration/py/tools/test_tools.py (pytest, on leased guests); this
+# script keeps only what needs Shell106. X64 only: Shell106 is an x86 image.
+# guest=none: both boots run Shell106 (--shell), which run-qemu.sh refuses on
+# a leased guest -- a lease would be held and every run boot anyway.
 #
 # Motivation: a round of hand-testing on the legacy shell surfaced a
 # cluster of issues invisible to output-only checks — every non-zero tool
@@ -18,9 +22,9 @@
 # optionally a substring that MUST appear (e.g. an error message) or MUST
 # NOT appear in the output.
 #
-# LOCAL-ONLY: the legacy-shell half needs Shell106.efi (an x86 EFI Toolkit
-# binary not redistributable here). Point AXL_OLD_SHELL_EFI at a copy;
-# absent it, only the modern-shell half runs. Ratchet-exempt (scenario
+# LOCAL-ONLY: it needs Shell106.efi (an x86 EFI Toolkit binary not
+# redistributable here). Point AXL_OLD_SHELL_EFI at a copy; absent it (or on
+# AARCH64) the script SKIPs (exit 77) saying why. Ratchet-exempt (scenario
 # assertions, not a unit binary's count).
 #
 # Usage: [AXL_OLD_SHELL_EFI=/path/to/Shell106.efi] \
@@ -38,6 +42,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 PROJECT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+OLD_SHELL="${AXL_OLD_SHELL_EFI:-$HOME/work/dell/delldiags/local/legacy-corpus/EFI/Boot/Shell106.efi}"
+if [[ "$TEST_ARCH" != "X64" ]]; then
+    echo "test-tools-qemu: SKIP (Shell106 is an x86 image; $TEST_ARCH has no legacy shell to test)"
+    exit 77
+fi
+if [[ ! -f "$OLD_SHELL" ]]; then
+    echo "test-tools-qemu: SKIP (no Shell106.efi at $OLD_SHELL; set AXL_OLD_SHELL_EFI)"
+    exit 77
+fi
 _arch_lc=$(echo "$TEST_ARCH" | tr 'A-Z' 'a-z')
 [[ "$_arch_lc" == "aarch64" ]] && _arch_lc="aa64"
 NATIVE_DIR="$(test_build_dir)"
@@ -48,18 +61,17 @@ RUN_QEMU="$PROJECT_DIR/scripts/run-qemu.sh"
 
 TOOLS_DIR="$NATIVE_DIR/tools"
 if [[ ! -d "$TOOLS_DIR" ]]; then
-    echo "WARN: tools not built at $TOOLS_DIR; skipping."
-    echo "test-tools-qemu: SKIP"
-    exit 0
+    echo "test-tools-qemu: SKIP (tools not built at $TOOLS_DIR)"
+    exit 77
 fi
 
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # ---------------------------------------------------------------------------
-# Fixtures staged beside the tools. The cases name them relatively (the
-# Shell's current directory: the boot disk's root, or a pooled run's own
-# directory), so the battery runs on a leased guest too.
+# Fixtures staged beside the tools on the boot disk. The cases name them
+# relatively: the Shell's current directory is the disk's root (cd \ in the
+# nsh).
 # ---------------------------------------------------------------------------
 printf 'AximCode axl-sdk sample\nsecond line has axl in it\nthe quick brown fox\n' \
     > "$WORK/sample.txt"
@@ -173,11 +185,11 @@ assert_cases() {
             ok=0; why="exit=$got_dec want=$want_rc"
         fi
         if [[ $ok -eq 1 && "$present" != "-" ]] \
-           && ! echo "$out" | grep -qa "$present"; then
+           && ! grep -qa "$present" <<< "$out"; then
             ok=0; why="missing '$present' in output"
         fi
         if [[ $ok -eq 1 && "$absent" != "-" ]] \
-           && echo "$out" | grep -qa "$absent"; then
+           && grep -qa "$absent" <<< "$out"; then
             ok=0; why="unwanted '$absent' in output"
         fi
         if [[ $ok -eq 1 ]]; then
@@ -208,31 +220,15 @@ run_battery() { # shell_label, extra run-qemu args...
 }
 
 # ---------------------------------------------------------------------------
-# Modern EDK2 shell (always).
+# Legacy EFI 1.x shell (Shell106).
 # ---------------------------------------------------------------------------
-echo "=== tools on the modern EDK2 shell ($TEST_ARCH) ==="
-MODERN_LOG="$WORK/modern.log"
-run_battery modern > "$MODERN_LOG"
-if ! grep -qa "TALL_DONE" "$MODERN_LOG"; then
-    test_host_fail "[modern] battery completed (TALL_DONE)"
+echo "=== tools on the legacy EFI 1.x shell (Shell106) ==="
+OLD_LOG="$WORK/old.log"
+run_battery old --shell "$OLD_SHELL" > "$OLD_LOG"
+if ! grep -qa "TALL_DONE" "$OLD_LOG"; then
+    test_host_fail "[legacy] battery completed (TALL_DONE)"
 fi
-assert_cases modern "$MODERN_LOG"
-
-# ---------------------------------------------------------------------------
-# Legacy EFI 1.x shell (Shell106) — only when available and on X64.
-# ---------------------------------------------------------------------------
-OLD_SHELL="${AXL_OLD_SHELL_EFI:-$HOME/work/dell/delldiags/local/legacy-corpus/EFI/Boot/Shell106.efi}"
-if [[ "$TEST_ARCH" == "X64" && -f "$OLD_SHELL" ]]; then
-    echo "=== tools on the legacy EFI 1.x shell (Shell106) ==="
-    OLD_LOG="$WORK/old.log"
-    run_battery old --shell "$OLD_SHELL" > "$OLD_LOG"
-    if ! grep -qa "TALL_DONE" "$OLD_LOG"; then
-        test_host_fail "[legacy] battery completed (TALL_DONE)"
-    fi
-    assert_cases legacy "$OLD_LOG"
-else
-    echo "legacy-shell half: SKIP (need X64 + AXL_OLD_SHELL_EFI / Shell106.efi)"
-fi
+assert_cases legacy "$OLD_LOG"
 
 # ---------------------------------------------------------------------------
 # mkrd must NOT clobber the user's %path%. On the legacy shell `map -r` rewrites
@@ -265,26 +261,24 @@ NSH
         "$TOOLS_DIR/mkrd.efi" 2>&1 | sed 's/\x1b\[[0-9;]*[A-Za-z]//g'; } || true
 }
 
-if [[ "$TEST_ARCH" == "X64" && -f "$OLD_SHELL" ]]; then
-    echo "=== mkrd %path% preservation (legacy shell) ==="
-    MKRD_LOG="$WORK/mkrd.log"
-    mkrd_path_scenario old --shell "$OLD_SHELL" > "$MKRD_LOG"
-    grep -aE "MKRD_PATH_(BEFORE|AFTER)|RAM disk created" "$MKRD_LOG" | sed 's/^/  /'
-    # The disk must actually get created, and %path% must read back IDENTICAL
-    # after: pre-fix that depended on axl_map_refresh's restore surviving the
-    # legacy shell's in-context `map -r`; now nothing rewrites it in the first
-    # place. Both halves still matter — a create that silently fails would also
-    # leave %path% intact.
-    _pbefore=$(grep -aoE 'MKRD_PATH_BEFORE=\[[^]]*\]' "$MKRD_LOG" | tail -1)
-    _pafter=$(grep -aoE 'MKRD_PATH_AFTER=\[[^]]*\]' "$MKRD_LOG"  | tail -1)
-    _pbefore=${_pbefore#MKRD_PATH_BEFORE=}
-    _pafter=${_pafter#MKRD_PATH_AFTER=}
-    if grep -qa "RAM disk created" "$MKRD_LOG" \
-       && [[ -n "$_pafter" && "$_pbefore" == "$_pafter" ]]; then
-        test_host_pass "[legacy] mkrd preserves %path% (it runs no map -r)"
-    else
-        test_host_fail "[legacy] mkrd preserves %path% (before=$_pbefore after=$_pafter)"
-    fi
+echo "=== mkrd %path% preservation (legacy shell) ==="
+MKRD_LOG="$WORK/mkrd.log"
+mkrd_path_scenario old --shell "$OLD_SHELL" > "$MKRD_LOG"
+grep -aE "MKRD_PATH_(BEFORE|AFTER)|RAM disk created" "$MKRD_LOG" | sed 's/^/  /'
+# The disk must actually get created, and %path% must read back IDENTICAL
+# after: pre-fix that depended on axl_map_refresh's restore surviving the
+# legacy shell's in-context `map -r`; now nothing rewrites it in the first
+# place. Both halves still matter — a create that silently fails would also
+# leave %path% intact.
+_pbefore=$(grep -aoE 'MKRD_PATH_BEFORE=\[[^]]*\]' "$MKRD_LOG" | tail -1)
+_pafter=$(grep -aoE 'MKRD_PATH_AFTER=\[[^]]*\]' "$MKRD_LOG"  | tail -1)
+_pbefore=${_pbefore#MKRD_PATH_BEFORE=}
+_pafter=${_pafter#MKRD_PATH_AFTER=}
+if grep -qa "RAM disk created" "$MKRD_LOG" \
+   && [[ -n "$_pafter" && "$_pbefore" == "$_pafter" ]]; then
+    test_host_pass "[legacy] mkrd preserves %path% (it runs no map -r)"
+else
+    test_host_fail "[legacy] mkrd preserves %path% (before=$_pbefore after=$_pafter)"
 fi
 
 test_host_summary "tool behavior ($TEST_ARCH)"

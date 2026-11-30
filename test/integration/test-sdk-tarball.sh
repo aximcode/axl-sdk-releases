@@ -44,7 +44,7 @@ set -uo pipefail
 MAKER="$PROJECT_DIR/scripts/make-release-assets.sh"
 VERSION="$(cat "$PROJECT_DIR/VERSION")"
 
-WORK="$(mktemp -d -t axl-sdktar.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-sdktar.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 echo "=== SDK tarball ==="
 echo ""
@@ -268,7 +268,7 @@ STAGE_HINT="_CPack_Packages"
 BAKED="$(grep -rIl -- "$STAGE_HINT" "$SDK" 2>/dev/null || true)"
 if [[ -n "$BAKED" ]]; then
     test_host_fail "no build-machine staging path is baked into the archive"
-    echo "$BAKED" | head -3 | sed 's/^/      /'
+    head -3 <<< "$BAKED" | sed 's/^/      /'
 else
     test_host_pass "no build-machine staging path is baked into the archive"
 fi

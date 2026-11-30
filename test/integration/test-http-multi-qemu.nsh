@@ -1,11 +1,11 @@
 @echo -off
 echo Connecting drivers...
 connect -r
-stall 1000000
+sleep.efi 1
 echo Configuring network via DHCP...
 ifconfig -s eth0 dhcp
-stall 3000000
+netinfo.efi wait
 ifconfig -l
-stall 1000000
+sleep.efi 1
 echo Starting multi-server (TLS 8443 + plain 8081, shared loop)...
 AxlTestNet.efi serve-multi-tls

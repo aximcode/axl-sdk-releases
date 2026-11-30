@@ -230,6 +230,10 @@ FORCE_LANG=""
 # consumers build their own .a libraries that then link via a
 # subsequent axl-cc invocation.
 COMPILE_ONLY=false
+# --archive: build a static library (.a) from objects with the toolchain's own
+# ar, instead of compiling or linking anything. See its block below the
+# toolchain resolution.
+ARCHIVE=false
 # --hosted: REMOVED (T3), and it fails loudly rather than silently. C++ is
 # compiled hosted unconditionally now, which is what the flag used to turn on.
 #
@@ -250,6 +254,10 @@ ALLOW_UEFI=false
 # consumer genuinely needs it, that intent belongs ON THE BUILD LINE where a
 # reviewer sees it, rather than expressed by quietly defeating a check.
 ALLOW_HOST_PATHS=false
+
+# The arguments as given: --archive re-reads them, to refuse anything it would
+# otherwise ignore.
+AXL_CC_ARGV=("$@")
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -306,6 +314,7 @@ while [[ $# -gt 0 ]]; do
         --allow-host-paths) ALLOW_HOST_PATHS=true; shift ;;
         -x)         FORCE_LANG="$2"; shift 2 ;;
         -c)         COMPILE_ONLY=true; shift ;;
+        --archive)  ARCHIVE=true; shift ;;
         --run)      RUN=true; shift
                     # Remaining args after --run are passed to run-qemu.sh
                     while [[ $# -gt 0 ]]; do
@@ -355,8 +364,8 @@ while [[ $# -gt 0 ]]; do
             exit 0 ;;
         -h|--help)
             # Quoted delimiter: the body is literal — an unquoted <<HELP
-            # would run the backticked `ar rcs` in the examples as a
-            # command substitution (printing ar's usage instead of ours).
+            # would expand any backticks or $(...) in the examples as a
+            # command substitution.
             # @PROG@ is substituted afterwards by sed rather than by the shell,
             # so the invoked name reaches the text without giving up that
             # protection.
@@ -365,6 +374,7 @@ while [[ $# -gt 0 ]]; do
 
 Usage: @PROG@ [OPTIONS] source.c [source2.cpp ...] [-o output.efi]
        @PROG@ [OPTIONS] source.c --run [run-qemu args...]
+       @PROG@ [--arch ARCH] --archive -o libfoo.a obj1.o [obj2.o ...]
 
 Sources are dispatched per file extension: .c → gcc; .cpp / .cc /
 .cxx → g++ (with -fno-exceptions -fno-rtti -std=c++23 baked in).
@@ -523,6 +533,11 @@ Options:
                         vtables and __dynamic_cast live.
   -x LANG               Force language for subsequent sources: 'c' or
                         'c++'. Default is per-file by extension.
+  --archive             Archive the given .o files into the static
+                        library named by -o, with the toolchain's own
+                        ar, and do nothing else. The library is
+                        RECREATED, never updated in place, so an object
+                        dropped from the list leaves no stale member.
   -c                    Compile only; skip the link / objcopy /
                         pe-set-debug steps.  Each source becomes a
                         single .o.  Lets consumers build their own
@@ -596,7 +611,7 @@ Examples:
   @PROG@ --service my-service service.c
   @PROG@ --compress big-tool.c -o big-tool.efi   # packed if it pays
   @PROG@ -c lib1.cpp -o lib1.o                 # compile-only
-  ar rcs libfoo.a lib1.o lib2.o                # archive your sources
+  @PROG@ --archive -o libfoo.a lib1.o lib2.o   # archive your objects
   @PROG@ hello.cpp libfoo.a -o hello.efi       # link against your .a
 
 Toolchain: gcc (C), g++ (C++)
@@ -628,6 +643,52 @@ CPPALIAS
         *)      SOURCES+=("$1"); shift ;;
     esac
 done
+
+# --archive takes -o, --arch and objects, and nothing else. Every other option
+# means something only to a compile or a link, neither of which happens here,
+# so one would be silently ignored -- refused instead, by name. A source needs
+# compiling (that is -c's job), and an archive inside an archive is not
+# something ld reads. Checked first, before the usage and file checks and the
+# --service build, and before any toolchain lookup.
+if [[ "$ARCHIVE" == "true" ]]; then
+    _i=0
+    _seen_o=false
+    while (( _i < ${#AXL_CC_ARGV[@]} )); do
+        _a="${AXL_CC_ARGV[_i]}"
+        case "$_a" in
+            --archive|--verbose|-v) ;;
+            # -x: axl-c++ is axl-cc -x c++, and a language selects nothing here.
+            --arch|-x) _i=$((_i + 1)) ;;
+            -o)
+                _i=$((_i + 1))
+                if [[ "$_seen_o" == "true" ]]; then
+                    echo "ERROR: --archive takes one -o, not two: ${AXL_CC_ARGV[_i]}" >&2
+                    exit 1
+                fi
+                _seen_o=true ;;
+            -*)
+                echo "ERROR: --archive takes only --arch, -o and object files, not: $_a" >&2
+                exit 1 ;;
+            *.o) ;;
+            *)
+                echo "ERROR: --archive takes object files (.o) only: $_a" >&2
+                exit 1 ;;
+        esac
+        _i=$((_i + 1))
+    done
+    if [[ -z "$OUTPUT" ]]; then
+        echo "ERROR: --archive needs -o FILE.a" >&2
+        exit 1
+    fi
+    if [[ "$OUTPUT" != *.a ]]; then
+        echo "ERROR: --archive -o must name a .a file: $OUTPUT" >&2
+        exit 1
+    fi
+    if [[ ${#SOURCES[@]} -eq 0 ]]; then
+        echo "ERROR: --archive needs at least one object file" >&2
+        exit 1
+    fi
+fi
 
 # --print-toolchain answers a question about the INSTALL, not about a build, so
 # it is the one invocation with nothing to compile.
@@ -729,8 +790,8 @@ fi
 # Split SOURCES into compilables vs pre-built objects/archives.
 # .o and .a files are passed straight to the linker (or, with -c,
 # rejected as nonsensical — there's nothing to compile).  This lets
-# consumers build their own libraries with `axl-cc -c ...; ar rcs
-# libfoo.a *.o` and then link them via a subsequent axl-cc invocation
+# consumers build their own libraries with `axl-cc -c ...; axl-cc --archive
+# -o libfoo.a *.o` and then link them via a subsequent axl-cc invocation
 # (`axl-cc app.cpp libfoo.a -o app.efi`).
 COMPILE_SOURCES=()
 PREBUILT_OBJS=()
@@ -803,8 +864,33 @@ fi
 # after these, and the last -f wins.
 STACK_PROTECTOR="-fstack-protector-strong -mstack-protector-guard=global"
 
-TMPDIR="/tmp/axl-cc-$$"
-mkdir -p "$TMPDIR"
+# The scratch directory: made with mktemp in the caller's TMPDIR (a test
+# run's is its tree's scratch root), and removed on EVERY exit -- a run
+# killed mid-compile (a timeout, a Ctrl-C) included. Cleanup used to be by
+# hand on each success and error path, which a signal skips: 120
+# /tmp/axl-cc-<pid> directories piled up that way. Guarded by $BASHPID, as
+# scripts/axl-trap.sh's axl_trap_exit is: a child bash forked from here that
+# took a signal before resetting its traps must not delete the parent's
+# directory. Inline because axl-cc ships alone, with no helper beside it.
+#
+# The CALLER's TMPDIR is kept (and whether it was set at all): a TMPDIR the
+# caller exported is reassigned here, so every child sees this scratch path,
+# and the two exec's below hand control to programs that outlive it --
+# run-qemu.sh's own mktemp would aim at a directory already removed.
+# _axl_cc_restore_tmpdir puts the caller's back before each.
+_axl_cc_caller_tmpdir_set=${TMPDIR+set}
+_axl_cc_caller_tmpdir=${TMPDIR-}
+_axl_cc_restore_tmpdir() {
+    if [[ -n "$_axl_cc_caller_tmpdir_set" ]]; then TMPDIR="$_axl_cc_caller_tmpdir"; else unset TMPDIR; fi
+}
+_axl_cc_scratch="$(mktemp -d "${TMPDIR:-/tmp}/axl-cc.XXXXXXXX")" \
+    || { echo "axl-cc: cannot make a scratch directory in ${TMPDIR:-/tmp}" >&2; exit 1; }
+TMPDIR="$_axl_cc_scratch"
+# Its own variable, not TMPDIR, which is the caller's again before the exec's
+# -- as is every hand-written `rm -rf "$_axl_cc_scratch"` below, so no cleanup
+# can ever reach the caller's TMPDIR whatever order a later edit puts it in.
+# exit-trap: bare -- axl-cc ships standalone (no axl-trap.sh beside it in the SDK); guarded by $BASHPID as axl_trap_exit is
+trap '[[ $BASHPID == '"$$"' ]] && rm -rf -- "$_axl_cc_scratch"' EXIT
 
 # Raw UEFI access is granted per IMAGE TYPE, not to everyone with the include
 # path. <uefi/axl-uefi.h> refuses to compile without AXL_ALLOW_UEFI, so an
@@ -928,6 +1014,23 @@ if [[ "$AXL_TOOLCHAIN" == "auto" ]]; then
     fi
 fi
 
+# --archive: the toolchain's own ar, now that CROSS is resolved. The SAME ar the
+# link's ld comes from, so an archive reads back with the linker that will use
+# it -- for aa64 that is ARM's bare-metal binutils, never the host's.
+#
+# REBUILT FROM SCRATCH. `ar rcs` updates an existing archive: it replaces the
+# members it is given and KEEPS every other one, so a source a project
+# dropped would still be linked from a stale member until someone deleted the
+# file by hand. CMake's own static-library rule deletes before archiving for
+# the same reason. `D`: deterministic (zero timestamps, uids and modes), so
+# the same objects make byte-identical archives.
+if [[ "$ARCHIVE" == "true" ]]; then
+    rm -rf -- "$_axl_cc_scratch"   # made above for the compile and link this skips
+    rm -f -- "$OUTPUT"
+    _axl_cc_restore_tmpdir
+    exec "${CROSS}ar" rcsD "$OUTPUT" "${SOURCES[@]}"
+fi
+
 # ` (auto)` distinguishes a variant that was CHOSEN from one that was resolved,
 # which is the difference between "my build is configured wrong" and "this
 # machine has no toolchain installed".
@@ -948,7 +1051,7 @@ if [[ "$AXL_TC_RESOLVED" == "host" && "$ARCH" != "x64" ]]; then
     echo "       binutils provides -- ARM's bare-metal toolchain supplies it." >&2
     echo "       Build $ARCH with the bare-metal toolchain:" >&2
     echo "         axl toolchain install aa64" >&2
-    rm -rf "$TMPDIR"
+    rm -rf "$_axl_cc_scratch"
     exit 1
 fi
 
@@ -963,7 +1066,7 @@ fi
 # variant word on stdout, nothing else.
 if [[ "$PRINT_TOOLCHAIN" == "true" ]]; then
     printf '%s\n' "$AXL_TC_RESOLVED"
-    rm -rf "$TMPDIR"
+    rm -rf "$_axl_cc_scratch"
     exit 0
 fi
 
@@ -1009,7 +1112,7 @@ axl_cc_refuse_cxx_under_host() {
     echo "         axl toolchain install x64" >&2
     echo "       Once installed it is selected automatically; nothing else" >&2
     echo "       needs to change." >&2
-    rm -rf "$TMPDIR"
+    rm -rf "$_axl_cc_scratch"
     exit 1
 }
 # Before the C++ compiler validation below, deliberately: that check would
@@ -1040,7 +1143,7 @@ axl_cc_note_missing_hosted_header() {   # <compiler stderr file>
     # reason (a plain syntax error, say) makes grep find nothing and exit 1,
     # which pipefail then hands to this ASSIGNMENT -- and under -e that
     # aborts the whole script right here, silently, skipping the caller's
-    # `rm -rf "$TMPDIR"` (measured with `bash -x`: it exits at `hit=` with no
+    # `rm -rf "$_axl_cc_scratch"` (measured with `bash -x`: it exits at `hit=` with no
     # trace of ever reaching the caller's cleanup). "No match" is an
     # expected, ordinary outcome of this grep, not a failure to propagate.
     hit="$(grep -oE '(stdio|stdlib|string|math|ctype|time|errno|assert|inttypes|wchar|locale|signal|setjmp|limits)\.h' \
@@ -1075,13 +1178,13 @@ if [[ ${#COMPILE_SOURCES[@]} -gt 0 ]]; then
     if [[ ${#STD_C[@]} -gt 0 && "$HAS_C" == "false" ]]; then
         echo "ERROR: ${STD_C[*]} names a C standard, but every source in this" >&2
         echo "       build compiles as C++. Use a c++NN / gnu++NN standard." >&2
-        rm -rf "$TMPDIR"
+        rm -rf "$_axl_cc_scratch"
         exit 1
     fi
     if [[ "$STD_CXX_SET" == "true" && "$HAS_CPP" == "false" ]]; then
         echo "ERROR: ${STD_CXX[*]} names a C++ standard, but every source in" >&2
         echo "       this build compiles as C. Use a cNN / gnuNN standard." >&2
-        rm -rf "$TMPDIR"
+        rm -rf "$_axl_cc_scratch"
         exit 1
     fi
 fi
@@ -1115,7 +1218,7 @@ axl_cc_reject_host_paths() {
     echo "       docs/AXL-Libc-Substrate-Design.md." >&2
     echo "       If you genuinely need this, say so on the build line:" >&2
     echo "         $AXL_PROG --allow-host-paths ..." >&2
-    rm -rf "$TMPDIR"
+    rm -rf "$_axl_cc_scratch"
     exit 1
 }
 if [[ "$ALLOW_HOST_PATHS" != "true" ]]; then
@@ -1220,7 +1323,7 @@ if [[ "$HAS_C" == "true" || ${#EMBEDS[@]} -gt 0 ]] \
         echo "         - install a host gcc via your distro's package manager" >&2
         echo "         - install AXL's own bare-metal toolchain:" >&2
         echo "             axl toolchain install x64" >&2
-        rm -rf "$TMPDIR"
+        rm -rf "$_axl_cc_scratch"
         exit 1
     fi
     if [[ -z "$GCC_BIN" ]]; then
@@ -1238,7 +1341,7 @@ if [[ "$HAS_C" == "true" || ${#EMBEDS[@]} -gt 0 ]] \
     fi
     echo "       C is compiled bare-metal on both arches so a build uses no" >&2
     echo "       host headers; see docs/AXL-Libc-Substrate-Design.md." >&2
-    rm -rf "$TMPDIR"
+    rm -rf "$_axl_cc_scratch"
     exit 1
 fi
 
@@ -1257,7 +1360,7 @@ axl_cc_in_source_tree && axl_cc_refuse_source_tree
 
 if [[ ! -d "$LIB_DIR" ]]; then
     echo "ERROR: no SDK libraries for arch '$ARCH' in $LIB_DIR" >&2
-    rm -rf "$TMPDIR"
+    rm -rf "$_axl_cc_scratch"
     exit 1
 fi
 
@@ -1292,7 +1395,7 @@ if [[ "$HAS_CPP" == "true" ]]; then
         echo "       C++ is compiled bare-metal on both arches: a glibc-targeted" >&2
         echo "       g++ reads the exception globals and the stack canary through" >&2
         echo "       %fs, which UEFI never sets up. See docs/AXL-Cxx-Design.md." >&2
-        rm -rf "$TMPDIR"
+        rm -rf "$_axl_cc_scratch"
         exit 1
     fi
 fi
@@ -1327,7 +1430,7 @@ if [[ "$AXL_TC_RESOLVED" == "host" ]] \
         echo "ERROR: $GCC_BIN could not report its own include directory" >&2
         echo "       (-print-file-name=include gave '${_hostinc:-<nothing>}')," >&2
         echo "       so the freestanding header set cannot be located." >&2
-        rm -rf "$TMPDIR"
+        rm -rf "$_axl_cc_scratch"
         exit 1
     fi
     # No trailing slash: the value is substituted into `grep -v "^$dir/"`
@@ -1361,7 +1464,7 @@ if [[ "$COMPRESS" == "true" && "$COMPILE_ONLY" != "true" ]]; then
             echo "ERROR: --compress: this SDK has no $_p." >&2
             echo "       It was staged before packed images were supported;" >&2
             echo "       re-run scripts/install.sh." >&2
-            rm -rf "$TMPDIR"
+            rm -rf "$_axl_cc_scratch"
             exit 1
         fi
     done
@@ -1378,7 +1481,7 @@ OBJS=()
 # (and -o is forbidden — same gcc behavior).
 if [[ "$COMPILE_ONLY" == "true" && ${#COMPILE_SOURCES[@]} -gt 1 && -n "${OUTPUT_USER_SET:-}" ]]; then
     echo "ERROR: -c with multiple source files cannot use -o" >&2
-    rm -rf "$TMPDIR"
+    rm -rf "$_axl_cc_scratch"
     exit 1
 fi
 
@@ -1451,7 +1554,7 @@ for src in "${COMPILE_SOURCES[@]}"; do
             ${UEFI_DEFINE[@]+"${UEFI_DEFINE[@]}"} \
             -isystem "$SDK_DIR/include/axl-sdk" \
             ${CFLAGS_EXTRA[@]+"${CFLAGS_EXTRA[@]}"} \
-            -c "$src" -o "$obj" || { echo "ERROR: C++ compilation failed: $src" >&2; rm -rf "$TMPDIR"; exit 1; }
+            -c "$src" -o "$obj" || { echo "ERROR: C++ compilation failed: $src" >&2; rm -rf "$_axl_cc_scratch"; exit 1; }
     else
         # Built as an ARRAY and echoed MANUALLY, NOT through run_cmd (mirrors
         # the hermeticity -M pass below, same reason): run_cmd's own
@@ -1499,7 +1602,7 @@ for src in "${COMPILE_SOURCES[@]}"; do
         if [[ $cc_rc -ne 0 ]]; then
             echo "ERROR: compilation failed: $src" >&2
             axl_cc_note_missing_hosted_header "$cc_err"
-            rm -rf "$TMPDIR"
+            rm -rf "$_axl_cc_scratch"
             exit 1
         fi
     fi
@@ -1569,7 +1672,7 @@ for src in "${COMPILE_SOURCES[@]}"; do
             echo "       the host-header check did not run. A check that" >&2
             echo "       cannot see is worse than none." >&2
             sed 's/^/       /' "$TMPDIR/herm.err" >&2
-            rm -f "$obj"; rm -rf "$TMPDIR"; exit 1
+            rm -f "$obj"; rm -rf "$_axl_cc_scratch"; exit 1
         fi
         # A HOST location is /usr or /lib -- EXCEPT the SDK's own tree and the
         # toolchain's, both of which legitimately live there.
@@ -1615,7 +1718,7 @@ for src in "${COMPILE_SOURCES[@]}"; do
                 echo "       match nothing and report clean regardless of what" >&2
                 echo "       $src opened. Refusing rather than checking" >&2
                 echo "       nothing." >&2
-                rm -f "$obj"; rm -rf "$TMPDIR"; exit 1
+                rm -f "$obj"; rm -rf "$_axl_cc_scratch"; exit 1
             fi
             _herm_tc_root="$_hostinc"
         fi
@@ -1644,7 +1747,7 @@ for src in "${COMPILE_SOURCES[@]}"; do
             echo "       See docs/AXL-Libc-Substrate-Design.md; if you genuinely" >&2
             echo "       need this, say so on the build line:" >&2
             echo "         $AXL_PROG --allow-host-paths ..." >&2
-            rm -f "$obj"; rm -rf "$TMPDIR"; exit 1
+            rm -f "$obj"; rm -rf "$_axl_cc_scratch"; exit 1
         fi
     fi
 
@@ -1655,7 +1758,7 @@ done
 # -c short-circuit: each source has its own .o now; nothing more to do.
 # Pre-built .o/.a inputs are illegal in -c mode (caught above).
 if [[ "$COMPILE_ONLY" == "true" ]]; then
-    rm -rf "$TMPDIR"
+    rm -rf "$_axl_cc_scratch"
     for o in "${OBJS[@]}"; do echo "$o"; done
     exit 0
 fi
@@ -1676,11 +1779,11 @@ for spec in ${EMBEDS[@]+"${EMBEDS[@]}"}; do
 
     if [[ ! -f "$embed_path" ]]; then
         echo "ERROR: --embed: file not found: $embed_path" >&2
-        rm -rf "$TMPDIR"; exit 1
+        rm -rf "$_axl_cc_scratch"; exit 1
     fi
     if ! [[ "$embed_sym" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
         echo "ERROR: --embed: derived symbol '$embed_sym' is not a valid C identifier; pass --embed PATH=name explicitly" >&2
-        rm -rf "$TMPDIR"; exit 1
+        rm -rf "$_axl_cc_scratch"; exit 1
     fi
     # .incbin's argument is a quoted string literal; reject characters
     # that would break out of it (", \) or split it across lines (\n,
@@ -1688,7 +1791,7 @@ for spec in ${EMBEDS[@]+"${EMBEDS[@]}"}; do
     # but the filter is paranoia, not a soft limit — finish the job.
     if [[ "$embed_path" == *[$'\x00-\x1f\x7f"\\']* ]]; then
         echo "ERROR: --embed: path contains characters that can't be embedded in .incbin: $embed_path" >&2
-        rm -rf "$TMPDIR"; exit 1
+        rm -rf "$_axl_cc_scratch"; exit 1
     fi
 
     # Resolve to absolute so the path is independent of the invocation CWD
@@ -1709,7 +1812,7 @@ EMBED_S
 
     embed_o="$TMPDIR/embed_${embed_sym}.o"
     run_cmd "$GCC_BIN" -c "$embed_s" -o "$embed_o" \
-        || { echo "ERROR: --embed: assembly failed for $embed_path" >&2; rm -rf "$TMPDIR"; exit 1; }
+        || { echo "ERROR: --embed: assembly failed for $embed_path" >&2; rm -rf "$_axl_cc_scratch"; exit 1; }
     OBJS+=("$embed_o")
 done
 
@@ -1735,7 +1838,7 @@ if [[ "$TYPE" == "app" ]]; then
 else
     if [[ "$RUNTIME" == "minimal" ]]; then
         echo "ERROR: --minimal-runtime is app-type only (use on --type app)" >&2
-        rm -rf "$TMPDIR"
+        rm -rf "$_axl_cc_scratch"
         exit 1
     fi
     CRT0_OBJS="$GCC_CRT0 $RELOC_OBJ $DEBUG_INFO_OBJ"
@@ -1807,7 +1910,7 @@ fi
 # in this link. `_Z` covers operator new/delete and every std:: reference;
 # __cxa_ covers the ABI hooks a C++ TU emits even with no library call in it.
 CXX_LINK="false"
-if printf '%s\n' "$_link_undef" | grep -q "^ *U _Z\|^ *U __cxa_\| _Z\| __cxa_"; then
+if grep -q "^ *U _Z\|^ *U __cxa_\| _Z\| __cxa_" <<< "$_link_undef"; then
     CXX_LINK="true"
 fi
 # THE LOG ENGINE, decided from the same nm pass.
@@ -1838,10 +1941,10 @@ elif [[ -z "$LOG_CHOICE" && "$_link_undef_ok" != "true" ]]; then
     echo "" >&2
     echo "    --minimal-runtime=log     link the engine" >&2
     echo "    --minimal-runtime=nolog   let the calls no-op" >&2
-    rm -rf "$TMPDIR"
+    rm -rf "$_axl_cc_scratch"
     exit 1
 elif [[ -z "$LOG_CHOICE" ]] && \
-     printf '%s\n' "$_link_undef" | grep -qE 'U (axl_log|axl_log_full)$'; then
+     grep -qE 'U (axl_log|axl_log_full)$' <<< "$_link_undef"; then
     echo "ERROR: --minimal-runtime drops the log engine, and this app logs." >&2
     echo "" >&2
     echo "  Your objects reference axl_log_full/axl_log (that is what" >&2
@@ -1854,7 +1957,7 @@ elif [[ -z "$LOG_CHOICE" ]] && \
     echo "" >&2
     echo "  Combine with other features as usual, e.g." >&2
     echo "  --minimal-runtime=stdio,args,nolog." >&2
-    rm -rf "$TMPDIR"
+    rm -rf "$_axl_cc_scratch"
     exit 1
 fi
 
@@ -1946,7 +2049,7 @@ elif [[ "$_main_argv" == "unknown" ]]; then
     echo "" >&2
     echo "    --minimal-runtime=args     give main() its argc/argv" >&2
     echo "    --minimal-runtime=noargs   confirm it does not need them" >&2
-    rm -rf "$TMPDIR"
+    rm -rf "$_axl_cc_scratch"
     exit 1
 elif [[ "$_main_argv" == "takes" ]]; then
     echo "ERROR: --minimal-runtime does not give main() argv, and this main" >&2
@@ -1963,7 +2066,7 @@ elif [[ "$_main_argv" == "takes" ]]; then
     echo "" >&2
     echo "  Combine with other features as usual, e.g." >&2
     echo "  --minimal-runtime=stdio,args,nolog." >&2
-    rm -rf "$TMPDIR"
+    rm -rf "$_axl_cc_scratch"
     exit 1
 fi
 
@@ -2044,7 +2147,7 @@ if [[ "$NO_EH_FRAME" == "true" ]]; then
         echo "" >&2
         echo "  Drop one of the two. Without -fexceptions a throw out of" >&2
         echo "  libstdc++ still HALTS diagnosably; it just cannot be caught." >&2
-        rm -rf "${TMPDIR:-}" 2>/dev/null || true
+        rm -rf "$_axl_cc_scratch" 2>/dev/null || true
         exit 1
     fi
 fi
@@ -2069,7 +2172,7 @@ if [[ "$CXX_LINK" == "true" ]]; then
             echo "       which this SDK was built without. Rebuild with C++" >&2
             echo "       support:" >&2
             echo "         ./scripts/install.sh --cpp" >&2
-            rm -rf "$TMPDIR"; exit 1
+            rm -rf "$_axl_cc_scratch"; exit 1
         fi
         CXX_LIB_ARGS+=("$LIB_DIR/$_ehobj")
     done
@@ -2137,7 +2240,7 @@ for _ehlib in "${_liblist[@]}"; do
         echo "       '${_libsrc:-<none configured>}' could not" >&2
         echo "       locate it (got: '${_p:-<nothing>}')." >&2
         echo "       Install it via '$_libfix'." >&2
-        rm -rf "$TMPDIR"; exit 1
+        rm -rf "$_axl_cc_scratch"; exit 1
     fi
     EH_LIBS+=("$_p")
 done
@@ -2177,7 +2280,7 @@ if [[ "$AXL_TC_RESOLVED" == "host" ]]; then
         echo "       library on the line at all." >&2
         echo "       Re-stage the SDK:" >&2
         echo "         ./scripts/install.sh --arch $ARCH" >&2
-        rm -rf "$TMPDIR"; exit 1
+        rm -rf "$_axl_cc_scratch"; exit 1
     fi
     CXX_LIB_ARGS+=("$LIB_DIR/libaxl-standin.a")
 else
@@ -2231,7 +2334,7 @@ if [[ "$CXX_LINK" == "true" ]]; then
         if [[ ! -f "${EFI_LDS_EH:-}" ]]; then
             echo "ERROR: a C++ link needs ${EFI_LDS_EH:-the exceptions linker script}," >&2
             echo "       which this SDK does not carry. Re-run scripts/install.sh." >&2
-            rm -rf "$TMPDIR"; exit 1
+            rm -rf "$_axl_cc_scratch"; exit 1
         fi
         LINK_LDS="$EFI_LDS_EH"
     fi
@@ -2264,7 +2367,7 @@ run_cmd ${CROSS}ld "${LD_BASE_FLAGS[@]}" \
     "$LIB_DIR/libaxl.a" \
     ${EH_LIBS[@]+"${EH_LIBS[@]}"} \
     ${LIB_GROUP_CLOSE[@]+"${LIB_GROUP_CLOSE[@]}"} \
-    || { echo "ERROR: linking failed" >&2; rm -rf "$TMPDIR"; exit 1; }
+    || { echo "ERROR: linking failed" >&2; rm -rf "$_axl_cc_scratch"; exit 1; }
 
 # .eh_frame / .gcc_except_table are UNCONDITIONAL, and measured to be free.
 #
@@ -2307,7 +2410,7 @@ if ! _ctor_syms="$(${CROSS}nm "$SO_FILE" 2>&1)"; then
     echo "ERROR: ${CROSS}nm could not read $SO_FILE, so the .ctors check" >&2
     echo "       could not run. A check that cannot see is worse than none." >&2
     echo "       $_ctor_syms" >&2
-    rm -f "$OUTPUT"; rm -rf "$TMPDIR"; exit 1
+    rm -f "$OUTPUT"; rm -rf "$_axl_cc_scratch"; exit 1
 fi
 _ctor_lo="$(printf '%s\n' "$_ctor_syms" | awk '$3 == "__CTOR_LIST__" { print $1 }')"
 _ctor_hi="$(printf '%s\n' "$_ctor_syms" | awk '$3 == "__CTOR_END__" { print $1 }')"
@@ -2369,7 +2472,7 @@ elif [[ "$_ctor_lo" != "$_ctor_hi" ]]; then
     # a developer would nm/addr2line to diagnose this, so leaving a stale one
     # is worse than leaving a stale .efi -- it answers questions about a
     # different binary.
-    rm -f "$OUTPUT" "${OUTPUT%.efi}.so"; rm -rf "$TMPDIR"; exit 1
+    rm -f "$OUTPUT" "${OUTPUT%.efi}.so"; rm -rf "$_axl_cc_scratch"; exit 1
 fi
 
 # --strip-all: objcopy's ELF->PE writes a COFF symbol table the firmware never
@@ -2396,11 +2499,11 @@ run_cmd ${CROSS}objcopy \
     "${OBJCOPY_SECTIONS[@]}" \
     --strip-all \
     --output-target="$PE_TARGET" --subsystem=$SUBSYSTEM \
-    "$SO_FILE" "$LINKED" || { echo "ERROR: objcopy failed" >&2; rm -rf "$TMPDIR"; exit 1; }
+    "$SO_FILE" "$LINKED" || { echo "ERROR: objcopy failed" >&2; rm -rf "$_axl_cc_scratch"; exit 1; }
 
 # Patch PE debug directory with module name
 "$PE_SET_DEBUG" "$LINKED" "$(basename "$OUTPUT")" || {
-    echo "ERROR: pe-set-debug failed" >&2; rm -rf "$TMPDIR"; exit 1;
+    echo "ERROR: pe-set-debug failed" >&2; rm -rf "$_axl_cc_scratch"; exit 1;
 }
 
 # Keep the ELF .so alongside the .efi (has DWARF symbols for addr2line/debugging)
@@ -2441,7 +2544,7 @@ PACK_S
     }
     pack_fail() {
         echo "ERROR: --compress: $1" >&2
-        rm -f "$OUTPUT.tmp"; rm -rf "$TMPDIR"; exit 1
+        rm -f "$OUTPUT.tmp"; rm -rf "$_axl_cc_scratch"; exit 1
     }
     case "$SUBSYSTEM" in
         10)    _pack_sub=10 ;;
@@ -2473,7 +2576,7 @@ PACK_S
     mv -f "$OUTPUT.tmp" "$OUTPUT" || pack_fail "renaming $OUTPUT.tmp failed"
 fi
 
-rm -rf "$TMPDIR"
+rm -rf "$_axl_cc_scratch"
 echo "$OUTPUT"
 
 # --run: launch in QEMU
@@ -2498,5 +2601,6 @@ if [[ "$RUN" == "true" ]]; then
         *)    QEMU_ARCH="$ARCH" ;;
     esac
 
+    _axl_cc_restore_tmpdir
     exec "$RUN_SCRIPT" --arch "$QEMU_ARCH" ${RUN_ARGS[@]+"${RUN_ARGS[@]}"} "$OUTPUT"
 fi

@@ -143,6 +143,26 @@ carry_feed(
 }
 
 // ---------------------------------------------------------------------------
+// conn_recv_arm -- the one place the server arms a receive
+// ---------------------------------------------------------------------------
+
+bool
+conn_recv_arm(
+    AxlHttpServer  *s,
+    HttpConn       *conn,
+    void           *buf,
+    size_t          size,
+    AxlTcpCallback  cb
+    )
+{
+    if (axl_tcp_recv_async(conn->sock, buf, size, s->loop, NULL, cb, conn) != AXL_OK) {
+        return false;
+    }
+    conn->recv_ever_armed = true;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // arm_transport_recv — issue the actual async TCP receive for the current
 // read phase. (start_conn_recv wraps this with TLS-drain handling.)
 // ---------------------------------------------------------------------------
@@ -181,10 +201,8 @@ arm_transport_recv(
             reset_connection(conn);
             return;
         }
-        if (axl_tcp_recv_async(conn->sock,
-                               conn->tls_cipher_buf, sizeof(conn->tls_cipher_buf),
-                               s->loop, NULL, on_conn_data, conn) != AXL_OK)
-        {
+        if (!conn_recv_arm(s, conn, conn->tls_cipher_buf, sizeof(conn->tls_cipher_buf),
+                           on_conn_data)) {
             reset_connection(conn);
         }
         return;
@@ -192,10 +210,8 @@ arm_transport_recv(
 
     if (conn->is_websocket || conn->is_upload_stream) {
         /* WebSocket / upload stream — recv into chunk_read_buf */
-        if (axl_tcp_recv_async(conn->sock,
-                               conn->chunk_read_buf, sizeof(conn->chunk_read_buf),
-                               s->loop, NULL, on_conn_data, conn) != AXL_OK)
-        {
+        if (!conn_recv_arm(s, conn, conn->chunk_read_buf, sizeof(conn->chunk_read_buf),
+                           on_conn_data)) {
             reset_connection(conn);
         }
         return;
@@ -212,10 +228,8 @@ arm_transport_recv(
             return;
         }
 
-        if (axl_tcp_recv_async(conn->sock,
-                               conn->header_buf + conn->header_len,
-                               avail, s->loop, NULL, on_conn_data, conn) != AXL_OK)
-        {
+        if (!conn_recv_arm(s, conn, conn->header_buf + conn->header_len, avail,
+                           on_conn_data)) {
             axl_error("recv_start failed for header phase");
             reset_connection(conn);
         }
@@ -223,10 +237,8 @@ arm_transport_recv(
         //
         // Chunked body — recv into the chunk read buffer
         //
-        if (axl_tcp_recv_async(conn->sock,
-                               conn->chunk_read_buf, sizeof(conn->chunk_read_buf),
-                               s->loop, NULL, on_conn_data, conn) != AXL_OK)
-        {
+        if (!conn_recv_arm(s, conn, conn->chunk_read_buf, sizeof(conn->chunk_read_buf),
+                           on_conn_data)) {
             axl_error("recv_start failed for chunked body");
             reset_connection(conn);
         }
@@ -237,10 +249,8 @@ arm_transport_recv(
         // Content-Length body — recv directly into the body buffer
         //
         size_t remaining = conn->content_length - conn->body_bytes_read;
-        if (axl_tcp_recv_async(conn->sock,
-                               (char *)conn->body + conn->body_bytes_read,
-                               remaining, s->loop, NULL, on_conn_data, conn) != AXL_OK)
-        {
+        if (!conn_recv_arm(s, conn, (char *)conn->body + conn->body_bytes_read, remaining,
+                           on_conn_data)) {
             axl_error("recv_start failed for body");
             reset_connection(conn);
         }
@@ -356,6 +366,11 @@ drive_tls_drain(
     HttpConn      *conn
     )
 {
+    /* A handler this drain dispatches can run a nested loop in which the
+       connection is reset and its slot taken by a newcomer: the slot is
+       active again, but it is not this drain's connection any more (gen). */
+    uint32_t gen = conn->gen;
+
     conn->tls_draining = true;
 
     for (;;) {
@@ -371,50 +386,46 @@ drive_tls_drain(
             break;
         }
 
+        size_t bytes;
         if (conn->carry_len > 0) {
             /* Plaintext an earlier record held past the request it ended:
                it goes before anything decrypted next. */
-            conn->tls_rearm_wanted = false;
-            dispatch_decrypted(s, conn, carry_take(conn, raw_buf, buf_avail));
-            if (!conn->active) {
-                return;
+            bytes = carry_take(conn, raw_buf, buf_avail);
+        } else {
+            uint8_t plain_buf[TLS_DRAIN_BATCH];
+            size_t  plain_len = 0;
+            AxlTlsStatus rc = axl_tls_read(conn->tls_ctx, plain_buf, sizeof(plain_buf),
+                                           &plain_len);
+            if (rc == AXL_TLS_WANT_MORE) {
+                /* WANT_READ: the staged ciphertext is an incomplete record;
+                   we need more from the transport. mbedTLS has copied what
+                   it consumed into its own buffer, so re-arming (which
+                   overwrites the staging buffer) is safe — it reassembles
+                   across reads. */
+                break;
             }
-            if (!conn->tls_rearm_wanted) {
+            if (rc == AXL_TLS_ERR || plain_len == 0) {
                 conn->tls_draining = false;
+                reset_connection(conn);
                 return;
             }
-            continue;
-        }
 
-        uint8_t plain_buf[TLS_DRAIN_BATCH];
-        size_t  plain_len = 0;
-        AxlTlsStatus rc = axl_tls_read(conn->tls_ctx, plain_buf, sizeof(plain_buf),
-                              &plain_len);
-        if (rc == AXL_TLS_WANT_MORE) {
-            /* WANT_READ: the staged ciphertext is an incomplete record;
-               we need more from the transport. mbedTLS has copied what it
-               consumed into its own buffer, so re-arming (which overwrites
-               the staging buffer) is safe — it reassembles across reads. */
-            break;
+            /* Land plaintext in the phase buffer, clamped to its space;
+               what does not fit (the next pipelined request, or the rest of
+               a record longer than the phase wants) is carried, not
+               dropped. */
+            bytes = plain_len > buf_avail ? buf_avail : plain_len;
+            axl_memcpy(raw_buf, plain_buf, bytes);
+            conn_carry_keep(conn, (const char *)plain_buf + bytes, plain_len - bytes);
         }
-        if (rc == AXL_TLS_ERR || plain_len == 0) {
-            conn->tls_draining = false;
-            reset_connection(conn);
-            return;
-        }
-
-        /* Land plaintext in the phase buffer, clamped to its space; what
-           does not fit (the next pipelined request, or the rest of a
-           record longer than the phase wants) is carried, not dropped. */
-        size_t copy_len = plain_len > buf_avail ? buf_avail : plain_len;
-        axl_memcpy(raw_buf, plain_buf, copy_len);
-        conn_carry_keep(conn, (const char *)plain_buf + copy_len, plain_len - copy_len);
 
         conn->tls_rearm_wanted = false;
-        dispatch_decrypted(s, conn, copy_len);
+        dispatch_decrypted(s, conn, bytes);
 
-        if (!conn->active) {
-            /* Connection completed or reset inside the dispatch. */
+        if (!http_conn_same(conn, gen)) {
+            /* Connection completed or reset inside the dispatch -- and
+               perhaps already reused by a newcomer, whose state this drain
+               must not touch. */
             return;
         }
         if (!conn->tls_rearm_wanted) {
@@ -540,18 +551,43 @@ do_reset_connection(HttpConn *conn, bool abortive)
     if (!conn->active || conn->tearing_down) {
         return;
     }
+    /* A CONNECTION THAT NEVER ARMED A RECEIVE IS RESET, whatever the caller
+       asked. Such a socket has no loop of its own -- AxlTcp learns its loop
+       from the first axl_tcp_recv_async -- so a graceful close cannot be
+       deferred and waits INLINE for the FIN exchange: up to
+       AXL_TCP_FIN_WAIT2_GRACE_US for a peer that ACKs our FIN and holds its
+       end open, longer for one that never ACKs, with the server's loop
+       dispatching nothing meanwhile. And nothing was ever read or sent on
+       it, so the RST loses nothing (lwIP's tcp_abort, Linux's SO_LINGER{0}).
+       The way here is a failure between accept and the first arm: TLS
+       setup, or the arm itself (test-server-reject-stall-qemu.sh's
+       *-recvfail runs). A connection that did receive closes as asked, so
+       keep-alive and Connection: close keep their graceful FIN. */
+    abortive |= !conn->recv_ever_armed;
     /* NOT WHILE THE APP'S CONNECT HANDLER IS ON THE STACK. It may close its
        own connection (axl_ws_conn_close), or a send it makes may fail; either
        reaches here. Tearing down now would fire DISCONNECT nested inside the
        CONNECT that is still running, and free per-connection state its
        caller -- on_response_sent -- still reads. Record it instead; the
        CONNECT delivery runs it once the handler has returned. */
-    if (conn->ws_in_connect) {
+    /* NOR WHILE ONE OF THE APP'S SENDS IS. A send whose transport fails
+       reaches here from inside axl_ws_send / axl_ws_try_send / the broadcast;
+       tearing down there fired DISCONNECT inside the app's own call, which
+       freed what the app went on to use once the send returned (a console
+       share's session, a terminal's client). The send records it instead,
+       returns AXL_ERR, and a loop one-shot runs it (ws_close_deferred_cb). */
+    if (conn->ws_in_connect || conn->ws_in_send > 0) {
         conn->ws_close_deferred  = true;
         conn->ws_close_abortive |= abortive;
         return;
     }
     conn->tearing_down = true;
+    /* A deferred close's one-shot must not outlive the connection it names
+       (a server freed before it ran would hand it freed memory). */
+    if (conn->ws_close_src != 0) {
+        axl_loop_remove_source(conn->server->loop, conn->ws_close_src);
+        conn->ws_close_src = 0;
+    }
 
     /* Take the in-flight response buffers. From here on this function owns
        every piece of per-response state. axl_tcp_close below delivers each
@@ -655,8 +691,10 @@ do_reset_connection(HttpConn *conn, bool abortive)
     // Preserve the server back-pointer across reset
     //
     AxlHttpServer *saved_server = conn->server;
+    uint32_t       next_gen     = conn->gen + 1u;
     axl_memset(conn, 0, sizeof(*conn));
     conn->server = saved_server;
+    conn->gen    = next_gen;   /* code still holding the old one can tell */
 }
 
 void

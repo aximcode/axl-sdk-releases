@@ -70,6 +70,8 @@
 #
 # Usage: ./test/integration/test-cxx-hosted-qemu.sh [X64|AARCH64|both]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -100,7 +102,7 @@ CTOR_SRC="$SCRIPT_DIR/cxx-ctor-selftest.cpp"
 RTTI_SRC="$SCRIPT_DIR/cxx-rtti-selftest.cpp"
 HANDLE_SRC="$SCRIPT_DIR/cxx-handle-selftest.cpp"
 WORK="$(mktemp -d -t axl-cxx-hosted.XXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # Mangled names. Spelled out because ld -y takes the mangled form; each is
 # cross-checked against nm's demangled output below, so a mangling change

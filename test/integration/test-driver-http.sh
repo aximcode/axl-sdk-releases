@@ -49,7 +49,7 @@ test_build_image
 
 echo "=== Driver-Mode HTTP Server Integration Test ($TEST_ARCH) ==="
 
-trap 'test_cleanup' EXIT
+axl_trap_exit 'test_cleanup'
 
 test_build_qemu_cmd
 test_add_port_forward "$HOST_PORT" "$GUEST_PORT"
@@ -124,7 +124,7 @@ CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "GET / returns 200 (request 1)" \
                      || fail "GET / first request (got $CODE)"
-echo "$BODY" | grep -q "Hello from a DXE-driver-mode HTTP server" \
+grep -q "Hello from a DXE-driver-mode HTTP server" <<< "$BODY" \
     && pass "GET / first response has full body (NOT just headers)" \
     || fail "GET / first response missing/truncated body"
 
@@ -136,9 +136,9 @@ CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "GET /version returns 200 (request 2)" \
                      || fail "GET /version (got $CODE)"
-echo "$BODY" | grep -q '"version"' && pass "/version body has version field" \
+grep -q '"version"' <<< "$BODY" && pass "/version body has version field" \
                                    || fail "/version body missing version"
-echo "$BODY" | grep -q '"mode":"driver"' && pass "/version reports driver mode" \
+grep -q '"mode":"driver"' <<< "$BODY" && pass "/version reports driver mode" \
                                          || fail "/version mode mismatch"
 
 # Request 3: POST /echo — round-trip payload. Echoes request body.
@@ -147,7 +147,7 @@ CODE=$(echo "$RESP" | tail -1)
 BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] && pass "POST /echo returns 200 (request 3)" \
                      || fail "POST /echo (got $CODE)"
-echo "$BODY" | grep -q "round-trip-payload" \
+grep -q "round-trip-payload" <<< "$BODY" \
     && pass "/echo returned posted body" \
     || fail "/echo body mismatch"
 
@@ -159,7 +159,7 @@ for i in 4 5 6 7 8; do
     CODE=$(echo "$RESP" | tail -1)
     BODY=$(echo "$RESP" | sed '$d')
     if [[ "$CODE" == "200" ]] \
-       && echo "$BODY" | grep -q "Hello from a DXE-driver-mode HTTP server"
+       && grep -q "Hello from a DXE-driver-mode HTTP server" <<< "$BODY"
     then
         pass "GET / request $i delivers complete body"
     else
@@ -195,9 +195,9 @@ s.close()
 sys.stdout.write(buf.decode(errors="replace"))
 PYEOF
 )
-echo "$GARBAGE_RESPONSE" | grep -qE '^HTTP/1\.[01] 400' \
+grep -qE '^HTTP/1\.[01] 400' <<< "$GARBAGE_RESPONSE" \
     && pass "malformed request gets 400" \
-    || fail "malformed request — expected 400, got: $(echo "$GARBAGE_RESPONSE" | head -1)"
+    || fail "malformed request — expected 400, got: $(head -1 <<< "$GARBAGE_RESPONSE")"
 
 # Listener must still serve a normal GET afterward.
 RESP=$(http_get "/version")

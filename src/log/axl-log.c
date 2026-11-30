@@ -15,6 +15,7 @@
 #include <axl/axl-log.h>
 #include "axl-log-dispatch.h"
 #include "axl-log-line.h"
+#include "axl-log-handler.h"
 #include <axl/axl-str.h>
 #include <axl/axl-format.h>
 
@@ -93,6 +94,31 @@ static EFI_HANDLE     mFatalImageHandle = NULL;
 /* The console redirect (axl_log_set_console_serial): while set, each
    finished console line goes here instead of to standard error. */
 static AxlLogConsoleSink mConsoleSink   = NULL;
+
+/* _axl_log_set_console_quiet_raised: console lines logged above
+   TPL_APPLICATION are not written (a running service's loop and callbacks);
+   lines at TPL_APPLICATION -- a foreground command calling into the image --
+   still are. Handlers see every record either way. */
+static bool           mConsoleQuietRaised = false;
+
+/* Calls into this image's console wrappers (axl-console-tap, -device) that
+   have not returned: _axl_log_console_call_enter/_leave. A console line
+   logged while one is live is HELD -- writing it would re-enter the wrapper
+   in the middle of the write it is serving -- and written at the next point
+   outside every console call (_axl_log_console_flush_held). Volatile, not
+   atomic: a call that preempts another balances its own enter and leave
+   before the one it interrupted resumes. */
+static volatile uint32_t mConsoleCallDepth = 0;
+static bool              mConsoleFlushing  = false;
+
+/* The held lines: records of [level][length, 2 bytes LE][the line's bytes],
+   appended at TPL_NOTIFY (a tick can log while a foreground write holds
+   lines). A line that does not fit is counted, and the flush says how many. */
+#define CONSOLE_HOLD_SIZE  (2 * CONSOLE_LINE_SIZE)
+static uint8_t        mHeld[CONSOLE_HOLD_SIZE];
+static size_t         mHeldLen     = 0;
+static uint32_t       mHeldDropped = 0;
+static uint8_t        mFlushBuf[CONSOLE_HOLD_SIZE];   ///< the flush's snapshot
 
 // ---------------------------------------------------------------------------
 // Level Prefixes
@@ -249,6 +275,110 @@ _axl_log_set_console_sink(AxlLogConsoleSink sink)
     mConsoleSink = sink;
 }
 
+bool
+_axl_log_console_redirected(void)
+{
+    return mConsoleSink != NULL;
+}
+
+void
+_axl_log_set_console_quiet_raised(bool on)
+{
+    mConsoleQuietRaised = on;
+}
+
+/* Write one finished console line to standard error, in its level's colour. */
+static void
+console_write_line(int level, const char *cline)
+{
+    unsigned short wide[CONSOLE_LINE_SIZE];
+    axl_utf8_to_ucs2_buf(cline, wide, CONSOLE_LINE_SIZE);
+    if (mConsoleColor && level >= 0 && level <= AXL_LOG_TRACE) {
+        axl_backend_console_write_err_attr(wide, mLevelColor[level]);
+    } else {
+        axl_backend_console_write_err(wide);
+    }
+}
+
+/* Keep a console line for the end of the console call in progress. */
+static void
+console_hold_line(int level, const char *cline, size_t clen)
+{
+    uintptr_t tok = axl_backend_enter_critical();
+    if (mHeldLen + 3 + clen <= sizeof(mHeld)) {
+        mHeld[mHeldLen++] = (uint8_t)level;
+        mHeld[mHeldLen++] = (uint8_t)(clen & 0xFF);
+        mHeld[mHeldLen++] = (uint8_t)(clen >> 8);
+        axl_memcpy(&mHeld[mHeldLen], cline, clen);
+        mHeldLen += clen;
+    } else {
+        mHeldDropped++;
+    }
+    axl_backend_leave_critical(tok);
+}
+
+/* Write the lines held so far. Lines logged while these are written (an op
+   that logs on every write) are held again for the next flush, so one flush
+   is bounded by what it found. */
+static void
+console_flush_held(void)
+{
+    uintptr_t tok     = axl_backend_enter_critical();
+    size_t    n       = mHeldLen;
+    uint32_t  dropped = mHeldDropped;
+    axl_memcpy(mFlushBuf, mHeld, n);
+    mHeldLen     = 0;
+    mHeldDropped = 0;
+    axl_backend_leave_critical(tok);
+
+    char line[CONSOLE_LINE_SIZE];
+    for (size_t pos = 0; pos + 3 <= n; ) {
+        int    level = (int)mFlushBuf[pos];
+        size_t len   = (size_t)mFlushBuf[pos + 1] | ((size_t)mFlushBuf[pos + 2] << 8);
+        pos += 3;
+        axl_memcpy(line, &mFlushBuf[pos], len);
+        line[len] = '\0';
+        pos += len;
+        console_write_line(level, line);
+    }
+    if (dropped > 0) {
+        char msg[96];
+        axl_snprintf(msg, sizeof(msg),
+                     "%u console line(s) logged during a console write were not shown",
+                     (unsigned)dropped);
+        format_console_line(line, AXL_LOG_WARNING, NULL, NULL, 0, msg, NULL);
+        console_write_line(AXL_LOG_WARNING, line);
+    }
+}
+
+void
+_axl_log_console_call_enter(void)
+{
+    mConsoleCallDepth++;
+}
+
+void
+_axl_log_console_flush_held(void)
+{
+    if (mConsoleCallDepth == 0 && !mConsoleFlushing
+        && (mHeldLen > 0 || mHeldDropped > 0)) {
+        mConsoleFlushing = true;
+        console_flush_held();
+        mConsoleFlushing = false;
+    }
+}
+
+void
+_axl_log_console_call_leave(bool flush)
+{
+    if (mConsoleCallDepth > 0) {
+        mConsoleCallDepth--;
+    }
+    if (flush) {
+        _axl_log_console_flush_held();
+    }
+}
+
 static void
 log_dispatch(int level, const char *domain, const char *func,
              int line, const char *msg_buf)
@@ -290,8 +420,13 @@ log_dispatch(int level, const char *domain, const char *func,
     }
 
     // Console output: one line, built once, written once -- to standard
-    // error, or to the redirect's port.
+    // error, or to the redirect's port. A line logged inside a console call
+    // interrupts a write in progress exactly as a raised-TPL one does: quiet
+    // keeps both off the console, and otherwise it waits for the next flush
+    // point (_axl_log_console_flush_held).
+    bool in_call = mConsoleCallDepth > 0;
     if (mConsoleEnabled
+        && !(mConsoleQuietRaised && (in_call || axl_backend_at_raised_tpl()))
         && (mConsoleSink != NULL
             || (axl_st() != NULL
                 && (axl_st()->StdErr != NULL || axl_st()->ConOut != NULL)))) {
@@ -299,15 +434,12 @@ log_dispatch(int level, const char *domain, const char *func,
         size_t clen = format_console_line(cline, level, domain, func, line,
                                           msg_buf, mConsoleTimestamp ? stampp : NULL);
         if (mConsoleSink != NULL) {
-            mConsoleSink(cline, clen);
+            mConsoleSink(cline, clen);    /* a serial port: no wrapper to re-enter */
+        } else if (in_call) {
+            console_hold_line(level, cline, clen);
         } else {
-            unsigned short wide[CONSOLE_LINE_SIZE];
-            axl_utf8_to_ucs2_buf(cline, wide, CONSOLE_LINE_SIZE);
-            if (mConsoleColor && level <= AXL_LOG_TRACE) {
-                axl_backend_console_write_err_attr(wide, mLevelColor[level]);
-            } else {
-                axl_backend_console_write_err(wide);
-            }
+            _axl_log_console_flush_held();   /* older held lines go first */
+            console_write_line(level, cline);
         }
     }
 
@@ -353,7 +485,7 @@ static void ensure_env_init_once(void);
  * handler table with it — opt-in at link time. See axl-log-dispatch.h.
  *
  * The va_list arrives already started; the emitter owns va_start/va_end. That
- * also disposes of the clang-tidy valist.Uninitialized false positive the old
+ * also disposes of the clang-tidy valist false positive the old
  * shape had to be written around: there is no declared-but-unstarted va_list
  * here for the analyzer to trace get_effective_level's axl_strcmp call from. */
 void
@@ -669,28 +801,43 @@ axl_log_add_domain_handler(const char *domain, int max_level,
     return AXL_OK;
 }
 
+/* Remove the first entry whose function is @handler and, when @match_data,
+   whose data is @data. */
+static void
+handler_remove(AxlLogHandler handler, bool match_data, void *data)
+{
+    for (size_t i = 0; i < mHandlerCount; i++) {
+        if (mHandlers[i] != handler || (match_data && mHandlerData[i] != data)) {
+            continue;
+        }
+        if (i < mHandlerCount - 1) {
+            size_t remaining = mHandlerCount - i - 1;
+            axl_memmove(&mHandlers[i], &mHandlers[i + 1],
+                     remaining * sizeof (AxlLogHandler));
+            axl_memmove(&mHandlerData[i], &mHandlerData[i + 1],
+                     remaining * sizeof (void *));
+            axl_memmove(&mHandlerDomains[i], &mHandlerDomains[i + 1],
+                     remaining * sizeof (const char *));
+            axl_memmove(&mHandlerMaxLevel[i], &mHandlerMaxLevel[i + 1],
+                     remaining * sizeof (int));
+            axl_memmove(&mHandlerFiltered[i], &mHandlerFiltered[i + 1],
+                     remaining * sizeof (bool));
+        }
+        mHandlerCount--;
+        return;
+    }
+}
+
 void
 axl_log_remove_handler(AxlLogHandler handler)
 {
-    for (size_t i = 0; i < mHandlerCount; i++) {
-        if (mHandlers[i] == handler) {
-            if (i < mHandlerCount - 1) {
-                size_t remaining = mHandlerCount - i - 1;
-                axl_memmove(&mHandlers[i], &mHandlers[i + 1],
-                         remaining * sizeof (AxlLogHandler));
-                axl_memmove(&mHandlerData[i], &mHandlerData[i + 1],
-                         remaining * sizeof (void *));
-                axl_memmove(&mHandlerDomains[i], &mHandlerDomains[i + 1],
-                         remaining * sizeof (const char *));
-                axl_memmove(&mHandlerMaxLevel[i], &mHandlerMaxLevel[i + 1],
-                         remaining * sizeof (int));
-                axl_memmove(&mHandlerFiltered[i], &mHandlerFiltered[i + 1],
-                         remaining * sizeof (bool));
-            }
-            mHandlerCount--;
-            return;
-        }
-    }
+    handler_remove(handler, false, NULL);
+}
+
+void
+_axl_log_remove_handler_data(AxlLogHandler handler, void *data)
+{
+    handler_remove(handler, true, data);
 }
 
 void

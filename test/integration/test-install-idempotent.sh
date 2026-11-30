@@ -40,7 +40,7 @@ check() {  # check <ok:0/1> <msg>
 
 WORK=$(mktemp -d -t axl-install-idem.XXXXXXXX)
 PREFIX="$WORK/prefix"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # `build-date` is a dated file: it legitimately changes when the UTC day rolls
 # over mid-run. Excluded from the stability assertion for that reason alone —

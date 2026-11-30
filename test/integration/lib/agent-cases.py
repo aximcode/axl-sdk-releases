@@ -68,10 +68,15 @@ def ran(stdout: str | None, stderr: str | None = "", status: str = "0x0",
 
 def nonest_cases(c: Cases, a: AgentClient, arch: str, serial: str) -> None:
     info = a.info()
-    c.check("/info: protocol, arch, -nonest, 1 ms tick, port",
+    c.check("/info: protocol, arch, -nonest, 1 ms tick, port, not parked",
             (info.get("agent"), info.get("arch"), info.get("nonest"), info.get("tick_us"),
-             info.get("port")),
-            (2, arch, True, 1000, 8080))
+             info.get("port"), info.get("was_parked")),
+            (4, arch, True, 1000, 8080, False))
+    c.check("/park under --latency always: the agent drops to the firmware tick, so the relax applies",
+            a.park(), "parked tick_us=50000\n")
+    info = a.info()
+    c.check("... the next request ends the park and restores the 1 ms always-tick",
+            (info.get("was_parked"), info.get("tick_us")), (True, 1000))
 
     # ?output=console: no capture -- the line's output goes to the console
     # (the serial log), as it happens, so a line that crashes or hangs
@@ -86,6 +91,11 @@ def nonest_cases(c: Cases, a: AgentClient, arch: str, serial: str) -> None:
             break
         time.sleep(0.1)
     c.check("exec ?output=console: the output is on the serial log", seen, True)
+    # POST /console (protocol 4) hands the console to a Shell; what it does
+    # there is the pool's to drive (axlvmpool's `console` and `type`, and
+    # common-test.sh's typed-script runs). Its refusals, here.
+    c.check("/console with a query: 400, nothing handed over",
+            a.raw("POST", "/console?x=1", b""), (400, b"agent: /console takes no query\n"))
     status, body = a.raw("POST", "/exec?output=bogus", b"echo x")
     c.check("exec with an unknown query: 400, nothing ran",
             (status, body), (400, b"agent: unknown query `output=bogus` (only output=console)\n"))
@@ -95,6 +105,14 @@ def nonest_cases(c: Cases, a: AgentClient, arch: str, serial: str) -> None:
     c.check("echo: the status reset worked, a wall time is reported, the canary is ok",
             (r.reset_ok, r.execute, 0 <= r.ms < 10000, r.canary, r.shell_exiting),
             (True, "0x0", True, "ok", False))
+    # A Ctrl-C landing in the line's program (the fixture signals the Shell's
+    # break, then waits): the program hands the break back to the Shell as it
+    # exits, and the agent -- as POSIX system(3) -- takes it for the line, not
+    # for itself. It must not end the agent, which serves every later line.
+    rc_line = a.exec(r"fs0:\shell-status-selftest.efi ctrlc 130")
+    c.check("a line a Ctrl-C ended: ran, 0x82, and the agent still serves",
+            (rc_line.http_status, rc_line.outcome, rc_line.status, a.ping()),
+            (200, "ran", "0x82", "pong\n"))
     r = a.exec(r"fs0:\sexitb.nsh")
     c.check("a script's exit /b 3 ends only the script: ran 0x3, the Shell is not exiting",
             (r.http_status, r.outcome, r.status, r.shell_exiting), (200, "ran", "0x3", False))
@@ -242,13 +260,16 @@ def nonest_cases(c: Cases, a: AgentClient, arch: str, serial: str) -> None:
             (st, txt.decode()),
             (409, "agent: the Shell is exiting (an exit ran): restore or reset the machine\n"))
     c.check("... /info says so", a.info().get("shell_exiting"), True)
+    c.check("... and /console is refused the same way",
+            a.raw("POST", "/console", b""),
+            (409, b"agent: the Shell is exiting (an exit ran): restore or reset the machine\n"))
     c.check("/quit answers before the agent stops", a.quit(), "bye\n")
 
 
 def nested_cases(c: Cases, a: AgentClient, arch: str) -> None:
     info = a.info()
     c.check("/info under a nesting Shell: nonest false",
-            (info.get("agent"), info.get("arch"), info.get("nonest")), (2, arch, False))
+            (info.get("agent"), info.get("arch"), info.get("nonest")), (4, arch, False))
     r = a.exec("echo hi")
     c.check("a nesting Shell cannot say whether a line ran: unknown, output still captured",
             (r.http_status, r.outcome, r.stdout, r.stdout_state, r.canary),
@@ -261,7 +282,51 @@ def nested_cases(c: Cases, a: AgentClient, arch: str) -> None:
     c.check("nested: an app's status and stderr are still reported, outcome unknown",
             (r.http_status, r.outcome, r.status, r.stdout, r.stderr),
             (200, "unknown", "0x2", "", "agent: unknown option --bogus\r\n"))
+    park_cases(c, a)
     c.check("nested: /quit answers", a.quit(), "bye\n")
+
+
+def park_cases(c: Cases, a: AgentClient) -> None:
+    """POST /park. This guest's agent runs --latency firmware: no request of
+    its own holds a finer tick, so the relax is in force the moment /park
+    answers, and the found tick is the firmware's 10 ms."""
+    c.check("/park: the default relaxes the tick to 50 ms", a.park(), "parked tick_us=50000\n")
+    info = a.info()
+    c.check("... the next request found it parked, and ended the park before it ran",
+            (info.get("was_parked"), info.get("tick_us")), (True, 10000))
+    info = a.info()
+    c.check("... and the one after that found it unparked",
+            (info.get("was_parked"), info.get("tick_us")), (False, 10000))
+    c.check("/park?tick_ms=20", a.park(20), "parked tick_us=20000\n")
+    c.check("a second /park replaces the first", a.park(80), "parked tick_us=80000\n")
+    c.check("/ping while parked", a.ping(), "pong\n")
+    info = a.info()
+    c.check("... /ping ended the park", (info.get("was_parked"), info.get("tick_us")),
+            (False, 10000))
+    a.park()
+    r = a.exec("echo parked-line")
+    c.check("/exec while parked runs the line", (r.http_status, r.stdout), (200, "parked-line\r\n"))
+    c.check("... and the park was over after it", a.info().get("was_parked"), False)
+    a.park()
+    st, txt = a.raw("GET", "/no-such-path")
+    c.check("an unknown path while parked: 404", st, 404)
+    c.check("... and it ended the park too", a.info().get("was_parked"), False)
+    a.park()
+    st, txt = a.raw("POST", "/park?tick_ms=0", b"")
+    c.check("a refused /park while parked: 400, and the earlier park is over too",
+            (st, txt.decode(), a.info().get("was_parked")),
+            (400, "agent: tick_ms must be 1..100\n", False))
+    c.check("/park?tick_ms=30&tick_ms=40: the last applies", a.park_raw("tick_ms=30&tick_ms=40"),
+            (200, "parked tick_us=40000\n"))
+    c.check("/park?&tick_ms=60&: empty pairs are nothing", a.park_raw("&tick_ms=60&"),
+            (200, "parked tick_us=60000\n"))
+    for q, why in (("tick_ms=0", "tick_ms must be 1..100"), ("tick_ms=101", "tick_ms must be 1..100"),
+                   ("tick_ms=", "tick_ms must be 1..100"), ("tick_ms=5x", "tick_ms must be 1..100"),
+                   ("bogus=1", "unknown parameter bogus"), ("tick_ms=5&x=1", "unknown parameter x"),
+                   ("tick_ms=5&&x", "unknown parameter x")):
+        st, txt = a.raw("POST", f"/park?{q}", b"")
+        c.check(f"/park?{q}: 400, nothing parked", (st, txt.decode(), a.info().get("was_parked")),
+                (400, f"agent: {why}\n", False))
 
 
 def main() -> int:

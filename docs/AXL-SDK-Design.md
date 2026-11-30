@@ -208,6 +208,13 @@ sites and the stub link's objcopy section list.
   inside it, already compressed by the launcher's packing.
 - **`-c`.** Ignored, so a CMake `OPTIONS --compress` reaching the compile
   step is harmless.
+- **Loaded by another AXL image.** The Shell and the firmware run a packed
+  image through its stub. An AXL launcher that loads one itself (a packed
+  driver through `axl_driver_load*`, a packed app through
+  `axl_image_run`) must call `axl_driver_support_packed()` first, which
+  links the LZMA decoder into the LAUNCHER; without it the load is
+  refused with a warning naming that call (`src/util/README.md`,
+  "Packed (Compressed) Images").
 - **Secure Boot.** The stub hands the firmware the UNPACKED inner image,
   and `LoadImage` authenticates that image on its own. A signature on the
   wrapped `.efi` covers only the stub (AXL's own loaders never load the

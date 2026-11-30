@@ -11,10 +11,19 @@
 # <contention|->" (common-test.sh) -- and this is the unit.counts fixture's
 # cleanup, which sums them.
 #
-# - A WHOLE run only. A binary with no count did not run this time (`ctest -R`
-#   one binary), or failed before reporting (its own test is red): a partial
-#   sum is not evidence either way, so it exits 77 (CTest's SKIP), says so,
-#   and never writes.
+# - The TOTAL is judged on a WHOLE run only. A binary with no count did not
+#   run this time (`ctest -R` one binary, verify.sh --apps/--affected), or
+#   failed before reporting (its own test is red): a partial sum is not
+#   evidence either way, so it exits 77 (CTest's SKIP), says so, and never
+#   writes. What a partial run DOES judge is each binary it ran against its
+#   own floor (.last-pass-counts, below): one under its floor fails (1).
+# - The floors are written by a whole green run of the writing tree only.
+#   The one-boot run (test-axl.sh, no pool) judges the total but cannot write
+#   floors -- its log names suites, not binaries -- so a green one removes
+#   them (common-test.sh), and says so: it cannot see assertions move between
+#   binaries, and a stale floor could be too low as well as too high. Until the
+#   next pooled whole run a partial run says "no floors file" and judges no
+#   binary, rather than judging against a stale bar.
 # - The counts are CONSUMED once read. CTest runs a cleanup even when the
 #   fixture's setup (the reset) was skipped (-FS), and the counts left by an
 #   earlier run would otherwise be summed with this run's.
@@ -85,9 +94,63 @@ counts_line() {
     printf '%s\n' "$out"
 }
 
+# PER-BINARY FLOORS: each binary's count at the last whole green writing run,
+# "<App> <count>" per line, beside the baseline (its name plus "s":
+# .last-pass-counts). A partial run cannot judge the total, but it can hold
+# every binary it ran to its own floor -- which is what makes a scoped run
+# (verify.sh --apps / --affected) a ratchet at all. An unreadable line is a
+# FAILURE, as an unreadable baseline is.
+floors="${baseline}s"
+declare -A floor=()
+if [[ -f "$floors" && ! -s "$floors" ]]; then
+    # Empty would read as "every binary is new" and judge none of them.
+    echo "FAIL: the floors file $floors is empty"
+    counts_line "$@"
+    exit 1
+fi
+if [[ -f "$floors" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -n "$line" ]] || continue
+        # No leading zero: bash arithmetic reads 060 as 48 and 08 not at
+        # all -- an unreadable bar must fail, never pass as octal.
+        if [[ ! "$line" =~ ^([A-Za-z0-9_]+)\ (0|[1-9][0-9]*)$ ]]; then
+            echo "FAIL: the floors file $floors has a line it cannot read ('$line')"
+            counts_line "$@"
+            exit 1
+        fi
+        if [[ -n "${floor[${BASH_REMATCH[1]}]+set}" ]]; then
+            echo "FAIL: the floors file $floors names ${BASH_REMATCH[1]} twice"
+            counts_line "$@"
+            exit 1
+        fi
+        floor[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+    done < "$floors"
+fi
+
 if (( ${#missing[@]} > 0 )); then
     echo "PARTIAL: $have of $n unit binaries left a count this run (the others did not run, or failed before reporting); the ratchet judges only a whole run"
     echo "  no count: ${missing[*]}"
+    if [[ ! -f "$floors" ]]; then
+        echo "unit ratchet: no floors file ($floors) -- no binary judged"
+    else
+        below=0 held=0
+        for app in "$@"; do
+            [[ -n "${count[$app]+set}" ]] || continue
+            if [[ -z "${floor[$app]+set}" ]]; then
+                echo "unit ratchet: no floor for $app (new since the last whole run) -- not judged"
+            elif (( count[$app] < floor[$app] )); then
+                echo "FAIL: unit-ratchet: $app: ${count[$app]} < floor ${floor[$app]}"
+                below=$((below + 1))
+            else
+                held=$((held + 1))
+            fi
+        done
+        if (( below > 0 )); then
+            counts_line "$@"
+            exit 1
+        fi
+        (( held > 0 )) && echo "unit ratchet: $held of $have binaries run held their own floors"
+    fi
     counts_line "$@"
     exit 77
 fi
@@ -119,12 +182,35 @@ if (( raise )) && [[ "${AXL_UNIT_NO_WRITE:-0}" == 1 ]]; then
     echo "unit ratchet: baseline NOT raised to $total (AXL_UNIT_NO_WRITE=1: a scoped run never writes it)"
     raise=0
 fi
-# THE WALL-CLOCK BUDGET, the one-boot run's (test-axl.sh --budget): over
-# POOLED per-binary runs the binaries' own run times are the suite's work, so
-# they are judged against the same number, each scaled as the one boot is --
+# The floors follow every whole run that may write -- green, the writing
+# tree, not scoped, and at or above the baseline (checked above) -- not only
+# one that raised the total: assertions MOVE between binaries, and a floor
+# left at its old value would fail the next scoped run of the one that lost
+# them, for a change the whole run accepted.
+if [[ "$write" == 1 && $red -eq 0 && "${AXL_UNIT_NO_WRITE:-0}" != 1 ]]; then
+    want_floors=""
+    for app in "$@"; do
+        want_floors+="$app ${count[$app]}"$'\n'
+        # Said, one line each: a lowered floor is assertions that moved --
+        # or were LOST, offset by new ones elsewhere, which the total alone
+        # cannot tell apart. The log and the commit diff both show it.
+        if [[ -n "${floor[$app]+set}" ]] && (( count[$app] < floor[$app] )); then
+            echo "unit ratchet: $app floor lowered ${floor[$app]} -> ${count[$app]}"
+        fi
+    done
+    if [[ ! -f "$floors" || "$(cat "$floors")"$'\n' != "$want_floors" ]]; then
+        # Atomic, as the baseline: an aa64 ratchet may read it mid-write.
+        printf '%s' "$want_floors" > "$floors.$$.tmp" && mv -f "$floors.$$.tmp" "$floors"
+        echo "unit ratchet: per-binary floors written ($floors)"
+    fi
+fi
+# THE WALL-CLOCK BUDGET, the pooled one (test-axl.sh --pooled-budget, whose
+# comment says why it is not the one boot's 110 s): over POOLED per-binary
+# runs the binaries' own run times are the suite's work, so their sum is
+# judged against it, each scaled as the one boot is --
 # by the larger of the host contention its own run measured and
 # AXL_UNIT_BUDGET_SCALE (what verify.sh declares it runs beside). The budget
-# printed is 110 s x the factor those make together, and the verdict is
+# printed is 150 s x the factor those make together, and the verdict is
 # judged on the printed figures, so it can never read "120 s over a 147 s
 # budget" -- in WHOLE seconds, as the one-boot run fails at budget + 1 s.
 # Not judged, and said: the judge-only tree (WRITE 0, aa64), whose one-boot
@@ -139,8 +225,8 @@ fi
 # one-boot ratchet writes regardless of its budget.
 budget_rc=0
 budget_base="${TEST_MAX_DURATION:-}"
-if [[ -z "$budget_base" ]] && ! budget_base=$("$(dirname "${BASH_SOURCE[0]}")/../test-axl.sh" --budget); then
-    echo "FAIL: unit budget: test-axl.sh --budget could not say the budget"
+if [[ -z "$budget_base" ]] && ! budget_base=$("$(dirname "${BASH_SOURCE[0]}")/../test-axl.sh" --pooled-budget); then
+    echo "FAIL: unit budget: test-axl.sh --pooled-budget could not say the budget"
     counts_line "$@"
     exit 1
 fi

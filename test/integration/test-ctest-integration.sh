@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=none needs=cmake,ctest,jq est=80 local-only=0 builds=build.ninja
+# test-meta: arch=none needs=cmake,ctest,jq est=70 local-only=0 builds=build.ninja
 # test-ctest-integration.sh -- the integration scripts are CTest tests
 # (slice 5a step 2, docs/AXL-Build-System-Design.md §10.8).
 #
@@ -25,14 +25,15 @@
 # (nothing runs), then RUNS a stub directory (AXL_IT_DIR) -- a pass, a skip
 # and a fail -- through ctest, which proves discovery happens at ctest time
 # (no reconfigure) and that run-one.sh's verdicts reach CTest. Boots nothing.
+# The registration's pool -- guests as a CTest resource, and the resource
+# spec asked of the run's pool -- is test-ctest-pool-resource.sh's: its
+# deliberate waits on silent stub services took this test past CI's limit.
 #
 # Usage: ./test/integration/test-ctest-integration.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
-# Hermetic against the runner it runs on: CI (set by GitHub Actions) makes
-# a registration with no pool service SAY so, which the developer-host cases
-# below pin as silent; the one case that wants it sets CI itself.
-unset CI
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
@@ -40,47 +41,13 @@ PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 # (scripts/axl-cmake-pin.sh): a local pass must be the one CI would see.
 source "$PROJECT_DIR/scripts/axl-cmake-pin.sh"
 axl_use_pinned_cmake || exit 1
-export TEST_SKIP_RATCHET=1
-# shellcheck source=lib/discover.sh
-source "$SCRIPT_DIR/lib/discover.sh"
-
-# The registration's knobs, unset: a caller's (CI exports AXL_IT_TIMEOUT)
-# would change what this test reads.
-unset AXL_IT_DIR AXL_SHELL_LAUNCHER
-# Run under a test preset (CI: ctest --preset x64-ci), this inherits the
-# preset's environment; clear every key any preset sets (lib/preset-env.sh).
-# shellcheck source=lib/preset-env.sh
-source "$SCRIPT_DIR/lib/preset-env.sh"
-preset_env_unset "$PROJECT_DIR" || exit 1
 
 WORK="$(mktemp -d -t axl-ctest-it.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
-PASS=0
-FAIL=0
-check() {   # check NAME GOT WANT
-    if [[ "$2" == "$3" ]]; then
-        echo "  PASS: $1"; PASS=$((PASS + 1))
-    else
-        echo "  FAIL: $1"; echo "    got:  $2"; echo "    want: $3"; FAIL=$((FAIL + 1))
-    fi
-}
-
-# The trees must be configured from THIS source: the registration is a
-# configure-time TEST_INCLUDE_FILES entry. Brought up to date, not rebuilt:
-# the `build.ninja` goal configures a tree that has none and re-runs CMake
-# only when an input of the configure changed -- and through axl-build.sh,
-# under its per-tree build lock. These are the SHARED trees the rest of the
-# suite is building in at this moment: an unconditional `cmake --preset`
-# here re-ran CMake under a dozen concurrent builds, and once made every
-# wrapped image stale mid-run (CI, 2026-11-09; test-cmake-reconfigure-noop.sh,
-# test-axl-build-lock.sh). The tests below read the registration and run
-# stubs, never an image. `build.ninja` is the tree's own regeneration edge.
-for a in x64 aa64; do
-    if ! "$PROJECT_DIR/scripts/axl-build.sh" ARCH="$a" build.ninja >"$WORK/cfg-$a.log" 2>&1; then
-        echo "FAIL: could not configure build/$a-debug"; tail -5 "$WORK/cfg-$a.log"; exit 1
-    fi
-done
+# shellcheck source=lib/ctest-registration-lib.sh
+source "$SCRIPT_DIR/lib/ctest-registration-lib.sh"
+ctest_reg_configure x64 aa64
 
 # listed TREE [ENV...] -> the integration.* test names ctest registers, sorted.
 listed() {
@@ -115,21 +82,19 @@ check "the build-once step is registered (integration.prep)" \
     "$(ctest --test-dir "$PROJECT_DIR/build/x64-debug" -N -R '^integration\.prep$' 2>/dev/null | grep -c 'integration.prep')" "1"
 
 echo "=== a test's properties come from its test-meta header ==="
-# test-tar-qemu.sh: arch=both, est known, no needs; test-sshd-flags-qemu has needs.
-props() {   # props TREE NAME -> "KEY=VALUE" lines for that test (lists ;-joined)
-    ctest --test-dir "$PROJECT_DIR/$1" --show-only=json-v1 -R "^$2\$" 2>/dev/null \
-        | jq -r --arg n "$2" '.tests[] | select(.name == $n)
-            | (.properties[] | "\(.name)=\(.value | if type == "array" then join(";") else tostring end)"),
-              "COMMAND=\(.command | join(" "))"'
-}
+# test-tar-qemu.sh: est known, no needs, a pool class (its guest: label);
+# test-sshd-flags-qemu has needs.
 sorted() { tr ';' '\n' <<< "$1" | sort | paste -sd';' -; }   # a label set, order-free
 # The tree's own cost data decides whether a test HAS a COST, and this tree
 # may or may not have run before: AXL_IT_COST_DATA points the registration at
 # a file this test controls, and an absent one is "never measured".
 tar=$(AXL_IT_COST_DATA="$WORK/no-cost-data" props build/x64-debug integration.test-tar-qemu)
 est=$(test_meta_field "$SCRIPT_DIR/test-tar-qemu.sh" est)
-check "LABELS: integration and its arch" "$(sed -n 's/^LABELS=//p' <<< "$tar")" \
-    "$(sorted "integration;arch:$(test_meta_field "$SCRIPT_DIR/test-tar-qemu.sh" arch)")"
+tar_guest=$(test_meta_field "$SCRIPT_DIR/test-tar-qemu.sh" guest)
+check "LABELS: integration, its arch and its pool class" "$(sed -n 's/^LABELS=//p' <<< "$tar")" \
+    "$(sorted "integration;arch:$(test_meta_field "$SCRIPT_DIR/test-tar-qemu.sh" arch)${tar_guest:+;guest:$tar_guest}")"
+check "...(a control: the test it reads leases a class, so the guest: label is pinned)" \
+    "${tar_guest:-none}" "mount"
 check "COST is its est= when the cost data has never measured it" \
     "$(sed -n 's/^COST=//p' <<< "$tar" | cut -d. -f1)" "$est"
 # Measured, it has NO COST property, so ctest orders it by the measurement.
@@ -180,14 +145,13 @@ check "it runs through lib/run-one.sh" \
 check "AXL_IT_TIMEOUT sets TIMEOUT at ctest time (no reconfigure)" \
     "$(AXL_IT_TIMEOUT=240 props build/x64-debug integration.test-tar-qemu | sed -n 's/^TIMEOUT=//p' | cut -d. -f1)" "756"
 # A test with several needs= tools, and a guest= test: their labels.
-needs_t=""; guest_t=""
+needs_t=""; guest_t=$(first_guest_test)
 for f in "$SCRIPT_DIR"/test-*.sh; do
     discover_is_test_name "$(basename "$f")" || continue
     [[ -z "$needs_t" && "$(test_meta_field "$f" needs)" == *,* \
        && "$(test_meta_field "$f" arch)" != aa64 ]] && needs_t=$f
-    [[ -z "$guest_t" && -n "$(test_meta_pool_class "$f")" \
-       && "$(test_meta_field "$f" arch)" != aa64 ]] && guest_t=$f
 done
+gb=$(basename "$guest_t" .sh)   # the test presets' cases below read it too
 want_labels() {   # want_labels SCRIPT -> its expected label set, sorted
     local f="$1" l n
     l="integration;arch:$(test_meta_field "$f" arch)"
@@ -227,7 +191,7 @@ out=$(AXL_IT_DIR="$S" AXL_IT_CACHE=0 ctest --test-dir "$PROJECT_DIR/build/x64-de
         -R '^integration\.(prep|test-ctstub-)' --no-tests=error 2>&1); rc=$?
 # RESULT lines only ("N/M Test #K: name ... Passed"), not the "Start" lines.
 results=$(grep -E '^ *[0-9]+/[0-9]+ Test +#[0-9]+: ' <<< "$out")
-status() { grep -E "integration\.$1 " <<< "$results" | grep -oE 'Passed|Skipped|\*\*\*Failed' | head -1; }
+status() { grep -E "integration\.$1 " <<< "$results" | grep -oE 'Passed|Skipped|\*\*\*Failed' | sed -n 1p; }
 check "the stub directory's tests are registered with no reconfigure" \
     "$(grep -cE 'integration\.test-ctstub-' <<< "$results")" "3"
 check "a passing test: Passed" "$(status test-ctstub-pass)" "Passed"
@@ -279,11 +243,13 @@ echo "=== ctest's TIMEOUT backstop: SIGTERM, a grace, then the KILL ==="
 # OWN process only, and KILLs the tree TIMEOUT_SIGNAL_GRACE_PERIOD later.
 # Only where that process ACTS on it: run-one.sh and pool-or-boot.sh pass it
 # on (lib/fwd-signal.sh), test-axl.sh handles it itself (common-test.sh).
+# A pytest test (pytest.<dir>/<file>[::<test>], cmake/AxlPytest.cmake) too:
+# the axltest plugin turns the TERM into an interrupt that releases its lease.
 # Every other test -- the gates, the prep, the fixtures -- keeps the KILL:
 # its process is a script that a TERM kills on the spot, which would orphan
 # its children (ninja, clang-tidy) beyond the KILL's reach.
 GRACE=30
-TERM_TESTS='^(integration\.test-|unit\.Axl|unit\.one-boot$)'
+TERM_TESTS='^(integration\.test-|unit\.Axl|unit-mp\.Axl|unit\.one-boot$|pytest\.[^/]+/)'
 term_props() {   # term_props TREE [ENV...] -> "<TERM tests> <lacking SIGTERM> <lacking the grace> <others> <others WITH it>"
     local tree="$1"; shift
     env "$@" ctest --test-dir "$PROJECT_DIR/$tree" --show-only=json-v1 2>/dev/null \
@@ -413,13 +379,13 @@ check "AXL_IT_CACHE_DIR: tests get it as their AXL_TEST_CACHE" \
 # (a mislabelled one would run before, or without, what it reads).
 check "the artifact gates, and only they, carry the artifact label (x64 tree)" \
     "$(ctest --test-dir "$PROJECT_DIR/build/x64-debug" -N -L '^artifact$' 2>/dev/null | sed -nE 's/.*Test +#[0-9]+: gate\.(check-.*)$/\1/p' | sort | paste -sd' ')" \
-    "check-bss-clear check-ctors check-libc-overlap check-log-linkage check-no-avx check-nx-compat check-pe-stripped check-reloc-coverage check-size-gate-paths"
+    "check-bss-clear check-ctors check-libc-overlap check-log-linkage check-no-avx check-nx-compat check-pack-optin check-pe-stripped check-reloc-coverage check-size-gate-paths"
 # aa64 reads its own images: everything above but the x86-only AVX scan and
 # the size gate (x64's derivation). pe-stripped joined once pe-set-debug
 # stopped leaving objcopy's string table for `.rela.dyn` behind.
 check "the artifact gates, and only they, carry the artifact label (aa64 tree)" \
     "$(ctest --test-dir "$PROJECT_DIR/build/aa64-debug" -N -L '^artifact$' 2>/dev/null | sed -nE 's/.*Test +#[0-9]+: gate\.(check-.*)$/\1/p' | sort | paste -sd' ')" \
-    "check-bss-clear check-ctors check-libc-overlap check-log-linkage check-nx-compat check-pe-stripped check-reloc-coverage"
+    "check-bss-clear check-ctors check-libc-overlap check-log-linkage check-nx-compat check-pack-optin check-pe-stripped check-reloc-coverage"
 
 echo "=== the one-boot unit run (verify.sh's x64/aa64 jobs) ==="
 # Every binary in ONE guest per arch, as test-axl.sh ran them for verify.sh:
@@ -427,8 +393,10 @@ echo "=== the one-boot unit run (verify.sh's x64/aa64 jobs) ==="
 # aa64), so verify selects this (Mike, 2026-11-06). Labelled unit-boot, never
 # unit -- the suite presets run the per-binary tests and leave this out.
 ob=$(props build/x64-debug unit.one-boot)
+# (not pooled here: verify's x64 job, so verify:x64 -- §4.2.2, pinned below)
 check "x64: unit.one-boot runs test-axl.sh's one boot, labelled unit-boot" \
-    "$(sed -n 's/^COMMAND=//p' <<< "$ob" | grep -c 'test-axl\.sh --arch X64$') $(sed -n 's/^LABELS=//p' <<< "$ob")" "1 arch:x64;unit-boot"
+    "$(sed -n 's/^COMMAND=//p' <<< "$ob" | grep -c 'test-axl\.sh --arch X64$') $(sed -n 's/^LABELS=//p' <<< "$ob")" \
+    "1 arch:x64;unit-boot;verify:x64"
 envof() { sed -n 's/^ENVIRONMENT=//p' <<< "$1" | tr ';' '\n' | grep -cx "$2" | tr -d ' '; }
 # One variable at a time: a count over an alternation passes when one goes
 # missing and another appears (TEST_SKIP_RATCHET in for TEST_TIMEOUT_SCALE).
@@ -465,6 +433,8 @@ echo "=== two stub registrations never share one cache at once ==="
 lock_of() { props build/x64-debug "integration.$1" | sed -n 's/^RESOURCE_LOCK=//p' | tr ';' '\n' | grep -cx it-stub; }
 check "test-ctest-integration takes the it-stub lock" "$(lock_of test-ctest-integration)" "1"
 check "test-check-test-est takes it too" "$(lock_of test-check-test-est)" "1"
+check "...and test-ctest-pool-resource (its stub guests)" \
+    "$(lock_of test-ctest-pool-resource)" "1"
 check "control: a test that drives no stub directory does not" "$(lock_of test-tar-qemu)" "0"
 
 echo "=== the cached registration follows the scripts ==="
@@ -481,188 +451,6 @@ stubcost() {
 sleep 1   # mtime resolution: the edit must be NEWER than the cached output
 sed -i.bak 's/ est=1 / est=42 /' "$S/test-ctstub-new.sh" && rm -f "$S/test-ctstub-new.sh.bak"
 check "an edited header (est=) is re-read on the next ctest" "$(stubcost | cut -d. -f1)" "42"
-
-echo "=== pooled runs: the guests are a CTest resource ==="
-# The tree binds a resource spec (CTEST_RESOURCE_SPEC_FILE), rewritten from
-# `axlpool resource-spec` at ctest time, so a PLAIN ctest -- no
-# --resource-spec-file -- still bounds the pool's guests (design §10.7).
-spec="$PROJECT_DIR/build/x64-debug/axl-resource-spec.json"
-ctest --test-dir "$PROJECT_DIR/build/x64-debug" -N >/dev/null 2>&1
-check "the tree's resource spec names the standard x64 guests" \
-    "$(jq -r '.local[0] | has("guest_standard_x64")' "$spec" 2>/dev/null)" "true"
-gb=$(basename "$guest_t" .sh); gclass=$(test_meta_pool_class "$guest_t")
-rg() { jq -r --arg n "$2" '.tests[] | select(.name == $n) | .properties[]
-        | select(.name == "RESOURCE_GROUPS") | .value | tostring' <<< "$1"; }
-plain=$(ctest --test-dir "$PROJECT_DIR/build/x64-debug" --show-only=json-v1 -R "^integration\.$gb\$" 2>/dev/null)
-check "booted (no AXL_IT_POOL): a guest= test takes no guest resource" "$(rg "$plain" "integration.$gb")" ""
-pooled=$(AXL_IT_POOL=/nonexistent/pool.sock ctest --test-dir "$PROJECT_DIR/build/x64-debug" \
-            --show-only=json-v1 -R "^integration\.$gb\$" 2>/dev/null)
-check "pooled (AXL_IT_POOL): it takes one slot of guest_${gclass}_x64" \
-    "$(rg "$pooled" "integration.$gb" | grep -c "guest_${gclass}_x64")" "1"
-penv=$(jq -r --arg n "integration.$gb" '.tests[] | select(.name == $n) | .properties[]
-        | select(.name == "ENVIRONMENT") | .value[]' <<< "$pooled")
-check "...is told the socket (AXL_ONE_POOL_SOCK)" \
-    "$(grep -cx 'AXL_ONE_POOL_SOCK=/nonexistent/pool.sock' <<< "$penv")" "1"
-pfix=$(jq -r --arg n "integration.$gb" '.tests[] | select(.name == $n) | .properties[]
-        | select(.name == "FIXTURES_REQUIRED") | .value | join(";")' <<< "$pooled")
-check "...and requires the pool check (integration.pool)" "$(grep -c 'integration.pool' <<< "$pfix")" "1"
-check "a test with no guest= takes no guest resource even pooled" \
-    "$(AXL_IT_POOL=/nonexistent/pool.sock props build/x64-debug integration.test-tar-qemu | grep -c '^RESOURCE_GROUPS=')" "0"
-
-# AXL_IT_POOL=auto -- THE DEFAULT for the plain and suite presets and the
-# runner: every QEMU test that can run on a pooled guest does, when the user
-# service is there (Mike, 2026-11-06: the pool exists to cut boots and wall
-# time). The service's socket decides the registration: absent, nothing is
-# pooled; present, guest= tests are, and the pool check runs in AUTO mode --
-# an unhealthy service is SAID, and the tests boot, rather than failing them
-# all as an explicit AXL_IT_POOL=1 / --pool rightly does.
-# A socket that ACCEPTS is still not a service: the installed unit is
-# socket-activated, so systemd keeps it listening while the service itself has
-# failed. auto pools only when the service ANSWERS (axlpool status) and serves
-# the arch -- the stub-service cases further down; a bare listener, a stale
-# socket file and no socket all boot.
-xr_none="$WORK/xdg-none"; mkdir -p "$xr_none"
-xr_live="$WORK/xdg-live"; mkdir -p "$xr_live/axlpool"
-xr_stale="$WORK/xdg-stale"; mkdir -p "$xr_stale/axlpool"
-python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(8); time.sleep(600)' \
-    "$xr_live/axlpool/pool.sock" & live_pid=$!
-python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$xr_stale/axlpool/pool.sock"
-for _i in $(seq 1 50); do [[ -S "$xr_live/axlpool/pool.sock" ]] && break; sleep 0.05; done
-auto_ls() {   # auto_ls XDG -> the show-only json for the guest= test and the pool check
-    XDG_RUNTIME_DIR="$1" AXL_IT_POOL=auto ctest --test-dir "$PROJECT_DIR/build/x64-debug" \
-        --show-only=json-v1 -R "^integration\.($gb|pool)\$" 2>/dev/null
-}
-a0=$(auto_ls "$xr_none"); a1=$(auto_ls "$xr_live"); as=$(auto_ls "$xr_stale")
-check "auto, no service socket: the guest= test boots (no guest resource), no pool check" \
-    "$(rg "$a0" "integration.$gb")|$(jq -r '[.tests[].name] | index("integration.pool") // "none"' <<< "$a0")" "|none"
-check "auto, a STALE socket (nothing listening): boots (no slot), and a check SAYS why" \
-    "$(rg "$as" "integration.$gb")|$(jq -r '.tests[] | select(.name == "integration.pool") | .command | join(" ")' <<< "$as" | grep -c "echo .pool: unavailable")" "|1"
-says() { jq -r '.tests[] | select(.name == "integration.pool") | .command | join(" ")' <<< "$1" | grep -c "echo .pool: unavailable"; }
-check "auto, a socket that ACCEPTS but no pool service answers: boots (no slot), and a check SAYS why" \
-    "$(rg "$a1" "integration.$gb")|$(says "$a1")" "|1"
-# A caller's own AXL_IT_POOL outranks a preset's default: a preset's
-# `environment` overrides the caller's, so the default is a SECOND variable
-# (AXL_IT_POOL_DEFAULT) that the registration reads only when AXL_IT_POOL is
-# empty -- an explicit socket stays explicit, in refuse mode.
-ex=$( (cd "$PROJECT_DIR" && AXL_IT_POOL=/x/explicit.sock ctest --preset x64-suite --show-only=json-v1 -R "^integration\.($gb|pool)\$" 2>/dev/null) )
-check "an explicit AXL_IT_POOL survives a preset: its socket, in refuse mode" \
-    "$(jq -r --arg n "integration.$gb" '.tests[] | select(.name == $n) | .properties[] | select(.name == "ENVIRONMENT") | .value[]' <<< "$ex" | grep -cx 'AXL_ONE_POOL_SOCK=/x/explicit.sock') $(jq -r '.tests[] | select(.name == "integration.pool") | .command | join(" ")' <<< "$ex" | grep -c ' auto$')" "1 0"
-# pool-check.sh itself: AUTO says why and lets the tests boot (exit 0); asked
-# for explicitly, the same dead socket is a refusal (exit 2) -- the control.
-pc() { "$SCRIPT_DIR/lib/pool-check.sh" "$xr_live/axlpool/pool.sock" X64 "$PROJECT_DIR" "$@" 2>&1; echo "rc=$?"; }
-check "pool-check AUTO on a dead service: exit 0, and says the guest= tests boot" \
-    "$(pc "ctest AXL_IT_POOL=auto" auto | sed -n '$p;/^pool: /p' | sed 's/ (.*)//' | paste -sd'|')" \
-    "pool: unavailable -- guest= tests boot|rc=0"
-check "control: asked for explicitly, the same dead service is refused (exit 2)" \
-    "$(pc "run-integration: --pool" | tail -1)" "rc=2"
-# The presets: every run pools by default -- CI's and a release's too (Mike,
-# 2026-11-07: the runners on this host use the pool like everything else).
-# A runner with no service (a hosted one) boots, said; AXL_IT_POOL=0 opts out.
-pe() { jq -r --arg n "$1" '.testPresets[] | select(.name == $n) | .environment.AXL_IT_POOL // "unset"' "$PROJECT_DIR/CMakePresets.json"; }
-pd() { jq -r --arg n "$1" '.testPresets[] | select(.name == $n) | .environment.AXL_IT_POOL_DEFAULT // "unset"' "$PROJECT_DIR/CMakePresets.json"; }
-check "the plain and suite presets pool by default (base's AXL_IT_POOL_DEFAULT=auto, inherited; no AXL_IT_POOL of their own)" \
-    "$(pd base) $(pe base) $(for pr in x64-debug aa64-debug x64-suite aa64-suite; do jq -r --arg n "$pr" '.testPresets[] | select(.name == $n) | .environment.AXL_IT_POOL_DEFAULT // .environment.AXL_IT_POOL // "inherited"' "$PROJECT_DIR/CMakePresets.json"; done | sort -u)" \
-    "auto unset inherited"
-check "x64-ci and x64-integration pool by default too (AXL_IT_POOL_DEFAULT=auto; no AXL_IT_POOL, so a caller's opt-out stands)" \
-    "$(pe x64-ci)|$(pd x64-ci)|$(pe x64-integration)|$(pd x64-integration)" "unset|auto|unset|auto"
-check "...and with a LIVE service socket each registers the pool check" \
-    "$(for pr in x64-ci x64-integration; do (cd "$PROJECT_DIR" && XDG_RUNTIME_DIR="$xr_live" ctest --preset "$pr" --show-only=json-v1 2>/dev/null) \
-        | jq '[.tests[] | select(.name == "integration.pool")] | length'; done | paste -sd' ')" "1 1"
-check "...each with its OWN tree's agent build (AXL_IT_POOL_AGENT=tree): CI exercises the commit's agent" \
-    "$(jq -r '.testPresets[] | select(.name == "x64-ci" or .name == "x64-integration") | .environment.AXL_IT_POOL_AGENT // "unset"' "$PROJECT_DIR/CMakePresets.json" | sort -u)" "tree"
-xr_none=$(mktemp -d)
-hj=$( (cd "$PROJECT_DIR" && XDG_RUNTIME_DIR="$xr_none" CI=true ctest --preset x64-ci --show-only=json-v1 2>/dev/null) )
-check "a hosted runner (CI set, no service socket): nothing pooled, and a passing check SAYS so" \
-    "$(jq '[.tests[] | select([.properties[]? | select(.name == "RESOURCE_GROUPS")] | length > 0)] | length' <<< "$hj") $(jq -r '.tests[] | select(.name == "integration.pool") | .command | join(" ")' <<< "$hj" | grep -cE "echo 'pool: none \(no service at $xr_none/axlpool/pool\.sock\) -- guest= tests boot'$")" \
-    "0 1"
-rmdir "$xr_none"
-check "...which AXL_IT_POOL=0 turns off (booted, said by a passing check)" \
-    "$( (cd "$PROJECT_DIR" && XDG_RUNTIME_DIR="$xr_live" AXL_IT_POOL=0 ctest --preset x64-ci --show-only=json-v1 2>/dev/null) \
-        | jq -r '.tests[] | select(.name == "integration.pool") | .command | join(" ")' | grep -c 'pool: off (AXL_IT_POOL=0)')" "1"
-check "control: x64-suite beside the same live socket does" \
-    "$( (cd "$PROJECT_DIR" && XDG_RUNTIME_DIR="$xr_live" ctest --preset x64-suite --show-only=json-v1 2>/dev/null) | jq '[.tests[] | select(.name == "integration.pool")] | length')" "1"
-kill "$live_pid" 2>/dev/null; wait "$live_pid" 2>/dev/null
-
-# A PLAIN ctest enforces the bound: a guest class with no resource in the
-# spec is not run ("Insufficient resources"), and a real class runs -- its
-# pool misses (no service at that socket) and run-one.sh boots it instead.
-# -FS skips the pool check, which would (rightly) refuse the dead socket.
-P="$WORK/pstubs"; mkdir -p "$P/lib"
-cp "$SCRIPT_DIR"/lib/discover.sh "$SCRIPT_DIR"/lib/test-cache.sh "$P/lib/"
-mkg() {   # mkg NAME CLASS
-    printf '#!/bin/bash\n# test-meta: arch=both needs= est=1 local-only=0 guest=%s\necho "stub %s"\nexit 0\n' "$2" "$1" \
-        > "$P/test-$1.sh"
-    chmod +x "$P/test-$1.sh"
-}
-mkg ctpool-real "$gclass"; mkg ctpool-ghost ctghostclass
-pout=$(AXL_IT_DIR="$P" AXL_IT_CACHE=0 AXL_IT_POOL=/nonexistent/pool.sock \
-       ctest --test-dir "$PROJECT_DIR/build/x64-debug" -R '^integration\.test-ctpool-' -FS integration.pool 2>&1)
-presults=$(grep -E '^ *[0-9]+/[0-9]+ Test +#[0-9]+: ' <<< "$pout")
-check "plain ctest: a guest class with no resource in the spec is Not Run" \
-    "$(grep -E 'integration\.test-ctpool-ghost ' <<< "$presults" | grep -c 'Not Run')" "1"
-check "...saying the resources are insufficient" "$(grep -c 'Insufficient resources for test integration.test-ctpool-ghost' <<< "$pout")" "1"
-check "a real class gets its slot, misses the dead pool, and passes booted" \
-    "$(grep -E 'integration\.test-ctpool-real ' <<< "$presults" | grep -c 'Passed')" "1"
-# THE AUTO DECISION ASKS THE SERVICE, through a stub project whose axlpool
-# answers as told (FAKE_POOL): healthy -> pooled, its check in AUTO mode;
-# down, or no agent for the arch -> booted (no slot, no pool check).
-sp="$WORK/stubproj"; mkdir -p "$sp/test/pool/axlpool"
-: > "$sp/test/pool/axlpool/__init__.py"
-printf '%s\n' \
-    '"""Stub axlpool status for test-ctest-integration.sh: FAKE_POOL = ok | down | noarch."""' \
-    'import os' \
-    'import sys' \
-    'mode = os.environ.get("FAKE_POOL", "ok")' \
-    'if sys.argv[1] == "status":' \
-    '    if mode == "down":' \
-    '        print("axlpool: no pool service: refused", file=sys.stderr)' \
-    '        sys.exit(1)' \
-    '    agents = "AARCH64" if mode == "noarch" else "AARCH64 X64"' \
-    '    print(f"axlpool: service stub, agents: {agents}")' \
-    '    sys.exit(0)' \
-    'if sys.argv[1] == "code":' \
-    '    if os.environ.get("FAKE_CODE"):' \
-    '        print(os.environ["FAKE_CODE"])' \
-    '        sys.exit(0)' \
-    '    sys.exit(3)' \
-    'sys.exit(2)' > "$sp/test/pool/axlpool/__main__.py"
-sa() {   # sa FAKE_POOL [VAR=VALUE...] -> listing of the stub guest test and the pool check
-    local m="$1"; shift
-    env FAKE_POOL="$m" XDG_RUNTIME_DIR="$xr_live" AXL_IT_DIR="$P" RUN_PROJECT_DIR="$sp" AXL_IT_CACHE=0 "$@" \
-        ctest --test-dir "$PROJECT_DIR/build/x64-debug" --show-only=json-v1 -R '^integration\.(test-ctpool-real|pool)$' 2>/dev/null
-}
-rm -f "$xr_live/axlpool/pool.sock"   # the earlier listener's, now stale
-python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(8); time.sleep(600)' \
-    "$xr_live/axlpool/pool.sock" & live_pid=$!
-for _i in $(seq 1 50); do [[ -S "$xr_live/axlpool/pool.sock" ]] && break; sleep 0.05; done
-h=$(sa ok AXL_IT_POOL=auto)
-check "auto, the service answers for the arch: pooled -- a slot, and its pool check in AUTO mode" \
-    "$(rg "$h" integration.test-ctpool-real | grep -c "guest_${gclass}_x64") $(jq -r '.tests[] | select(.name == "integration.pool") | .command | join(" ")' <<< "$h" | grep -c ' auto$')" "1 1"
-# The service's CODE identity, asked once at registration: every pooled
-# guest= test is told it (its skip-cache key holds it; its lease is held to
-# it), and told it EMPTY when the service gives none -- set, so a stray
-# AXL_POOL_CODE_ID in the caller's environment cannot stand in for it.
-cenv() { jq -r '.tests[] | select(.name == "integration.test-ctpool-real") | .properties[]
-          | select(.name == "ENVIRONMENT") | .value[]' <<< "$1" | grep '^AXL_POOL_CODE_ID=' | paste -sd'|'; }
-check "a pooled guest= test is told the service's code identity (AXL_POOL_CODE_ID, asked once)" \
-    "$(cenv "$(sa ok AXL_IT_POOL=auto FAKE_CODE=c0de42)")" "AXL_POOL_CODE_ID=c0de42"
-check "...EMPTY when the service reports none, whatever the caller's environment says" \
-    "$(cenv "$(sa ok AXL_IT_POOL=auto AXL_POOL_CODE_ID=feed)")" "AXL_POOL_CODE_ID="
-check "...and EMPTY when its answer is not an identity (only hex is)" \
-    "$(cenv "$(sa ok AXL_IT_POOL=auto FAKE_CODE='not an id')")" "AXL_POOL_CODE_ID="
-for m in down noarch; do
-    b=$(sa "$m" AXL_IT_POOL=auto)
-    check "auto, the service $m: booted -- no slot -- and a check that the guest= test requires SAYS why" \
-        "$(rg "$b" integration.test-ctpool-real)|$(says "$b")|$(jq -r '.tests[] | select(.name == "integration.test-ctpool-real") | .properties[] | select(.name == "FIXTURES_REQUIRED") | .value | join(";")' <<< "$b" | grep -c 'integration.pool')" "|1|1"
-done
-d=$(sa ok AXL_IT_POOL_DEFAULT=auto)
-check "AXL_IT_POOL_DEFAULT=auto with no AXL_IT_POOL is auto" "$(rg "$d" integration.test-ctpool-real | grep -c "guest_${gclass}_x64")" "1"
-d=$(sa ok AXL_IT_POOL_DEFAULT=auto AXL_IT_POOL=)
-check "control: an EMPTY AXL_IT_POOL defers to the default too (presets blank it to say nothing)" \
-    "$(rg "$d" integration.test-ctpool-real | grep -c "guest_${gclass}_x64")" "1"
-kill "$live_pid" 2>/dev/null; wait "$live_pid" 2>/dev/null
-check "...and the pool's miss was recorded beside its log" \
-    "$(ls "$PROJECT_DIR/build/x64-debug/integration-logs-stub/" 2>/dev/null | grep -c '^test-ctpool-real.sh.pool-miss.log$')" "1"
 
 echo "=== the unit binaries: one CTest test each ==="
 apps=$("$SCRIPT_DIR/test-axl.sh" --list-apps | sort)
@@ -712,6 +500,73 @@ check "unit.counts-reset is the counts fixture's setup" \
     "$(props build/x64-debug unit.counts-reset | sed -n 's/^FIXTURES_SETUP=//p')" "unit.counts"
 check "unit.inventory checks the tree's built binaries (test-axl.sh --check-inventory)" \
     "$(props build/x64-debug unit.inventory | sed -n 's/^COMMAND=//p' | grep -c 'test-axl.sh --check-inventory .*/build/x64-debug$')" "1"
+# THE unit-mp PASS (docs/AXL-Test-Guest-Pool-Design.md, "The unit-mp pass"):
+# the MP-sensitive binaries again on a four-vCPU guest, x64 only, outside the
+# ratchet, their counts compared with the one-vCPU run's by unit-mp.balance.
+mpapps=$("$SCRIPT_DIR/test-axl.sh" --list-apps-mp | sort)
+mpgot=$(ctest --test-dir "$PROJECT_DIR/build/x64-debug" -N -L '^unit-mp$' 2>/dev/null \
+          | sed -n 's/^ *Test *#[0-9]*: unit-mp\.\(AxlTest[^ ]*\)$/\1/p' | sort)
+check "x64 tree: one unit-mp.<App> per binary test-axl.sh --list-apps-mp names ($(grep -c . <<< "$mpapps"))" \
+    "$([[ -n "$mpapps" ]] && diff <(echo "$mpgot") <(echo "$mpapps") >/dev/null && echo same || echo differ)" "same"
+check "...and the aa64 tree none (its firmware has no MP services)" \
+    "$(ctest --test-dir "$PROJECT_DIR/build/aa64-debug" -N -L '^unit-mp$' 2>/dev/null | grep -c 'unit-mp\.')" "0"
+mt=$(props build/x64-debug unit-mp.AxlTestTask)
+menv=$(sed -n 's/^ENVIRONMENT=//p' <<< "$mt" | tr ';' '\n')
+check "unit-mp.AxlTestTask: test-axl.sh through pool-or-boot.sh, class unit_smp4" \
+    "$(sed -n 's/^COMMAND=//p' <<< "$mt" | grep -c 'pool-or-boot.sh --class unit_smp4 --arch X64 .* -- bash .*/test-axl.sh --arch X64$')" "1"
+check "...that one binary on four vCPUs, outside the ratchet, its count in its own directory" \
+    "$(grep -cx 'TEST_APPS_ONLY=AxlTestTask' <<< "$menv") $(grep -cx 'TEST_SMP=4' <<< "$menv") $(grep -cx 'TEST_SKIP_RATCHET=1' <<< "$menv") $(grep -c '^TEST_COUNT_FILE=.*/unit-mp-counts/AxlTestTask$' <<< "$menv")" "1 1 1 1"
+check "...requiring the build, the temp base and the unit-mp counts fixture" \
+    "$(sed -n 's/^FIXTURES_REQUIRED=//p' <<< "$mt")" "integration.prep;integration.tmp;unit-mp.counts"
+mpj=$(AXL_IT_POOL=/x/explicit.sock ctest --test-dir "$PROJECT_DIR/build/x64-debug" --show-only=json-v1 \
+          -R '^unit-mp\.AxlTestTask$' 2>/dev/null)
+check "pooled: it takes one slot of guest_unit_smp4_x64, is told the socket, requires the pool check" \
+    "$(rg "$mpj" unit-mp.AxlTestTask | grep -c 'guest_unit_smp4_x64') $(jq -r '.tests[] | select(.name == "unit-mp.AxlTestTask") | .properties[] | select(.name == "ENVIRONMENT") | .value[]' <<< "$mpj" | grep -cx 'AXL_ONE_POOL_SOCK=/x/explicit.sock') $(jq -r '.tests[] | select(.name == "unit-mp.AxlTestTask") | .properties[] | select(.name == "FIXTURES_REQUIRED") | .value | join(";")' <<< "$mpj" | grep -c 'integration.pool')" "1 1 1"
+# ...and AFTER every budgeted unit run, by DEPENDS (ordering, never a fixture:
+# a failed unit run must not withhold it). Read from the whole listing -- a
+# -R listing drops the DEPENDS on tests it did not select.
+nunit=$("$SCRIPT_DIR/test-axl.sh" --list-apps | grep -c .)
+check "unit-mp.AxlTestTask runs after every unit.<App> ($nunit) and unit.one-boot, and requires none of them" \
+    "$(ctest --test-dir "$PROJECT_DIR/build/x64-debug" --show-only=json-v1 2>/dev/null \
+         | jq -r '.tests[] | select(.name == "unit-mp.AxlTestTask") | .properties[]
+                  | select(.name == "DEPENDS" or .name == "FIXTURES_REQUIRED") | .value' \
+         | jq -rs '"\(.[0] | map(select(test("^unit\\.AxlTest"))) | length) \(.[0] | index("unit.one-boot") != null) \(.[1] | map(select(startswith("unit."))) | length)"')" \
+    "$nunit true 0"
+mb=$(props build/x64-debug unit-mp.balance)
+check "unit-mp.balance: the unit-mp counts' CLEANUP, comparing them with the unit counts, 77 a SKIP" \
+    "$(sed -n 's/^FIXTURES_CLEANUP=//p' <<< "$mb") $(sed -n 's/^COMMAND=//p' <<< "$mb" | grep -c 'unit-mp-balance.sh .*/unit-mp-counts .*/unit-counts AxlTest') $(sed -n 's/^SKIP_RETURN_CODE=//p' <<< "$mb")" "unit-mp.counts 1 77"
+check "...requiring unit.counts and after each unit.<App> it compares with (so unit.ratchet consumes them after it)" \
+    "$(sed -n 's/^FIXTURES_REQUIRED=//p' <<< "$mb") $(sed -n 's/^DEPENDS=//p' <<< "$mb" | tr ';' '\n' | grep -c '^unit\.AxlTest')" "unit.counts $(grep -c . <<< "$mpapps")"
+# The balance script itself (lib/unit-mp-balance.sh), on counts written here:
+# equal is green; a mismatch FAILS even when another binary left no count
+# (it must not become a SKIP); a missing count alone is 77; nothing to compare
+# with is 77; the unit-mp counts are consumed and the unit counts kept.
+BAL="$SCRIPT_DIR/lib/unit-mp-balance.sh"
+bal() {   # bal "A=mp:unit ..." APP... -> "<exit> <last line>"
+    local spec="$1" kv a m u out rc; shift
+    rm -rf "$WORK/bal"; mkdir -p "$WORK/bal/mp" "$WORK/bal/u"
+    for kv in $spec; do
+        a=${kv%%=*}; m=${kv#*=}; u=${m#*:}; m=${m%%:*}
+        [[ -n "$m" ]] && echo "$m green 1 pooled -" > "$WORK/bal/mp/$a"
+        [[ -n "$u" ]] && echo "$u green" > "$WORK/bal/u/$a"
+    done
+    out=$(bash "$BAL" "$WORK/bal/mp" "$WORK/bal/u" "$@"); rc=$?
+    echo "$rc $(tail -1 <<< "$out")"
+}
+check "unit-mp-balance: equal counts pass" "$(bal "A=5:5 B=7:7" A B)" \
+    "0 unit-mp balance: 2 of 2 binaries count the same on one vCPU and four"
+check "...a mismatch FAILS even beside a binary with no count" "$(bal "B=6:7" A B | cut -c1-40)" \
+    "1 FAIL: B: the assertion count differs b"
+check "...a missing count with every other count equal is a SKIP (77)" "$(bal "B=7:7" A B | cut -d' ' -f1-2)" "77 PARTIAL:"
+check "...a RED count is not compared (short by its failures): a SKIP, not a mismatch" \
+    "$(rm -rf "$WORK/bal"; mkdir -p "$WORK/bal/mp" "$WORK/bal/u"; echo "86 red 1 pooled -" > "$WORK/bal/mp/A"; echo "87 green" > "$WORK/bal/u/A"; bash "$BAL" "$WORK/bal/mp" "$WORK/bal/u" A | tail -1; echo "rc=${PIPESTATUS[0]}")" \
+    "PARTIAL: red: A; the others agree
+rc=77"
+check "...no one-vCPU count to compare with is a SKIP (77)" "$(bal "A=5:" A)" \
+    "77 SKIP: no binary had a one-vCPU count to compare with this run"
+bal "A=5:5" A > /dev/null
+check "...the unit-mp counts are consumed, the unit counts (unit.ratchet's) kept" \
+    "$(ls "$WORK/bal/mp" | wc -l) $(ls "$WORK/bal/u" | wc -l)" "0 1"
 check "a stub run (AXL_IT_DIR) registers no unit tests" \
     "$(AXL_IT_DIR="$S" ctest --test-dir "$PROJECT_DIR/build/x64-debug" -N -L '^unit$' 2>/dev/null | grep -c 'unit\.')" "0"
 
@@ -784,18 +639,166 @@ check "pooled: gate.qloop takes one slot of guest_unit_x64, is told the socket, 
 check "verify's gates are the x64 tree's only (aa64 registers none of them)" \
     "$(ctest --test-dir "$PROJECT_DIR/build/aa64-debug" -N -L '^gate$' 2>/dev/null | grep -cE 'gate\.(make\.|lint$|docs$|qloop$)')" "0"
 
+
+echo "=== the pytest tests' pool: the user's service unless turned off (cmake/AxlPytest.cmake) ==="
+# A guest test has no booted fallback, so it never goes without a pool by
+# accident: no AXL_IT_POOL means the user's service (as auto resolves it), a
+# socket means that socket, and only an explicit off empties it -- which the
+# test then FAILS on, naming who turned it off (axltest/plugin.py).
+PYT='pytest.tools/test_tools.py::test_tool[grep_match]'
+pyenv() {   # pyenv [ENV...] -> its AXL_PYTEST_POOL_* entries, then its RESOURCE_GROUPS
+    env "$@" ctest --test-dir "$PROJECT_DIR/build/x64-debug" --show-only=json-v1 2>/dev/null \
+        | jq -r --arg n "$PYT" '.tests[] | select(.name == $n) | .properties[]
+            | if .name == "ENVIRONMENT" then (.value[] | select(startswith("AXL_PYTEST_POOL")))
+              elif .name == "RESOURCE_GROUPS" then "RG=\(.value | tostring)" else empty end' \
+        | paste -sd'|' -
+}
+mkdir -p "$WORK/xdg-py"
+check "no AXL_IT_POOL: the user's service socket, and a guest_plain_x64 slot" \
+    "$(pyenv -u AXL_IT_POOL -u AXL_IT_POOL_DEFAULT AXL_POOL_DEFAULT_SOCK="$WORK/xdg-py/pool.sock")" \
+    "AXL_PYTEST_POOL_SOCK=$WORK/xdg-py/pool.sock|RG=[{\"requirements\":[{\".type\":\"guest_plain_x64\",\"slots\":1}]}]"
+check "a socket (AXL_IT_POOL=PATH): that socket" \
+    "$(pyenv AXL_IT_POOL=/x/explicit.sock AXL_POOL_DEFAULT_SOCK="$WORK/xdg-py/pool.sock" | cut -d'|' -f1)" \
+    "AXL_PYTEST_POOL_SOCK=/x/explicit.sock"
+for off in 0 off; do
+    check "AXL_IT_POOL=$off: empty, who turned it off said, and no slot" \
+        "$(pyenv AXL_IT_POOL="$off" AXL_POOL_DEFAULT_SOCK="$WORK/xdg-py/pool.sock")" \
+        "AXL_PYTEST_POOL_SOCK=|AXL_PYTEST_POOL_OFF=AXL_IT_POOL=$off"
+done
+
+# THE PYTEST SKIP CACHE (docs/AXL-Test-Phase2-Design.md §4.3.3): every
+# pytest test is told the bash cache's own directory as AXL_PYTEST_CACHE,
+# exactly once -- AXL_IT_CACHE_DIR's when set -- and set EMPTY when the run
+# turned the cache off (AXL_IT_CACHE=0: --no-cache, the x64-ci preset), so
+# one switch covers both caches and a caller's stray value cannot stand in.
+pycache() {   # pycache NAME [ENV...] -> its AXL_PYTEST_CACHE entries, |-joined
+    local n="$1"; shift
+    env "$@" ctest --test-dir "$PROJECT_DIR/build/x64-debug" --show-only=json-v1 2>/dev/null \
+        | jq -r --arg n "$n" '.tests[] | select(.name == $n) | .properties[]
+            | select(.name == "ENVIRONMENT") | .value[] | select(startswith("AXL_PYTEST_CACHE="))' \
+        | paste -sd'|' -
+}
+check "a pytest test is told the skip cache's directory, once" \
+    "$(pycache "$PYT" -u AXL_IT_CACHE -u AXL_IT_CACHE_DIR AXL_PYTEST_CACHE=/stray)" \
+    "AXL_PYTEST_CACHE=$PROJECT_DIR/test/integration/.test-cache"
+check "...AXL_IT_CACHE_DIR's, when a run names a private one" \
+    "$(pycache "$PYT" -u AXL_IT_CACHE AXL_IT_CACHE_DIR="$WORK/pycache")" "AXL_PYTEST_CACHE=$WORK/pycache"
+check "...set EMPTY when the run turned the cache off (AXL_IT_CACHE=0)" \
+    "$(pycache "$PYT" AXL_IT_CACHE=0 AXL_PYTEST_CACHE=/stray)" "AXL_PYTEST_CACHE="
+check "...and the bundle too" \
+    "$(pycache 'pytest.tools/test_tools.py' -u AXL_IT_CACHE -u AXL_IT_CACHE_DIR)" \
+    "AXL_PYTEST_CACHE=$PROJECT_DIR/test/integration/.test-cache"
+
+echo "=== verify.sh's jobs are labels: verify:<job> (docs/AXL-Test-Phase2-Design.md §4.2.2) ==="
+# The registration states which tests each verify job runs, so verify.sh
+# selects by label: the units as the registration decided them (pooled: each
+# unit.<App> and the inventory; not: unit.one-boot), the unit-mp pass either
+# way, gate.lint / gate.docs / gate.qloop, and each gate.check-* by its
+# artifact label. Each tree labels its own arch.
+vlabels() {   # vlabels TREE [ENV...] -> "<name> <its verify:* labels, sorted>" per test that has any
+    local tree="$1"; shift
+    env "$@" ctest --test-dir "$PROJECT_DIR/build/$tree-debug" --show-only=json-v1 --output-junit /dev/null 2>/dev/null \
+        | jq -r '.tests[] | [.name, ([.properties[]? | select(.name == "LABELS") | .value[]
+                 | select(startswith("verify:"))] | sort | join(","))] | select(.[1] != "") | join(" ")'
+}
+vl_off=$(vlabels x64 AXL_IT_POOL=off)
+vl_pool=$(vlabels x64 AXL_IT_POOL="$WORK/explicit.sock")
+vl_aa=$(vlabels aa64 AXL_IT_POOL=off)
+vone() { awk -v n="$1" '$1 == n { print $2 }' <<< "$2"; }
+check "not pooled: unit.one-boot is the x64 job, a unit binary and the inventory are not" \
+    "$(vone unit.one-boot "$vl_off")|$(vone unit.AxlTestMem "$vl_off")|$(vone unit.inventory "$vl_off")" "verify:x64||"
+check "pooled: each unit binary and the inventory are the x64 job, unit.one-boot is not" \
+    "$(vone unit.one-boot "$vl_pool")|$(vone unit.AxlTestMem "$vl_pool")|$(vone unit.inventory "$vl_pool")" "|verify:x64|verify:x64"
+mp=$(bash "$PROJECT_DIR/test/integration/test-axl.sh" --list-apps-mp | head -1)
+check "the unit-mp pass is the x64 job either way; its fixtures are not" \
+    "$(vone "unit-mp.$mp" "$vl_off")|$(vone "unit-mp.$mp" "$vl_pool")|$(vone unit-mp.balance "$vl_off")|$(vone unit-mp.counts-reset "$vl_off")" \
+    "verify:x64|verify:x64||"
+check "the aa64 tree labels its own arch" "$(vone unit.one-boot "$vl_aa")" "verify:aa64"
+check "gate.lint, gate.docs and gate.qloop are their jobs" \
+    "$(vone gate.lint "$vl_off")|$(vone gate.docs "$vl_off")|$(vone gate.qloop "$vl_off")" "verify:lint|verify:docs|verify:qloop"
+gl=$(ctest --test-dir "$PROJECT_DIR/build/x64-debug" --show-only=json-v1 --output-junit /dev/null 2>/dev/null \
+     | jq -r '.tests[] | select(.name | startswith("gate.check-"))
+              | "\(.name) \(if ([.properties[]? | select(.name == "LABELS") | .value[]] | index("artifact")) != null
+                            then "verify:imggates" else "verify:gates" end)"' | sort)
+check "every gate.check-* is gates, or imggates when artifact-labelled, and only that" \
+    "$(grep '^gate\.check-' <<< "$vl_off" | sort)" "$gl"
+check "...and there are gates of both kinds (the control)" \
+    "$(grep -c ' verify:gates$' <<< "$gl") $(grep -c ' verify:imggates$' <<< "$gl")" \
+    "$(grep -c ' verify:gates$' <<< "$gl" | grep -v '^0$') $(grep -c ' verify:imggates$' <<< "$gl" | grep -v '^0$')"
+check "nothing else carries a verify label (an integration or pytest test, a fixture)" \
+    "$(grep -vE '^(unit\.one-boot|unit-mp\.[A-Za-z0-9]+|gate\.(lint|docs|qloop|check-[a-z0-9-]+)) ' <<< "$vl_off")" ""
+
+echo "=== the pytest registration's cache sees what collection reads ==="
+# guest() is checked against classes.toml at collection, so an edited classes
+# file must regenerate the registration, not leave a stale one (same for the
+# poolclient package the plugin imports).
+PSTAMP="$PROJECT_DIR/build/x64-debug/integration-logs/axl-pytest-tests.stamp"
+ctest --test-dir "$PROJECT_DIR/build/x64-debug" -N >/dev/null 2>&1
+for dep in test/pool/classes.toml test/pool/poolclient/classes.py; do
+    before=$(stat -c %.9Y "$PSTAMP")
+    sleep 1.1
+    touch "$PROJECT_DIR/$dep"
+    ctest --test-dir "$PROJECT_DIR/build/x64-debug" -N >/dev/null 2>&1
+    check "an edited $dep regenerates the pytest registration" \
+        "$(awk -v a="$before" -v b="$(stat -c %.9Y "$PSTAMP")" 'BEGIN { print (b > a) ? "regenerated" : "stale" }')" "regenerated"
+done
+
+echo "=== no pytest: a SKIP on a developer's box, a named FAIL on CI ==="
+# An interpreter whose `import pytest` fails (AXL_PYTEST_PYTHON, the
+# registration's seam): one test says so. CI's runners guarantee pytest, so
+# there (CI set at ctest time) it fails rather than certify a suite that ran
+# none of the Python tests.
+NOPY="$WORK/nopy-python3"
+printf '#!/bin/bash\n[[ "$*" == "-c import pytest" ]] && exit 1\nexec python3 "$@"\n' > "$NOPY"
+chmod +x "$NOPY"
+nopy() {   # nopy [ENV...] -> "<registered pytest.* names> | <ctest's verdict line for it>"
+    local names
+    names=$(env "$@" AXL_PYTEST_PYTHON="$NOPY" ctest --test-dir "$PROJECT_DIR/build/x64-debug" -N 2>/dev/null \
+        | sed -n 's/^ *Test *#[0-9]*: \(pytest\.[^ ]*\)$/\1/p' | paste -sd' ' -)
+    echo "$names|$(env "$@" AXL_PYTEST_PYTHON="$NOPY" ctest --test-dir "$PROJECT_DIR/build/x64-debug" \
+        -R '^pytest\.unavailable$' 2>&1 | sed -nE 's/^[[:space:]]*[0-9]+ - (pytest\.unavailable \([A-Za-z]+\)).*/\1/p')"
+}
+check "no pytest, not CI: one pytest.unavailable test, and it SKIPS" "$(nopy -u CI)" \
+    "pytest.unavailable|pytest.unavailable (Skipped)"
+check "no pytest, on CI: it FAILS" "$(nopy CI=true)" \
+    "pytest.unavailable|pytest.unavailable (Failed)"
+# ...with a result line of its own, so the runner's report reads the SKIP as a
+# skip, not as "printed no result line" (scripts/ctest-report.py).
+for v in "-u CI|SKIP" "CI=true|FAIL"; do
+    IFS='|' read -r e w <<< "$v"
+    # shellcheck disable=SC2086  # $e is one env argument pair, split on purpose
+    env $e AXL_PYTEST_PYTHON="$NOPY" ctest --test-dir "$PROJECT_DIR/build/x64-debug" \
+        -R '^pytest\.unavailable$' --output-junit "$WORK/nopy.xml" >/dev/null 2>&1
+    check "no pytest ($e): the report reads its own $w line" \
+        "$(python3 "$PROJECT_DIR/scripts/ctest-report.py" runner --junit "$WORK/nopy.xml" --arch X64 | head -1)" \
+        "  pytest.unavailable $w 0s (no pytest for $NOPY: the Python integration tests are not registered)"
+done
+
 echo "=== the test presets ==="
 # A PRIVATE runtime dir: the presets pool by default, and these listings
 # must not ask (and socket-activate) this host's real service.
 pjson() { (cd "$PROJECT_DIR" && XDG_RUNTIME_DIR="$WORK/xdg-presets" ctest --preset "$1" --show-only=json-v1 2>/dev/null); }
 mkdir -p "$WORK/xdg-presets"
-allx=$(ctest --test-dir "$PROJECT_DIR/build/x64-debug" -N 2>/dev/null | grep -c 'Test *#')
+# What x64-suite should select: the whole x64 tree but what it excludes BY
+# DESIGN -- the pool's fixtures (integration.pool, integration.pool-keys:
+# present when this host's service answers; x64-suite is listed with no
+# service socket), the one-boot unit run, and the per-test form of the pytest
+# tests (label case, cmake/AxlPytest.cmake: for a selection; a whole-tree run
+# takes each file bundled; counted by LABEL, not by `-N -L case`, which adds
+# the fixtures they require). Computed from the tree's own listing, so it
+# holds whichever of those the tree has here.
+allj=$(ctest --test-dir "$PROJECT_DIR/build/x64-debug" --show-only=json-v1 2>/dev/null)
+casex=$(jq '[.tests[] | select([.properties[]? | select(.name == "LABELS") | .value[]] | index("case"))] | length' <<< "$allj")
+wantx=$(jq '[.tests[] | select(.name != "integration.pool" and .name != "integration.pool-keys"
+                               and .name != "unit.one-boot")
+                      | select([.properties[]? | select(.name == "LABELS") | .value[]] | index("case") | not)]
+            | length' <<< "$allj")
 sx=$(pjson x64-suite)
-check "x64-suite selects the whole x64 tree but the one-boot unit run" \
-    "$(jq '[.tests[] | select(.name != "integration.pool")] | length' <<< "$sx") $(jq '[.tests[] | select(.name == "unit.one-boot")] | length' <<< "$sx")" \
-    "$((allx - 1)) 0"
-check "...and, with no service socket, no pool check (nothing pooled, nothing said)" \
-    "$(jq '[.tests[] | select(.name == "integration.pool")] | length' <<< "$sx")" "0"
+check "x64-suite selects the whole x64 tree but the one-boot unit run, the $casex per-test (case) pytest tests and the pool's fixtures" \
+    "$(jq '[.tests[] | select(.name != "integration.pool" and .name != "integration.pool-keys")] | length' <<< "$sx") $(jq '[.tests[] | select(.name == "unit.one-boot")] | length' <<< "$sx") $(jq '[.tests[] | select([.properties[]? | select(.name == "LABELS") | .value[]] | index("case"))] | length' <<< "$sx") $(( casex > 0 ))" \
+    "$wantx 0 0 1"
+check "...and, with no service socket, no pool check and no class keys (nothing pooled, nothing said)" \
+    "$(jq '[.tests[] | select(.name == "integration.pool" or .name == "integration.pool-keys")] | length' <<< "$sx")" "0"
 # THE OPT-OUT under a preset: its AXL_IT_POOL_DEFAULT cannot be unset by the
 # caller (a preset's environment wins), so AXL_IT_POOL=0 / off means booted,
 # said by a check that passes -- not a socket path in refuse mode.
@@ -831,6 +834,7 @@ echo "=== a registration that refuses never takes the tree's other tests with it
 # The spec file is the tree's (CTEST_RESOURCE_SPEC_FILE): if it is missing,
 # ctest runs NO test at all. So it is written before any early exit of the
 # registration -- here a bad AXL_IT_TIMEOUT on a tree whose spec is gone.
+spec="$PROJECT_DIR/build/x64-debug/axl-resource-spec.json"
 rm -f "$spec"
 bt=$(AXL_IT_TIMEOUT=abc ctest --test-dir "$PROJECT_DIR/build/x64-debug" -R '^integration\.bad-timeout$' 2>&1)
 check "a bad AXL_IT_TIMEOUT registers a failing integration.bad-timeout" \
@@ -877,6 +881,245 @@ check "--foreign cleanup removes only the record" \
     "$(ls "$WORK/callers") $([[ -e "$OWN" ]] && echo kept || echo removed)" "precious removed"
 bash "$TB" setup "$WORK/no-such" "$OWN" --foreign > "$WORK/tb.out" 2>&1; rc=$?
 check "--foreign refuses a caller base that does not exist" "$rc $(grep -c 'no directory' "$WORK/tb.out")" "1 1"
+
+# --scratch: the tree's scratch root, which IS the tests' TMPDIR. Every
+# `mktemp -d` a test runs lands under it, so a run killed outright (SIGKILL:
+# no trap runs) leaves nothing in /tmp the next run of this tree does not
+# clear. Short, /tmp/axl-<6 hex>: tests make UNIX sockets deep inside their
+# work dirs (a pool test's virtiofs socket is 69 bytes below its dir), and
+# sun_path holds 107. Owned like the base -- created by setup, cleared when
+# a dead owner's run left it, removed by its own run's cleanup, never
+# touched while another live run owns the tree -- and it names its tree in
+# a marker, so a short tag two trees share is refused, never wiped.
+bash "$TB" setup "$B" "$OWN" --scratch "" > "$WORK/tb.out" 2>&1; rc=$?
+check "--scratch with an empty value is refused (2), not taken as no scratch" \
+    "$rc $(grep -c 'axl-<6 hex> directory' "$WORK/tb.out")" "2 1"
+mkdir -p "$WORK/precious"; : > "$WORK/precious/file"
+bash "$TB" setup "$B" "$OWN" --scratch "$WORK/precious" > "$WORK/tb.out" 2>&1; rc=$?
+check "--scratch refuses a directory not named axl-<6 hex> (2), and leaves it alone" \
+    "$rc $(grep -c 'axl-<6 hex> directory' "$WORK/tb.out") $(ls "$WORK/precious")" "2 1 file"
+S="$WORK/axl-00c0de"
+# The WHOLE path is matched, not its basename: a trailing slash names the
+# same directory by another spelling, and is refused like any other.
+bash "$TB" setup "$B" "$OWN" --scratch "$S/" > "$WORK/tb.out" 2>&1; rc=$?
+check "--scratch refuses a trailing slash (2), making nothing" \
+    "$rc $(grep -c 'axl-<6 hex> directory' "$WORK/tb.out") $([[ -e "$S" ]] && echo made || echo none)" "2 1 none"
+# A symlink of the right name points the wipe somewhere else: refused, the
+# link and what it points at left alone, by setup and cleanup both.
+ln -s "$WORK/precious" "$WORK/axl-0badc0"
+bash "$TB" setup "$B" "$OWN" --scratch "$WORK/axl-0badc0" > "$WORK/tb.out" 2>&1; rc=$?
+bash "$TB" cleanup "$B" "$OWN" --scratch "$WORK/axl-0badc0" > /dev/null 2>&1
+check "--scratch refuses a root that is a symlink (1), named, and leaves what it points at" \
+    "$rc $(grep -c 'is a symbolic link' "$WORK/tb.out") $(ls -A "$WORK/precious") $([[ -L "$WORK/axl-0badc0" ]] && echo link-kept)" \
+    "1 1 file link-kept"
+rm -f "$WORK/axl-0badc0"
+# The root is CLAIMED with a plain mkdir: its parent must already exist (no
+# -p making a path nobody asked for), and a root that appears between the
+# check and the claim is not taken over.
+bash "$TB" setup "$B" "$OWN" --scratch "$WORK/nobase/axl-00c0de" > "$WORK/tb.out" 2>&1; rc=$?
+check "setup --scratch makes no missing parent: refused (1), nothing made" \
+    "$rc $([[ -e "$WORK/nobase" ]] && echo made || echo none)" "1 none"
+bash "$TB" setup "$B" "$OWN" --scratch "$S" > /dev/null 2>&1; rc=$?
+check "setup --scratch creates the root (the tests' TMPDIR), marked with its tree" \
+    "$rc $([[ -d "$S" ]] && echo made) $(cat "$S/.axl-scratch-owner" 2>/dev/null)" "0 made $OWN"
+mkdir -p "$S/axl-poolst.killed"; : > "$S/axl-poolst.killed/disk.qcow2"
+echo 999999999 > "$OWN"   # the run that made it was killed: its owner is gone
+ino="$(stat -c %i "$S") $(stat -c %i "$S/.axl-scratch-owner")"
+bash "$TB" setup "$B" "$OWN" --scratch "$S" > /dev/null 2>&1; rc=$?
+check "...and clears what a killed run left in it, keeping only its marker" "$rc $(ls -A "$S" | paste -sd' ')" "0 .axl-scratch-owner"
+# A test killed while part of its work tree is read-only or 000 (several make
+# one on purpose) leaves what a plain rm -rf cannot remove: cleared all the
+# same, or that one leftover would refuse every later run of the tree.
+mkdir -p "$S/axl-rqpool.killed/rosock" "$S/axl-x.killed/locked/deep"
+: > "$S/axl-rqpool.killed/rosock/s"; : > "$S/axl-x.killed/locked/deep/f"
+chmod a-w "$S/axl-rqpool.killed/rosock"; chmod 000 "$S/axl-x.killed/locked/deep" "$S/axl-x.killed/locked"
+echo 999999999 > "$OWN"
+bash "$TB" setup "$B" "$OWN" --scratch "$S" > "$WORK/tb.out" 2>&1; rc=$?
+check "...even a leftover with read-only and 000 directories in it" "$rc $(ls -A "$S" | paste -sd' ')" "0 .axl-scratch-owner"
+# A filesystem still MOUNTED in the root (a loop mount a SIGKILLed test left)
+# cannot be removed by any wipe: setup refuses, naming it, before removing
+# anything -- not with whatever rm happened to print. A user mount namespace
+# stands in for the loop mount.
+if unshare -rm true 2>/dev/null; then
+    mkdir -p "$S/axl-repro.killed/fsa"
+    echo 999999999 > "$OWN"
+    out=$(unshare -rm bash -c 'mount -t tmpfs none "$1/axl-repro.killed/fsa" && : > "$1/axl-repro.killed/fsa/img" || exit 9
+        bash "$2" setup "$3" "$4" --scratch "$1" 2>&1; echo "rc=$?"; ls "$1/axl-repro.killed/fsa"' _ "$S" "$TB" "$B" "$OWN")
+    check "...a filesystem still mounted in the root is refused (1), named, and nothing removed" \
+        "$(grep -c "is still mounted: $S/axl-repro.killed/fsa" <<< "$out") $(grep -c '^rc=1$' <<< "$out") $(tail -1 <<< "$out")" "1 1 img"
+    rm -rf "$S/axl-repro.killed"
+else
+    echo "  SKIP: a filesystem still mounted in the root (no user mount namespace here)"
+fi
+# In place: the root and its marker stay put while it is emptied, so another
+# tree whose tag collides never sees it absent or unmarked mid-clear.
+# (The marker's inode too: a filesystem may hand a remade directory its old
+# inode back, but not a rewritten-in-place marker AND the directory both.)
+check "...emptied in place: the same directory and marker, never removed and remade" \
+    "$(stat -c %i "$S") $(stat -c %i "$S/.axl-scratch-owner")" "$ino"
+# Two trees sharing a tag that set up at once: the MARKER is the claim,
+# written exclusively, so a tree that finds another's marker where it was
+# about to write its own is refused -- never overwriting it, never emptying
+# the root under the tree that claimed it. Simulated: another tree's marker
+# appears just after this setup's mkdir (a wrapper on PATH).
+rm -rf "$S"
+echo 999999999 > "$OWN"
+mkdir -p "$WORK/racebin"
+printf '#!/bin/bash\n/usr/bin/mkdir "$@" || exit\n[[ "$1" == "%s" ]] && { echo /other/tree/.run-owner > "%s/.axl-scratch-owner"; : > "%s/other-trees-file"; }\nexit 0\n' "$S" "$S" "$S" > "$WORK/racebin/mkdir"
+chmod +x "$WORK/racebin/mkdir"
+PATH="$WORK/racebin:$PATH" bash "$TB" setup "$B" "$OWN" --scratch "$S" > "$WORK/tb.out" 2>&1; rc=$?
+check "...a root another tree claims first is refused (1), its marker and files kept" \
+    "$rc $(head -c 4096 "$S/.axl-scratch-owner") $([[ -e "$S/other-trees-file" ]] && echo kept)" \
+    "1 /other/tree/.run-owner kept"
+rm -rf "$S"; mkdir -p "$S"; echo "$OWN" > "$S/.axl-scratch-owner"
+# A marker that is not a regular file is no tree's record: a FIFO would hang
+# the read, so it is refused without being read.
+echo 999999999 > "$OWN"
+rm -f "$S/.axl-scratch-owner"; mkfifo "$S/.axl-scratch-owner"
+timeout 10 bash "$TB" setup "$B" "$OWN" --scratch "$S" > "$WORK/tb.out" 2>&1; rc=$?
+check "...a marker that is not a regular file is refused (1), not read (no hang)" \
+    "$rc $(grep -c 'belongs to another tree' "$WORK/tb.out") $([[ -p "$S/.axl-scratch-owner" ]] && echo kept)" "1 1 kept"
+rm -f "$S/.axl-scratch-owner"; echo "$OWN" > "$S/.axl-scratch-owner"
+# ANOTHER tree's root under the same name (a 6-hex tag collision): refused,
+# loudly, and left exactly as it was -- the other tree may be mid-run.
+mkdir -p "$S/other-trees-live-dir"; echo "/some/other/tree/integration-logs/.run-owner" > "$S/.axl-scratch-owner"
+bash "$TB" setup "$B" "$OWN" --scratch "$S" > "$WORK/tb.out" 2>&1; rc=$?
+check "...a root another tree owns is refused (1), named, and left alone" \
+    "$rc $(grep -c 'belongs to another tree' "$WORK/tb.out") $([[ -d "$S/other-trees-live-dir" ]] && echo kept)" "1 1 kept"
+bash "$TB" cleanup "$B" "$OWN" --scratch "$S" > /dev/null 2>&1
+check "...and cleanup does not remove it either" "$([[ -d "$S/other-trees-live-dir" ]] && echo kept)" "kept"
+rm -rf "$S"
+sleep 60 & live=$!
+echo "$live" > "$OWN"; mkdir -p "$S/live-run-dir"; echo "$OWN" > "$S/.axl-scratch-owner"
+bash "$TB" setup "$B" "$OWN" --scratch "$S" > /dev/null 2>&1
+check "...never while another live run owns the tree" "$([[ -d "$S/live-run-dir" ]] && echo kept)" "kept"
+bash "$TB" cleanup "$B" "$OWN" --scratch "$S" > /dev/null 2>&1
+check "cleanup leaves the scratch root of a run it does not own" "$([[ -d "$S/live-run-dir" ]] && echo kept)" "kept"
+kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
+bash "$TB" setup "$B" "$OWN" --scratch "$S" > /dev/null 2>&1
+bash "$TB" cleanup "$B" "$OWN" --scratch "$S" > /dev/null 2>&1
+check "cleanup removes the scratch root its own run owns" "$([[ -e "$S" ]] && echo kept || echo removed)" "removed"
+mkdir -p "$WORK/callers2"
+bash "$TB" setup "$WORK/callers2" "$OWN" --foreign --scratch "$S" > /dev/null 2>&1
+bash "$TB" cleanup "$WORK/callers2" "$OWN" --foreign --scratch "$S" > /dev/null 2>&1
+check "--foreign governs only the base: the scratch root is still made and removed" \
+    "$([[ -d "$WORK/callers2" ]] && echo base-kept) $([[ -e "$S" ]] && echo scratch-kept || echo scratch-removed)" \
+    "base-kept scratch-removed"
+
+# ORPHANS: a run killed outright leaves its scratch root (and its temp base)
+# for the NEXT run of the same tree to clear -- but a deleted worktree has no
+# next run. So setup also sweeps, beside its own root, every root whose
+# marker names a build tree that no longer exists, with that tree's temp
+# base (its exact path: the tag is sha256 of the logs dir the marker names,
+# and the root's 6 hex must be its prefix). Only what is provably orphaned
+# and idle: the exact axl-<6 hex> name, a real directory, a regular marker
+# naming an absolute .run-owner, the build tree gone (a bounded stat: a hung
+# NFS path is skipped, not waited on), NOTHING in the root touched for a
+# day, nothing mounted in it -- and claimed by a rename first, so a tree
+# that reappears in between gets its root back.
+# The tag as the REGISTRATION computes it (CMake's string(SHA256)), not this
+# script's formula, so a divergence between the two would show.
+cmake_tag() {   # cmake_tag LOGS-DIR -- the registration's 10-hex tag for it
+    printf 'string(SHA256 t "%s")\nstring(SUBSTRING "${t}" 0 10 t)\nmessage("${t}")\n' "$1" > "$WORK/tag.cmake"
+    cmake -P "$WORK/tag.cmake" 2>&1
+}
+ologs() { printf '%s' "$WORK/$1/build/x64-debug/integration-logs"; }
+oroot() { printf '%s' "$WORK/axl-$(cmake_tag "$(ologs "$1")" | cut -c1-6)"; }
+orphan() {   # orphan ROOT RECORDED-OWNER-FILE AGE -- a marked root, AGE old throughout
+    mkdir -p "$1/axl-poolst.killed"; : > "$1/axl-poolst.killed/disk.qcow2"
+    printf '%s\n' "$2" > "$1/.axl-scratch-owner"
+    find "$1" -exec touch -h -d "$3" {} +
+}
+gtag=$(cmake_tag "$(ologs deleted-wt)")
+gbase="/dev/shm/axl-ct-$gtag"; [[ -d /dev/shm ]] || gbase="/tmp/axl-ct-$gtag"
+mkdir -p "$gbase/axl-qemu.killed"
+R0=$(oroot deleted-wt); orphan "$R0" "$(ologs deleted-wt)/.run-owner" "-2 days"
+mkdir -p "$(ologs live-wt)"
+R1=$(oroot live-wt); orphan "$R1" "$(ologs live-wt)/.run-owner" "-2 days"
+R2=$(oroot wt-recent); orphan "$R2" "$(ologs wt-recent)/.run-owner" "-5 min"
+R3=$(oroot wt-deep); orphan "$R3" "$(ologs wt-deep)/.run-owner" "-2 days"
+touch -d "-1 hour" "$R3/axl-poolst.killed/disk.qcow2"     # only a file deep inside is recent
+R4=$(oroot wt-marker); orphan "$R4" "$(ologs wt-marker)/.run-owner" "-2 days"
+touch -d "-1 hour" "$R4/.axl-scratch-owner"                # only the marker is recent
+# (named by ITS OWN tag, so only the absolute-path rule stops it)
+R5="$WORK/axl-$(cmake_tag relative/integration-logs | cut -c1-6)"; orphan "$R5" "relative/integration-logs/.run-owner" "-2 days"
+orphan "$WORK/axl-0dead3x" "$(ologs wt-name)/.run-owner" "-2 days"
+orphan "$WORK/axl-0dead8" "$(ologs wt-mismatch)/.run-owner" "-2 days"   # name is not its tag
+# (a symlink marker to a VALID record of a gone tree: only the regular-file rule stops it)
+R6=$(oroot wt-symmark); printf '%s\n' "$(ologs wt-symmark)/.run-owner" > "$WORK/rec6"
+mkdir -p "$R6"; ln -s "$WORK/rec6" "$R6/.axl-scratch-owner"; find "$R6" "$WORK/rec6" -exec touch -h -d "-2 days" {} +
+# a root that is a symlink (to a real orphan-shaped dir), and a tree that is a dangling symlink
+mkdir -p "$WORK/linked"; orphan "$WORK/linked" "$(ologs wt-linked)/.run-owner" "-2 days"
+R7=$(oroot wt-linked); ln -s "$WORK/linked" "$R7"; touch -h -d "-2 days" "$R7"   # old, so only the real-directory rule stops it
+mkdir -p "$WORK/wt-dangle/build"; ln -s "$WORK/nowhere" "$WORK/wt-dangle/build/x64-debug"
+R8=$(oroot wt-dangle); orphan "$R8" "$(ologs wt-dangle)/.run-owner" "-2 days"
+echo 999999999 > "$OWN"
+bash "$TB" setup "$B" "$OWN" --scratch "$S" > "$WORK/tb.out" 2>&1; rc=$?
+check "setup sweeps a root whose build tree is gone, with that tree's temp base, and logs it" \
+    "$rc $([[ -e "$R0" ]] && echo root-left || echo root-gone) $([[ -e "$gbase" ]] && echo base-left || echo base-gone) $(grep -c "removed the orphaned scratch root $R0 (its tree $WORK/deleted-wt/build/x64-debug is gone)" "$WORK/tb.out")" \
+    "0 root-gone base-gone 1"
+keep=""; for r in "$R1" "$R2" "$R3" "$R4" "$R5" "$WORK/axl-0dead3x" "$WORK/axl-0dead8" "$R6" "$R7" "$R8"; do
+    [[ -e "$r" || -L "$r" ]] && keep+="k" || keep+=" GONE:${r##*/} "; done
+check "...and keeps: tree exists, recent root, recent file deep inside, recent marker, relative record, wrong name, name not its tag, non-regular marker, symlinked root, dangling-symlink tree" \
+    "$keep $([[ -e "$WORK/linked/axl-poolst.killed" ]] && echo link-target-kept)" "kkkkkkkkkk link-target-kept"
+check "...and its own root is still made" "$(head -c 4096 "$S/.axl-scratch-owner")" "$OWN"
+# A tree that REAPPEARS between the sweep's check and its claim (recreated,
+# its run about to use the root): the rename-claim re-checks, and puts the
+# root back whole. Simulated by a wrapper mv that recreates the tree.
+R9=$(oroot wt-back); orphan "$R9" "$(ologs wt-back)/.run-owner" "-2 days"
+mkdir -p "$WORK/mvbin"
+printf '#!/bin/bash\n/usr/bin/mv "$@" || exit\n[[ " $* " == *" %s "* ]] && mkdir -p "%s"\nexit 0\n' "$R9" "$(ologs wt-back)" > "$WORK/mvbin/mv"
+chmod +x "$WORK/mvbin/mv"
+echo 999999999 > "$OWN"
+PATH="$WORK/mvbin:$PATH" bash "$TB" setup "$B" "$OWN" --scratch "$S" > "$WORK/tb.out" 2>&1; rc=$?
+check "...a tree that reappears after the check gets its root back, whole" \
+    "$rc $(LC_ALL=C ls -A "$R9" 2>/dev/null | paste -sd' ') $(ls -d "$WORK"/.axl-sweep.* 2>/dev/null | wc -l)" "0 .axl-scratch-owner axl-poolst.killed 0"
+# A tree path whose stat HANGS (a hard NFS mount whose server is gone) is
+# skipped within the bound, never waited on. Simulated by a wrapper stat.
+R10=$(oroot wt-hang); orphan "$R10" "$(ologs wt-hang)/.run-owner" "-2 days"
+mkdir -p "$WORK/statbin"
+printf '#!/bin/bash\n[[ "$*" == *"%s"* ]] && exec sleep 60\nexec /usr/bin/stat "$@"\n' "$WORK/wt-hang/build/x64-debug" > "$WORK/statbin/stat"
+chmod +x "$WORK/statbin/stat"
+echo 999999999 > "$OWN"
+t0=$SECONDS
+PATH="$WORK/statbin:$PATH" timeout 40 bash "$TB" setup "$B" "$OWN" --scratch "$S" > "$WORK/tb.out" 2>&1; rc=$?
+check "...a tree path whose stat hangs is skipped within the bound, the root kept" \
+    "$rc $(( SECONDS - t0 < 20 )) $([[ -e "$R10" ]] && echo kept)" "0 1 kept"
+if unshare -rm true 2>/dev/null; then
+    R11=$(oroot wt-mnt); orphan "$R11" "$(ologs wt-mnt)/.run-owner" "-2 days"
+    mkdir -p "$R11/fsa"; find "$R11" -exec touch -h -d "-2 days" {} +
+    out=$(unshare -rm bash -c 'mount -t tmpfs none "$1/fsa" && : > "$1/fsa/img" || exit 9
+        echo 999999999 > "$4"; bash "$2" setup "$3" "$4" --scratch "$5" > "$6/tb5.out" 2>&1; echo "rc=$?"
+        ls "$1/fsa" "$1/axl-poolst.killed"
+        grep -c "orphaned scratch root $1 has a filesystem still mounted in it -- left" "$6/tb5.out"' \
+        _ "$R11" "$TB" "$B" "$OWN" "$S" "$WORK")
+    check "...and an orphan with a filesystem still mounted in it is left whole, logged, and setup goes on" \
+        "$(grep -v ':$' <<< "$out" | grep -v '^$' | paste -sd' ')" "rc=0 disk.qcow2 img 1"
+else
+    echo "  SKIP: an orphan with a filesystem mounted in it (no user mount namespace here)"
+fi
+for r in "$WORK"/axl-*; do [[ "$r" == "$S" ]] || rm -rf "$r"; done
+rm -rf "$WORK/linked" "$WORK/rec6" "$WORK"/wt-* "$WORK/live-wt" "$gbase"
+
+echo "=== the tests' TMPDIR is the tree's scratch root ==="
+# Every test's environment (AXL_IT_ENV) carries TMPDIR=<root>, and the setup
+# fixture is handed the same root -- one string, so they cannot drift. The
+# root is per TREE (the registration's tag): two worktrees, or a stub run and
+# a real one, never share it.
+reg=$(env -u TMPDIR ctest --test-dir "$PROJECT_DIR/build/x64-debug" --show-only=json-v1 2>/dev/null)
+tenv=$(jq -r '.tests[] | select(.name == "integration.test-tar-qemu") | .properties[] | select(.name == "ENVIRONMENT") | .value[]' <<< "$reg" | sed -n 's/^TMPDIR=//p')
+sroot=$(jq -r '.tests[] | select(.name == "integration.tmp-setup") | .command | join(" ")' <<< "$reg" | sed -nE 's/.* --scratch ([^ ]+).*/\1/p')
+check "a test's TMPDIR is the scratch root setup is handed, /tmp/axl-<6 hex>" \
+    "$([[ -n "$tenv" && "$tenv" == "$sroot" ]] && echo same) $([[ "$sroot" =~ ^/tmp/axl-[0-9a-f]{6}$ ]] && echo shape)" "same shape"
+aroot=$(env -u TMPDIR ctest --test-dir "$PROJECT_DIR/build/aa64-debug" --show-only=json-v1 2>/dev/null \
+    | jq -r '.tests[] | select(.name == "integration.tmp-setup") | .command | join(" ")' | sed -nE 's/.* --scratch ([^ ]+).*/\1/p')
+check "...and another tree's root is another directory" "$([[ -n "$aroot" && "$aroot" != "$sroot" ]] && echo apart)" "apart"
+# ALWAYS under /tmp, whatever the caller's TMPDIR: the root exists to keep
+# socket paths short, and even /var/tmp (4 bytes longer) overflows a pool
+# test's deepest socket by a byte.
+check "...under /tmp even when the caller's TMPDIR is elsewhere" \
+    "$(TMPDIR=/var/tmp ctest --test-dir "$PROJECT_DIR/build/x64-debug" --show-only=json-v1 2>/dev/null \
+        | jq -r '.tests[] | select(.name == "integration.tmp-setup") | .command | join(" ")' | grep -cE ' --scratch /tmp/axl-[0-9a-f]{6}( |$)')" "1"
 
 echo "=== a front end's settings never reach a nested run ==="
 # A front end sets AXL_IT_* / AXL_PREP_* in ctest's environment, and every

@@ -49,7 +49,7 @@ check() {
     return 0
 }
 
-WORK="$(mktemp -d -t axl-utreadme.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-utreadme.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 echo "=== UEFI-tools README ==="
 echo ""
@@ -115,8 +115,11 @@ declare -A OBLIGATION=(
     ["this[[:space:]]*distribution elects Apache-2.0"]="mbedTLS Apache-2.0 election"
     ["BSD-2-Clause-Patent"]="EDK2's BSD-2-Clause-Patent notice"
 )
+# One line, so a phrase may wrap; held as a value, as `tr < f | grep -q`
+# loses a match to tr's SIGPIPE under pipefail (check-pipefail-sigpipe).
+OUT_FLAT=$(tr '\n' ' ' < "$OUT")
 for pat in "${!OBLIGATION[@]}"; do
-    tr '\n' ' ' < "$OUT" | grep -Eq "$pat"
+    grep -Eq "$pat" <<< "$OUT_FLAT"
     check $? "carries ${OBLIGATION[$pat]}"
 done
 

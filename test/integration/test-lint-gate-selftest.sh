@@ -18,6 +18,8 @@
 # WHY A SELF-TEST AND NOT AN INTEGRATION TEST: it checks a GATE, so a defect
 # makes other gates lie rather than failing a build. Excluded from discovery
 # by name (*-selftest.sh), for the reason run-selftests.sh's header gives.
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 REPO="$(cd ../.. && pwd)"
@@ -55,7 +57,7 @@ echo ""
 # the skip SAYS what went unchecked.
 LINT_TOOLS=1
 for _t in cmake ninja; do command -v "$_t" >/dev/null 2>&1 || LINT_TOOLS=0; done
-{ command -v clang-tidy-21 || command -v clang-tidy; } >/dev/null 2>&1 || LINT_TOOLS=0
+{ command -v clang-tidy-22 || command -v clang-tidy; } >/dev/null 2>&1 || LINT_TOOLS=0
 if [[ $LINT_TOOLS -eq 0 ]]; then
     echo "  SKIP: lint.sh -- cmake, ninja and/or clang-tidy are not on PATH, so"
     echo "        NOTHING about the lint gate's refusal, its coverage guard or"
@@ -90,7 +92,7 @@ probe="$REPO/src/util/axl-unbuilt-lint-probe-$$.c"
 # and does not exit RESUMES the script (scripts/run-selftests.sh checks this).
 cleanup_probe() { rm -f "$REPO"/src/util/axl-unbuilt-lint-probe-*.c; }
 cleanup_probe
-trap cleanup_probe EXIT
+axl_trap_exit cleanup_probe
 trap 'exit 130' INT
 trap 'exit 143' TERM
 printf 'int axl_unbuilt_lint_probe(void);\nint axl_unbuilt_lint_probe(void) { return 0; }\n' \

@@ -16,6 +16,8 @@
 #
 # Reads the build graphs (`ninja -t deps`, `ninja -t query`). Host-only.
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,7 +45,7 @@ finish() {
 }
 
 WORK="$(mktemp -d -t axl-hosttools.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 if ! "$PROJECT_DIR/scripts/axl-build.sh" ARCH=x64 axl-busybox fwtool-host > "$WORK/build.log" 2>&1; then
     tail -20 "$WORK/build.log"
     check "the x64 tree builds the host tools" "failed" "built"
@@ -72,7 +74,7 @@ check "fwtool-host: a library header its sources include is recorded (smoke)" \
 # and none for vendored code. Configured into a PRIVATE tree: build/x64-lint
 # is gate.lint's, and a reconfigure there would rewrite its build.ninja under
 # a running lint. The preset refuses to configure without clang-tidy.
-if ! command -v clang-tidy-21 > /dev/null && ! command -v clang-tidy > /dev/null; then
+if ! command -v clang-tidy-22 > /dev/null && ! command -v clang-tidy > /dev/null; then
     echo "SKIP: no clang-tidy -- the lint preset cannot configure (needs=clang-tidy)"
     exit 77
 fi

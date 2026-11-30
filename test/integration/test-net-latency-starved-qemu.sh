@@ -1,8 +1,10 @@
 #!/bin/bash
 # test-meta: arch=x64 needs=taskset est=90 cpu=2 local-only=0
 # test-meta: builds=ARCH=x64,net-latency-selftest
-# It launches no guest itself: test-net-latency-qemu.sh boots its own (booted,
-# guest=none) and pins them on the host -- a pooled guest's threads are the pool's.
+# It launches no guest itself: test-net-latency-qemu.sh boots its own here (this
+# test holds no lease, so every run-qemu.sh call it makes boots) and pins them on
+# the host -- a pooled guest's threads are the pool's, and test-net-latency-qemu.sh
+# refuses NETLAT_TEST_PIN_CPU under a lease.
 # test-net-latency-starved-qemu.sh -- test-net-latency-qemu.sh reads a timing
 # miss as UNJUDGED only when the host starved the guest, and only when timing
 # is ALL that failed.
@@ -91,7 +93,7 @@ cleanup() {
     rm -rf "$WORK"
     return 0
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 trap 'exit 143' TERM
 trap 'exit 130' INT
 

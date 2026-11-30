@@ -60,6 +60,8 @@
 #
 # Usage: ./test/integration/test-cxx-exceptions-qemu.sh [X64|AARCH64|both]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -81,7 +83,7 @@ SRC="$SCRIPT_DIR/cxx-exceptions-selftest.cpp"
 TERM_SRC="$SCRIPT_DIR/cxx-terminate-selftest.cpp"
 C_SRC="$PROJECT_DIR/sdk/examples/hello.c"
 WORK="$(mktemp -d -t axl-cxx-eh.XXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 EXPECTED=(
     "  PASS: a global constructor threw and caught, before main"

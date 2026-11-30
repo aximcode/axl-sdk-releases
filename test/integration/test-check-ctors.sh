@@ -9,11 +9,13 @@
 # than report clean over nothing.
 #
 # Host-only. Usage: ./test/integration/test-check-ctors.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GATE="$SCRIPT_DIR/../../scripts/check-ctors.sh"
 W="$(mktemp -d -t axl-ctors.XXXXXXXX)"
-trap 'rm -rf "$W"' EXIT
+axl_trap_exit 'rm -rf "$W"'
 PASS=0 FAIL=0
 check() {   # check NAME GOT WANT
     if [[ "$2" == "$3" ]]; then echo "  PASS: $1"; PASS=$((PASS + 1))

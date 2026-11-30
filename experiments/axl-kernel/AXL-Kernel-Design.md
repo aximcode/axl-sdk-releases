@@ -1,10 +1,17 @@
 # AXL Kernel — Design Sketch
 
-**Status:** brainstorm-in-progress as of April 2026. Not implemented.
+**Status:** POC implemented and PAUSED since 2026-04-24. K1, K2,
+K3, K5 (aa64 half) and K6 landed in `experiments/axl-kernel/`; K4
+and K7-K10 are not started (§9 has a callout on each phase). The
+owner's stated reason to resume (2026-11-16) is the *programming
+model* -- blocking, sequential code with `poll`/`select`-style
+composition (§9 K4) -- not CPU use while waiting, which AxlLoop
+already gets right (§13.8). The doc began as a brainstorm (April
+2026) and the sections before §9 still read that way: a working
+agreement, not a spec.
+
 This doc captures a proposed mini-OS / cooperative-scheduler layer
 for UEFI that would sit on top of the existing `axl-sdk` library.
-Expect every section to change as the design gets vetted; read it
-as a working agreement, not a spec.
 
 **One-line pitch:** give UEFI apps a Linux-shaped process model —
 `fork`, `wait`, `exit`, `read`, `write`, `pipe`, `kill` — on top of
@@ -474,14 +481,49 @@ for resume context.
   existing `tcp-echo-server.py` / `tcp-probe.py`.
 - Exit criteria: test passes on X64 and AARCH64.
 
-### Phase K4 — signals, pipes, sleep, timers  **[NOT STARTED]**
+### Phase K4 — signals, pipes, sleep, timers, poll  **[NOT STARTED]**
 
 - Scope: `axl_kill`, `axl_signal`, `axl_pipe`, `axl_sleep_ms` (real
-  version with interruptibility), `AXL_FD_TIMER`, `AXL_FD_SIGNAL`.
+  version with interruptibility), `AXL_FD_TIMER`, `AXL_FD_SIGNAL`,
+  and `axl_poll` -- the multi-fd wait §4.1 promises as
+  `axl_wait_readable`. **`axl_poll` is the owner's priority for
+  resuming (2026-11-16)**: it is what makes the sequential model
+  compose (one process waiting on a socket, a pipe and a timer at
+  once) instead of one process per blocking fd.
 - Demo: SIGINT → all processes get killed → scheduler exits
-  cleanly.
+  cleanly. A single process `axl_poll`s a TCP fd, a pipe and a
+  timer fd and services whichever is ready.
 - Exit criteria: Ctrl-C at any point leaves zero leaked tier-1
   resources.
+
+**Design notes for `axl_poll` (2026-11-16, not yet reviewed):**
+
+- *Two gaps in the POC, not one.* (1) A PCB holds ONE in-flight
+  syscall (`syscall_result` in `AxlkProc`, `src/kernel.c`), so a
+  process cannot yet wait on N things. It needs a list of wait
+  entries, each linking one fd to the parked process -- Linux's
+  `poll_table` / wait-queue entry. (2) The TCP syscalls are
+  *completion*-based (`axl_tcp_recv_async` into the caller's
+  buffer -- the IOCP shape), while `poll` asks about *readiness*.
+  Readiness over completion is a solved problem: keep one receive
+  posted per socket into a kernel-owned buffer and report
+  "readable" when it completes, the way wepoll and libuv's Windows
+  backend emulate `epoll` over IOCP/AFD. Pipes and timers are
+  kernel-owned, so they are readiness-native.
+- *epoll shape, not select shape.* Linux `select` re-registers on
+  every fd and rescans all of them on each wakeup (O(n) per wake);
+  `epoll` keeps registrations and has completions push the fd onto
+  a ready list. AxlLoop sources are already persistent and
+  callback-driven, so the epoll shape is the natural one here:
+  completion callback → mark fd ready → wake every process waiting
+  on it. `axl_poll` can still take an fd array (the `poll(2)`
+  signature); the persistence is internal.
+- *Latency floor is the timer tick, by spec.* UEFI services devices
+  only by polling from the timer interrupt (UEFI 2.11 §2.3, per
+  arch: "All loaded device drivers are serviced synchronously by
+  'polling'"), so a wake is noticed at tick granularity (EDK2
+  default 10 ms), not at interrupt latency as on Linux. `axl_poll`
+  changes the programming model, not the wake latency.
 
 ### Phase K5 — libc-shape API + aarch64 context switch  **[PARTIAL: aa64 LANDED, libc-shape deferred]**
 
@@ -1191,6 +1233,20 @@ scheduler with its own sleep queue is simpler and proves the
 mechanics. Integration with `AxlLoop` (so that timer/event
 sources drive wakeups instead of polled sleep) is a K3/K4
 concern.
+
+**As built, the idle path is NOT the sketch above.**
+`axl_backend_stall` busy-waits and pins a host core under QEMU
+(fixed in commit `eebfb04f`). The scheduler owns an AxlLoop
+(`sched_loop`) and, with nothing ready, calls
+`axl_loop_next_event(sched_loop, true)`. That is one
+`gBS->WaitForEvent`, which in EDK2 signals the idle-loop event
+group when nothing is ready, and CpuDxe halts the CPU
+(`HLT`/`WFI`) until the next interrupt. This is the same
+mechanism by which a Linux task blocked in `select` costs
+nothing: the idle task halts the core. K3's TCP completions
+already wake processes through this loop. Only `axlk_sleep_ms`
+still uses the `sleep_head` list checked from the scheduler (see
+the README's "Known warts"); moving it to a loop timer is K4.
 
 ### 13.9 Stack canary — overflow detection
 

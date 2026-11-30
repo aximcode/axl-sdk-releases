@@ -783,6 +783,14 @@ read_body_to_close(
     void         **out_body,
     size_t        *out_size)
 {
+    /* `initial` lies in the caller's head buffer (HTTP_CLIENT_RECV_BUF bytes),
+       so this never fires. It is the bound that keeps `need` below from
+       wrapping: with it, the first pass always has need > cap == 0, so it
+       allocates, and `body` is never NULL once a byte is written to it. */
+    if (initial_len > HTTP_CLIENT_BODY_MAX) {
+        return -1;
+    }
+
     uint8_t *body = NULL;
     size_t   cap  = 0;
     size_t   size = 0;

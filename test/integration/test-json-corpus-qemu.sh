@@ -1,13 +1,17 @@
 #!/bin/bash
-# test-meta: arch=both needs=virtiofsd,jq est=5 local-only=1 guest=none
-# guest=none: --mount: a host directory (the corpora) as a guest volume,
-#   fixed when QEMU starts.
+# test-meta: arch=both needs=virtiofsd,jq est=5 local-only=1 guest=mount
+# guest=mount: --mount, a host directory (the corpora) as a guest volume: the
+#   mount class's own volume (axlvmpool DESIGN §11 item 51), its fs1: as a
+#   boot's --mount is, which run-qemu.sh fills from the corpora (and copies
+#   the guest's changes back from) on the lease.
 # test-json-corpus-qemu.sh -- AXL's JSON reader vs. EXTERNAL public corpora.
 #
 # The corpora are NOT vendored. They are cloned into deps/ (gitignored) by
-# scripts/fetch-json-corpora.sh and mounted live into the guest with
-# `run-qemu.sh --mount`, which is virtiofs -- so no image is built, nothing is
-# copied, and a 2000-file suite costs the same to stage as a 3-file one.
+# scripts/fetch-json-corpora.sh and mounted into the guest with
+# `run-qemu.sh --mount`, which is virtiofs -- so no image is built. Booted,
+# the corpora are mounted live; on a lease run-qemu.sh copies them into the
+# mount class's volume (~48 MB, well under a second) and back what the guest
+# changed.
 #
 # That is the whole design goal: verify against public suites without merging
 # their data or their code into this repository.

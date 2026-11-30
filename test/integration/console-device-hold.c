@@ -327,6 +327,12 @@ static const AxlService console_device_hold = {
     .setup          = hold_setup,
     .teardown       = hold_teardown,
     .driver_tick_ms = HOLD_TICK_MS,
+    /* The library's own warnings about the take-over (a refused disconnect,
+       a refused ConIn uninstall) are asserted on the console, and this
+       image is loaded with `load`, so no `status` can read its log. A
+       running service's default -- its lines off the console -- is
+       test-service-log-qemu.sh's subject, not this one's. */
+    .log_to_console = true,
 };
 
 AXL_SERVICE_DRIVER(console_device_hold);

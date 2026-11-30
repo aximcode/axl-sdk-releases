@@ -1,0 +1,33 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "mode": "split",
+        "executable": {
+            "filename": "/data/axl-firmware/edk2-stable202611-r1/release/aarch64/code.fd",
+            "format": "raw"
+        },
+        "nvram-template": {
+            "filename": "/data/axl-firmware/edk2-stable202611-r1/release/aarch64/vars.fd",
+            "format": "raw"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "aarch64",
+            "machines": [
+                "virt-*"
+            ]
+        }
+    ],
+    "features": [],
+    "tags": [
+        "edk2-stable202611",
+        "556dcfb466e9f05affeaff881d738807f8156d3c",
+        "edk2-stable202611-r1",
+        "RELEASE"
+    ]
+}

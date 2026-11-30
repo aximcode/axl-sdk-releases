@@ -133,7 +133,7 @@ except Exception:
 print("HANDSHAKE_OK")
 PYEOF
 )
-echo "$WS_RESULT" | grep -q "HANDSHAKE_OK" \
+grep -q "HANDSHAKE_OK" <<< "$WS_RESULT" \
     && pass "wss connect to /ws-console reached 101 + closed" \
     || fail "wss handshake/close (got '$WS_RESULT')"
 

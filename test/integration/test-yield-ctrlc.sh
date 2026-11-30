@@ -1,9 +1,14 @@
 #!/bin/bash
-# test-meta: arch=both needs=socat est=21 local-only=0 guest=none
-# guest=none: a real Ctrl-C over --serial-socket to a --background guest
-#   booted straight into the app (--boot-target).
-# arch=both since 2026-08-19: verified passing on AARCH64 unchanged. It was x64-only
-# with no stated reason -- never ported, not unportable.
+# test-meta: arch=both needs=socat est=21 local-only=0 guest=plain
+# guest=plain (2026-11-14): the idle and defer-chain runs are run-qemu.sh
+#   --background --serial-socket calls, which run on the leased guest
+#   (run-qemu.sh's pooled --background: the console handed to a Shell, the
+#   socket's bytes typed into the guest's serial input -- the 0x03 is a real
+#   serial Ctrl-C there too). defer-chain-boot boots inside the lease, said
+#   on the TIMING channel: --boot-target (no Shell at all) is its subject.
+# arch=both since 2026-08-19 -- but the script ignored --arch until
+# 2026-11-14, so that "AARCH64" pass built and booted X64; it now builds and
+# runs the arch it is given.
 # test-yield-ctrlc.sh — end-to-end proof that Ctrl-C routes through
 # the axl_yield → default-exit → atexit path for a UEFI app running
 # in QEMU.
@@ -21,8 +26,9 @@
 #   1. Builds the demo via axl-cc (requires scripts/install.sh first).
 #   2. Launches QEMU in background with serial on a UNIX socket.
 #   3. Waits for "entering idle" to appear in the serial log.
-#   4. Confirms the QEMU process CPU is near zero (<5% over a
-#      sub-second sample) before sending anything.
+#   4. Samples the QEMU process's CPU in the app's idle loop (2 s) before
+#      sending anything, and after the exit holds it to the same guest's
+#      idle floor at its Shell prompt plus IDLE_MARGIN.
 #   5. Writes a single 0x03 byte to the socket (Ctrl-C).
 #   6. Greps for SHUTDOWN-MARKER in the log; that marker proves the
 #      atexit callback ran, which proves the whole signal path:
@@ -48,6 +54,24 @@
 # Requires: socat, a staged SDK at out/ (from scripts/install.sh).
 
 set -e
+
+# --arch X64|AARCH64, as the runner passes it. Until 2026-11-14 the script
+# ignored it, so its "AARCH64" run built and booted X64 (arch=both since
+# 2026-08-19 rested on that run).
+ARCH=X64
+args=("$@")
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --arch) ARCH="$2"; shift 2 ;;
+        *) echo "ERROR: unknown arg '$1'" >&2; exit 2 ;;
+    esac
+done
+case "$ARCH" in
+    X64)     NATIVE=x64 ;;
+    AARCH64) NATIVE=aa64 ;;
+    *) echo "ERROR: --arch X64|AARCH64" >&2; exit 2 ;;
+esac
+set -- "${args[@]}"
 
 if [[ -z "${YIELD_MODE:-}" ]]; then
     rc=0
@@ -87,7 +111,7 @@ cleanup() {
     exec 9>&- 2>/dev/null || true
     rm -rf "$TMP"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 # Prereqs
 if ! command -v socat >/dev/null 2>&1; then
@@ -95,7 +119,7 @@ if ! command -v socat >/dev/null 2>&1; then
     exit 2
 fi
 if [[ ! -x "$AXL_CC" ]]; then
-    echo "ERROR: $AXL_CC not found; run scripts/install.sh --arch x64 first" >&2
+    echo "ERROR: $AXL_CC not found; run scripts/install.sh --arch $NATIVE first" >&2
     exit 2
 fi
 if [[ ! -f "$DEMO_C" ]]; then
@@ -105,7 +129,7 @@ fi
 
 # Build the demo (debug so AXL_MEM_DEBUG final leak report appears in
 # the serial log as an additional exit-path signal).
-"$AXL_CC" --debug "${CC_DEFS[@]}" "$DEMO_C" -o "$EFI" >/dev/null
+"$AXL_CC" --arch "$NATIVE" --debug "${CC_DEFS[@]}" "$DEMO_C" -o "$EFI" >/dev/null
 
 # Launch QEMU in background. --serial-socket exposes the guest serial
 # as a UNIX socket. QEMU's chardev with server=on,wait=off accepts a
@@ -118,11 +142,11 @@ fi
 # inner polling (idle_wait_iters etc.) gives up earlier on success
 # paths; this just keeps QEMU alive long enough for slow TCG boots.
 qemu_timeout=60
-if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+if [[ "$ARCH" == AARCH64 || ! -r /dev/kvm || ! -w /dev/kvm ]]; then   # TCG
     qemu_timeout=240
 fi
 "$RUN_QEMU" \
-    --background --timeout "$qemu_timeout" "${QEMU_MODE[@]}" \
+    --arch "$ARCH" --background --timeout "$qemu_timeout" "${QEMU_MODE[@]}" \
     --serial-socket "$SOCK" \
     "$EFI" "${EFI_ARGS[@]}" > "$RUN_LOG" 2>&1
 
@@ -131,13 +155,16 @@ if [[ -z "$QEMU_PID" ]]; then
     echo "ERROR: could not capture QEMU pid"; cat "$RUN_LOG"; exit 1
 fi
 echo "launched QEMU pid=$QEMU_PID (socket=$SOCK)"
-# run-qemu.sh's QEMU_PID is its `timeout` wrapper, not QEMU (see run-qemu.sh's
-# --background branch): sampling it reads ~0% whatever the guest does, which
-# made the idle check below pass without looking. The guest is its child.
-CPU_PID=$(qemu_real_pid "$QEMU_PID") || {
-    echo "ERROR: cannot find the qemu process under pid $QEMU_PID to sample"
+# run-qemu.sh's QEMU_PID is its `timeout` wrapper booted, and the run's
+# stand-in on a lease -- not QEMU: sampling it reads ~0% whatever the guest
+# does, which once made the idle check below pass without looking.
+# GUEST_QEMU_PID= is the QEMU process itself (the leased guest's, pooled).
+CPU_PID=$(grep -oP '^GUEST_QEMU_PID=\K\d+' "$RUN_LOG" || true)
+if [[ -z "$CPU_PID" || "$(cat "/proc/$CPU_PID/comm" 2>/dev/null)" != qemu-system* ]]; then
+    echo "ERROR: no QEMU process to sample (GUEST_QEMU_PID=${CPU_PID:-none})"
+    cat "$RUN_LOG"
     exit 1
-}
+fi
 
 # Wait for QEMU to create the socket (should be sub-second)
 for _ in $(seq 1 50); do
@@ -177,7 +204,7 @@ done
 # ~3-4x longer because the array sort runs slower. Bump the budget
 # accordingly.
 idle_wait_iters=100   # 25 s at 0.25 s/iter
-if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+if [[ "$ARCH" == AARCH64 || ! -r /dev/kvm || ! -w /dev/kvm ]]; then   # TCG
     idle_wait_iters=480   # 120 s for TCG
 fi
 echo "waiting for idle marker..."
@@ -192,48 +219,54 @@ if ! grep -q "entering idle" "$LOG" 2>/dev/null; then
 fi
 echo "idle marker seen"
 
-# Confirm QEMU process CPU has settled near zero before injecting
-# Ctrl-C. Sample utime+stime (jiffies) across a 400 ms window — at
-# 100 Hz the delta × 2.5 is the percent-of-one-core figure.
-read_cpu_pct() {
-    local pid=$1
-    local t1 t2
-    t1=$(awk '{print $14+$15}' /proc/$pid/stat 2>/dev/null || echo 0)
-    sleep 0.4
-    t2=$(awk '{print $14+$15}' /proc/$pid/stat 2>/dev/null || echo 0)
-    # Multiply by 2.5 since we sampled 0.4 s (100 * 1/0.4 = 250 → /100 = 2.5).
-    awk "BEGIN{ printf \"%.0f\", ($t2-$t1) * 2.5 }"
+# cpu_pct SECS: the guest QEMU's CPU over SECS, in percent of one core, one
+# decimal (proc_cpu_cores, axl-common.sh: utime+stime over the window). The
+# window sets the resolution -- a jiffy is 1/CLK_TCK s, so at 100 Hz 0.4 s
+# made one jiffy 2.5%, and the old "<5%" idle check allowed ONE jiffy: inside
+# a leased guest's idle floor (its NIC, the agent's tick), a coin flip. 2 s
+# gives 0.5% a jiffy; proc_cpu_cores reports hundredths of a core, so 1%.
+cpu_pct() {
+    local cores
+    cores=$(proc_cpu_cores "$CPU_PID" "$1") || return 1
+    awk -v c="$cores" 'BEGIN { printf "%.1f", c * 100 }'
 }
+# THE IDLE CONTRACT. The app idles in axl_loop_run, blocked in WaitForEvent
+# as the Shell at its prompt is, so the two read the same: the floor is the
+# machine's, not the app's (its NIC and timers; higher on a lease, where the
+# agent's network stack is up). So:
+#   - PASS when the app's idle loop reads <= the prompt's (the baseline) +
+#     IDLE_MARGIN points. Measured 2026-11-14 (8 runs, both arches, booted
+#     and leased, a loaded host): app and prompt within 1 point of each
+#     other, at 1-4%. 5 points keeps 5x that spread as headroom and still
+#     catches a PARTIAL regression -- a loop waking on a 1 ms timer poll
+#     reads well above it -- where a spin (~100%, the defer-chain runs'
+#     control) is caught by any margin.
+#   - FAIL, never pass, when the baseline itself is over BASE_CEILING: a
+#     guest whose idle Shell burns that much is no floor to judge against
+#     (anything sits within a margin of it).
+IDLE_MARGIN=5
+BASE_CEILING=25
 
 if [[ "$YIELD_MODE" == defer-chain* ]]; then
-    # The control: the chain really keeps the loop from waiting.
+    # The control: the chain really keeps the loop from waiting -- and so
+    # the sampler shows it sees a busy guest.
     for attempt in 1 2 3; do
-        cpu=$(read_cpu_pct "$CPU_PID")
+        cpu=$(cpu_pct 1) || { echo "ERROR: cannot sample pid $CPU_PID"; exit 1; }
         echo "  CPU sample $attempt: ${cpu}% of one core"
-        if [[ $cpu -ge 50 ]]; then
+        if awk -v c="$cpu" 'BEGIN { exit !(c >= 50) }'; then
             echo "CPU confirmed busy (>=50%, the chain is running); sending Ctrl-C"
             break
         fi
     done
-    if [[ $cpu -lt 50 ]]; then
+    if ! awk -v c="$cpu" 'BEGIN { exit !(c >= 50) }'; then
         echo "ERROR: QEMU CPU stayed <50% for 3 samples; the defer chain is not running"
         tail -30 "$LOG"
         exit 1
     fi
 else
-    for attempt in 1 2 3; do
-        cpu=$(read_cpu_pct "$CPU_PID")
-        echo "  CPU sample $attempt: ${cpu}% of one core"
-        if [[ $cpu -lt 5 ]]; then
-            echo "CPU confirmed idle (<5%); sending Ctrl-C"
-            break
-        fi
-    done
-    if [[ $cpu -ge 5 ]]; then
-        echo "ERROR: QEMU CPU stayed >=5% for 3 samples; not idling"
-        tail -30 "$LOG"
-        exit 1
-    fi
+    # Judged after the Ctrl-C, against this guest at its Shell prompt.
+    IDLE_CPU=$(cpu_pct 2) || { echo "ERROR: cannot sample pid $CPU_PID"; exit 1; }
+    echo "  CPU in the app's idle loop: ${IDLE_CPU}% of one core (2 s)"
 fi
 
 # Inject Ctrl-C (0x03, ETX) via the FIFO held open on fd 9.
@@ -261,6 +294,35 @@ if ! grep -qF "Interrupted (Ctrl-C)" "$LOG"; then
     echo ""
     tail -40 "$LOG"
     exit 1
+fi
+if [[ "$YIELD_MODE" == idle ]]; then
+    # The baseline: this guest's own idle floor, at the Shell prompt the run
+    # leaves once the app has exited (booted, the startup script's end;
+    # pooled, the typed script's) -- the same machine, NIC and tick, nothing
+    # of the app left. A booted guest boots straight into the app, so there
+    # is no prompt BEFORE it: taken after, on both paths. The prompt
+    # (`FS0:\>`, a lease's `FS2:\lease-1\rq-1\>`) ends in `\>`.
+    for _ in $(seq 1 40); do
+        sed -n '/SHUTDOWN-MARKER/,$p' "$LOG" | grep -c -aF '\>' > /dev/null && break
+        sleep 0.25
+    done
+    if ! sed -n '/SHUTDOWN-MARKER/,$p' "$LOG" | grep -c -aF '\>' > /dev/null; then
+        echo "=== FAIL: no Shell prompt after the app exited (for the idle baseline) ==="
+        tail -20 "$LOG"
+        exit 1
+    fi
+    sleep 1
+    BASE_CPU=$(cpu_pct 2) || { echo "ERROR: cannot sample pid $CPU_PID"; exit 1; }
+    echo "  CPU at the Shell prompt after it (the baseline): ${BASE_CPU}% of one core (2 s)"
+    if ! awk -v b="$BASE_CPU" -v c="$BASE_CEILING" 'BEGIN { exit !(b <= c) }'; then
+        echo "=== FAIL: the guest's idle floor is too high to judge the app against: ${BASE_CPU}% at its Shell prompt, over ${BASE_CEILING}% ==="
+        exit 1
+    fi
+    if ! awk -v i="$IDLE_CPU" -v b="$BASE_CPU" -v m="$IDLE_MARGIN" 'BEGIN { exit !(i <= b + m) }'; then
+        echo "=== FAIL: the app was not idle: ${IDLE_CPU}% in its idle loop, over the prompt's ${BASE_CPU}% + ${IDLE_MARGIN} ==="
+        exit 1
+    fi
+    echo "CPU confirmed idle: ${IDLE_CPU}% <= ${BASE_CPU}% + ${IDLE_MARGIN}"
 fi
 echo "=== PASS ($YIELD_MODE): Ctrl-C routed through yield → auto-exit → atexit, notice printed ==="
 echo ""

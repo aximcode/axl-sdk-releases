@@ -15,6 +15,8 @@
 #
 # Usage: ./test/integration/test-test-cache.sh [--arch X64]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
@@ -30,7 +32,7 @@ pass() { echo "  PASS: $1"; PASS=$((PASS+1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL+1)); }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'axl_rm_tree "$WORK"'
 
 # A private copy of the harness, so mutating "the harness" in this test cannot
 # touch the real tree. lib/test-cache.sh resolves its siblings relative to its
@@ -63,7 +65,7 @@ chmod +x "$FIXS/axl-build.sh"
 # The fixture test NAMES another test, as test-net-latency-starved-qemu.sh
 # names (and runs) test-net-latency-qemu.sh; it declares a builds= target
 # and names tree files literally, as real tests do.
-FIXTURE_BODY='# test-meta: arch=x64 builds=fx-goal
+FIXTURE_BODY='# test-meta: arch=x64 builds=fx-goal guest=standard
 x; runs test-named.sh
 cp "$PROJECT_DIR/share/data.json5" "$TEST_STAGING/"
 OTHER="${PROJECT_DIR}/share/other.json5"
@@ -95,17 +97,25 @@ fx_graph "$WORK/build/aa64-debug" fx.efi
 # (axl-common.sh, a .conf), executed (sdk-prefix.sh), a scripts/ subdirectory,
 # a test/integration helper, lib/ subdirectory, data and fixture, the pool's
 # code and its test cases (named guest_cases.py: the real *-cases.py form
-# is what discover.sh reads as a guest launch), and a test the fixture names -- and the files that
-# must NOT key: another test's own script, a dotfile the runner rewrites every
-# run, and Python's bytecode cache.
+# is what discover.sh reads as a guest launch), the runner a scripts/ shim
+# runs (axltest.runner: scripts/ctest-report.py is axltest.runner.report, and
+# importing it imports axltest/__init__.py), and a test the fixture names --
+# and the files that must NOT key: another test's own script, a dotfile the
+# runner rewrites every run, Python's bytecode cache, and the rest of the
+# pytest framework (selection and the pytest cache judge that on their own).
 HARNESS=(scripts/axl-common.sh scripts/axl-toolchains.conf scripts/sdk-prefix.sh
          scripts/console-visual/launch.py
          test/integration/release-fixture.sh test/integration/peer.py
          test/integration/lib/sub/helper.sh test/integration/data/table.json
          test/integration/fixtures/blob.bin
-         test/pool/axlpool/service.py test/pool/guest_cases.py test/pool/classes.toml
+         test/pool/poolclient/client.py test/pool/classes.toml
+         test/integration/py/axltest/__init__.py
+         test/integration/py/axltest/runner/report.py
          test/integration/test-named.sh)
 for f in "${HARNESS[@]}"; do mkdir -p "$WORK/${f%/*}"; printf 'x\n' > "$WORK/$f"; done
+PYFW="$WORK/test/integration/py/axltest/plugin.py"; printf 'x\n' > "$PYFW"
+PYC="$WORK/test/integration/py/axltest/runner/__pycache__/report.cpython-312.pyc"
+mkdir -p "${PYC%/*}"; printf 'x\n' > "$PYC"
 printf 'x\n' > "$FIX/test-other.sh"
 printf 'x\n' > "$FIX/.last-run-stamp"
 mkdir -p "$FIXS/__pycache__"; printf 'x\n' > "$FIXS/__pycache__/axl.cpython-312.pyc"
@@ -341,7 +351,22 @@ else fail "the cache stopped hitting after the builds= cases -- their restores a
 # this tree's test/pool/ (an older start; the main checkout's copy). The
 # runner asks the service once per run (AXL_POOL_CODE_ID); a pooled key
 # includes it, and with no answer there is no pooled key at all.
+# The DEFAULT pool client (AXL_POOL_CLI unset: axlvmpool on PATH, since the
+# P7 cutover) is keyed by the bytes of the file PATH finds, as a set knob's
+# is: a stub here, so no key below depends on this host's install.
+mkdir -p "$WORK/vmbin"; printf '#!/bin/bash\nexit 0\n' > "$WORK/vmbin/axlvmpool"; chmod +x "$WORK/vmbin/axlvmpool"
+export PATH="$WORK/vmbin:$PATH"
 export AXL_TEST_CACHE_MODE=pool
+# The machine of each class the test runs on (its guest=): the key the
+# service would boot it under NOW -- `axlpool class-keys`, asked once per run
+# AFTER the prep's build (lib/pool-keys.sh, the integration.pool-keys
+# fixture), its `class key` lines in a file AXL_POOL_CLASS_KEYS names.
+kf() {   # kf CLASS:KEY... -- a class-keys file of these; prints its path
+    local f; f=$(mktemp "$WORK/classkeys.XXXXXX")
+    printf '%s\n' "$@" | sed 's/:/ /' > "$f"
+    printf '%s\n' "$f"
+}
+export AXL_POOL_CLASS_KEYS=$(kf standard:k1 plain:p1)
 unset AXL_POOL_CODE_ID
 nokey 'a pooled run with no code identity from the service'
 export AXL_POOL_CODE_ID=aaaa; prime
@@ -350,6 +375,158 @@ else fail "a pooled run under the same service code identity missed -- the poole
 export AXL_POOL_CODE_ID=bbbb
 if cache_is_fresh "$T"; then fail "a pooled key matched under ANOTHER service code identity"
 else pass "a changed service code identity busts the pooled key"; fi
+
+# --- ... and the MACHINE its class is (AXL_POOL_CLASS_KEYS) --------------------
+# The class key covers what the service boots -- firmware, Shell, launcher,
+# QEMU -- none of which is in the tree: a firmware installed on the host left
+# every pooled test CACHED green, never run on it. The decision needs the key
+# the service would use NOW, so the runner asks once per run; the test's own
+# header names its classes (guest=, leases=).
+export AXL_POOL_CODE_ID=aaaa AXL_POOL_CLASS_KEYS=$(kf standard:k1 plain:p1); prime
+if cache_is_fresh "$T"; then pass "a pooled run whose class key is unchanged is FRESH"
+else fail "a pooled run under the same class key missed -- the pooled cache never hits"; fi
+if AXL_POOL_CLASS_KEYS=$(kf standard:k2 plain:p1) cache_is_fresh "$T"; then
+    fail "a pooled key matched after its class's key changed (a new firmware, Shell or launcher)"
+else pass "a changed key of the test's class busts the pooled key"; fi
+if AXL_POOL_CLASS_KEYS=$(kf standard:k1 plain:p2) cache_is_fresh "$T"; then
+    pass "control: another class's key changing leaves the test FRESH (keyed per class)"
+else fail "another class's key busted a test that does not run on it"; fi
+unset AXL_POOL_CLASS_KEYS
+nokey 'a pooled run with no class keys from the service'
+export AXL_POOL_CLASS_KEYS="$WORK/no-such-keys-file"
+nokey 'a pooled run whose class-keys file is not there (the fixture did not answer)'
+export AXL_POOL_CLASS_KEYS=$(kf plain:p1)
+nokey "a pooled run whose class the service gave no key for"
+export AXL_POOL_CLASS_KEYS=$(kf standard:k1 plain:p1)
+# A test that leases for itself (guest=none leases=a,b): every class it names.
+printf '%s\n' '# test-meta: arch=x64 guest=none leases=standard,plain' 'exit 0' > "$FIX/test-leaser.sh"
+( T=test-leaser.sh; prime
+  cache_is_fresh "$T" || exit 1
+  ! AXL_POOL_CLASS_KEYS=$(kf standard:k1 plain:p9) cache_is_fresh "$T" || exit 2
+  ! AXL_POOL_CLASS_KEYS=$(kf standard:k9 plain:p1) cache_is_fresh "$T" || exit 3 )
+case $? in
+    0) pass "a leases= test is FRESH under its classes' keys, and busted by a change to EITHER" ;;
+    1) fail "a leases= test never hit under unchanged class keys" ;;
+    *) fail "a leases= test stayed FRESH after one of its classes' keys changed" ;;
+esac
+# THE COMMIT: a lease reports the key of the guest it gave
+# (AXL_POOL_CLASS_KEY), and the test records it. A green run is committed
+# only when every lease it held is the machine the run decided under -- a
+# service restarted or revalidated mid-run (a firmware install) must not
+# commit a pass on one machine under another's key.
+export AXL_POOL_CLASS_KEYS=$(kf standard:k1 plain:p1)
+cache_invalidate "$T"; cache_begin_inputs "$T"; cache_record_input "$T" "$ART"
+cache_record_lease "$T" standard k1; cache_commit "$T"
+if cache_is_fresh "$T"; then pass "a run whose lease was the decision's machine commits"
+else fail "a run whose lease matched the decision's key was not committed"; fi
+cache_invalidate "$T"; cache_begin_inputs "$T"; cache_record_input "$T" "$ART"
+cache_record_lease "$T" standard k7
+COMMIT=$(cache_commit "$T")
+if cache_is_fresh "$T"; then fail "a run whose lease was ANOTHER machine committed under the decision's key"
+else pass "a run whose lease was another machine is not committed"; fi
+if [[ "$COMMIT" == "test-cache: $T: not cached: it leased standard as k7, the run decided under k1" ]]; then
+    pass "...and says so, exactly"
+else fail "the refused commit said [$COMMIT]"; fi
+cache_begin_inputs "$T"
+if [[ ! -s "$(_tc_inputs_file "$T").leased" ]]; then pass "a new run's inputs start with no lease record"
+else fail "cache_begin_inputs kept the last run's lease record"; fi
+# THE GOLDEN KEY: cache_key, byte for byte, over a FIXED fixture -- fixed
+# harness files, script and input, at a fixed path (so the input's absolute
+# path is fixed too), the harness list pinned to them -- with the pool knob
+# UNSET. Only lib/test-cache.sh's key computation can move this hash; when it
+# moves on purpose (a new key line), every key in every cache misses once,
+# and this value is updated in the same change, saying so.
+# Moved 2026-11-26: a pooled key holds each class's key (pool_class=).
+# Moved 2026-11-27 (P7): the knob unset keys the default client, axlvmpool
+# on PATH (pool_cli=), as a set knob's client is keyed.
+GOLDEN_KEY=039833c1ff24c4c2e199e32f7d203a62f30b398e9dd91eced8dae16bb895cc91
+golden_key() (
+    exec 9> /tmp/axl-test-cache-golden.lock
+    flock 9                                  # the fixed path is shared: one at a time
+    G=/tmp/axl-test-cache-golden.d
+    rm -rf "$G"
+    mkdir -p "$G/test/integration/lib" "$G/scripts" "$G/cache"
+    cp "$SCRIPT_DIR/lib/test-cache.sh" "$SCRIPT_DIR/lib/build-products.sh" "$SCRIPT_DIR/lib/discover.sh" \
+       "$G/test/integration/lib/"
+    printf 'harness one\n' > "$G/scripts/h1.sh"
+    printf 'harness two\n' > "$G/test/integration/common-test.sh"
+    printf '#!/bin/bash\n# test-meta: arch=x64 needs= est=1 local-only=0 guest=standard\nexit 0\n' \
+        > "$G/test/integration/test-golden.sh"
+    printf 'input v1\n' > "$G/input.bin"
+    # The default client, fixed too: a stub axlvmpool first on PATH.
+    mkdir -p "$G/bin"; printf '#!/bin/bash\n# the golden default client\n' > "$G/bin/axlvmpool"
+    chmod +x "$G/bin/axlvmpool"; export PATH="$G/bin:$PATH"
+    unset AXL_POOL_CLI AXL_ONE_PROJECT_DIR BUILD
+    printf 'standard 5eed\n' > "$G/class-keys"
+    export AXL_TEST_CACHE="$G/cache" ARCH=X64 AXL_TEST_CACHE_MODE=pool AXL_POOL_CODE_ID=c0de \
+        AXL_POOL_CLASS_KEYS="$G/class-keys"
+    # shellcheck source=lib/test-cache.sh
+    source "$G/test/integration/lib/test-cache.sh"
+    _tc_harness_files() { printf '%s\n' scripts/h1.sh test/integration/common-test.sh; }
+    cache_begin_inputs test-golden.sh
+    cache_record_input test-golden.sh "$G/input.bin"
+    cache_key test-golden.sh
+    rm -rf "$G"
+)
+gk=$(golden_key)
+if [[ "$gk" == "$GOLDEN_KEY" ]]; then pass "the golden key: cache_key over a fixed fixture, knob unset, is exactly $GOLDEN_KEY"
+else fail "the golden key moved: $gk, not $GOLDEN_KEY (a key change misses every cache once: pin it on purpose)"; fi
+# ...and the pool CLIENT the harness ran (AXL_POOL_CLI, scripts/axl-common.sh
+# axl_pool_cli): another client is another path through the harness, and an
+# edit to the one it names is too.
+export AXL_POOL_CODE_ID=aaaa; prime
+printf '#!/bin/bash\nexit 0\n' > "$WORK/cli-a"; printf '#!/bin/bash\nexit 0\n' > "$WORK/cli-b"
+chmod +x "$WORK/cli-a" "$WORK/cli-b"
+if AXL_POOL_CLI="$WORK/cli-a" cache_is_fresh "$T"; then fail "a pooled key matched with AXL_POOL_CLI set where the green run had none"
+else pass "setting AXL_POOL_CLI busts the pooled key"; fi
+export AXL_POOL_CLI="$WORK/cli-a"; prime
+if cache_is_fresh "$T"; then pass "control: the same AXL_POOL_CLI, unchanged, is FRESH"
+else fail "the same AXL_POOL_CLI missed -- a pooled run with a client never hits"; fi
+if AXL_POOL_CLI="$WORK/cli-b" cache_is_fresh "$T"; then fail "a pooled key matched under ANOTHER AXL_POOL_CLI (same bytes, other path)"
+else pass "another AXL_POOL_CLI busts the pooled key"; fi
+printf '#!/bin/bash\nexit 1\n' > "$WORK/cli-a"
+if cache_is_fresh "$T"; then fail "a pooled key matched after the AXL_POOL_CLI file's bytes changed"
+else pass "an edit to the file AXL_POOL_CLI names busts the pooled key"; fi
+AXL_POOL_CLI="$WORK/no-such-cli"
+nokey 'an AXL_POOL_CLI naming no file'
+# A relative path with a slash names a different file from each directory
+# (scripts/axl-common.sh refuses it): no key, so the test runs and says why.
+( cd "$WORK" && AXL_POOL_CLI=clibin-rel/cli; mkdir -p clibin-rel; cp "$WORK/cli-b" clibin-rel/cli
+  export AXL_POOL_CLI; cache_invalidate "$T"; prime; ! cache_is_fresh "$T" )
+if [[ $? -eq 0 ]]; then pass "a relative AXL_POOL_CLI with a slash leaves no key (the test runs)"
+else fail "a relative AXL_POOL_CLI with a slash left a FRESH key (resolved from the key's own cwd)"; fi
+# A bare command name is the file PATH finds: keyed by ITS bytes.
+mkdir -p "$WORK/clibin"; printf '#!/bin/bash\nexit 0\n' > "$WORK/clibin/axl-cli-x"; chmod +x "$WORK/clibin/axl-cli-x"
+( export PATH="$WORK/clibin:$PATH" AXL_POOL_CLI=axl-cli-x; prime
+  cache_is_fresh "$T" || exit 1
+  printf '#!/bin/bash\nexit 1\n' > "$WORK/clibin/axl-cli-x"
+  ! cache_is_fresh "$T" )
+if [[ $? -eq 0 ]]; then pass "an AXL_POOL_CLI named on PATH keys the file PATH finds (fresh, then busted by its edit)"
+else fail "an AXL_POOL_CLI named on PATH: no hit, or no miss after the file PATH finds changed"; fi
+# The default client, AXL_POOL_CLI unset: axlvmpool on PATH, keyed by ITS
+# bytes -- a reinstalled client is another path through the harness, as a
+# knob naming another file would be. No axlvmpool on PATH: no client the
+# harness could have run (it reads "no pool service"), so no pooled key.
+unset AXL_POOL_CLI; prime
+if cache_is_fresh "$T"; then pass "control: the default client (axlvmpool on PATH), unchanged, is FRESH"
+else fail "the default client missed unchanged -- a pooled run never hits"; fi
+printf '#!/bin/bash\nexit 3\n' > "$WORK/vmbin/axlvmpool"
+if cache_is_fresh "$T"; then fail "a pooled key matched after the default client (axlvmpool on PATH) changed"
+else pass "an edit to the default client (axlvmpool on PATH) busts the pooled key"; fi
+printf '#!/bin/bash\nexit 0\n' > "$WORK/vmbin/axlvmpool"
+_opath="$PATH"
+PATH=$(tr ':' '\n' <<< "$PATH" | while read -r d; do [[ -n "$d" && ! -x "$d/axlvmpool" ]] && printf '%s:' "$d"; done)
+PATH="${PATH%:}"; hash -r
+if command -v axlvmpool > /dev/null; then fail "control: axlvmpool still on the filtered PATH"
+else pass "control: the filtered PATH has no axlvmpool"; fi
+nokey 'no axlvmpool on PATH and no AXL_POOL_CLI (no client the harness could run)'
+PATH="$_opath"; hash -r
+unset AXL_POOL_CLI
+export AXL_TEST_CACHE_MODE=
+prime
+if AXL_POOL_CLI="$WORK/cli-b" cache_is_fresh "$T"; then pass "control: a BOOTED key ignores AXL_POOL_CLI (no pool, no client)"
+else fail "AXL_POOL_CLI busted a booted key"; fi
+export AXL_TEST_CACHE_MODE=pool
 unset AXL_POOL_CODE_ID
 export AXL_TEST_CACHE_MODE=
 prime
@@ -400,6 +577,14 @@ printf 'y\n' > "$FIXS/__pycache__/axl.cpython-312.pyc"
 if cache_is_fresh "$T"; then pass "a rewritten __pycache__ .pyc does not bust the key"
 else fail "a .pyc busted the key -- any Python helper's run would miss every key"; fi
 printf 'x\n' > "$FIXS/__pycache__/axl.cpython-312.pyc"; prime
+printf 'y\n' > "$PYC"
+if cache_is_fresh "$T"; then pass "a rewritten .pyc of the runner does not bust the key"
+else fail "the runner's .pyc busted the key -- every shim run would miss every key"; fi
+printf 'x\n' > "$PYC"; prime
+printf 'y\n' > "$PYFW"
+if cache_is_fresh "$T"; then pass "the pytest framework outside the runner (axltest/plugin.py) does not bust the key"
+else fail "axltest/plugin.py busted a bash test's key -- the harness took in the whole pytest framework"; fi
+printf 'x\n' > "$PYFW"; prime
 printf 'y\n' > "$FIXS/.stamp"
 if cache_is_fresh "$T"; then pass "a dotfile under scripts/ does not bust the key"
 else fail "a dotfile under scripts/ busted the key"; fi
@@ -458,6 +643,20 @@ unset AXL_TLS
 mv "$ART" "$ART.gone"
 if cache_is_fresh "$T"; then fail "a vanished input still read FRESH — the cache answered what it cannot see"
 else pass "a vanished input busts the key"; fi
+mv "$ART.gone" "$ART"; prime
+# ...and one that vanished BEFORE the green run (a test that passed with a
+# recorded input deleted under it): the commit must leave no key, else the
+# next run with the file still absent keys over the same MISSING line and
+# reads FRESH -- the false hit.
+cache_invalidate "$T"
+cache_begin_inputs "$T"
+cache_record_input "$T" "$ART"     # recorded while there (the test staged it)...
+mv "$ART" "$ART.gone"              # ...then deleted under the still-passing test
+cache_commit "$T"
+if cache_is_fresh "$T"; then fail "a run committed while an input was missing left a key the next such run read FRESH"
+else pass "a run committed while an input was missing leaves no key (the next run runs)"; fi
+if [[ -z "$(cache_key "$T")" ]]; then pass "...cache_key prints NOTHING for it, as its contract says"
+else fail "cache_key printed a key over a MISSING input"; fi
 mv "$ART.gone" "$ART"; prime
 
 # --- no record at all --------------------------------------------------------

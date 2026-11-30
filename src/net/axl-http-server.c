@@ -506,6 +506,19 @@ axl_http_server_run(AxlHttpServer *s)
 
 // ---------------------------------------------------------------------------
 // on_accept_ready — async accept callback
+//
+// Every client this callback turns away (server shutting down, TLS setup
+// failed, no free slot, the first receive arm failed) is closed with a RESET,
+// never gracefully -- directly where no slot holds it, through
+// reset_connection's never-armed rule where one does. Nothing has
+// been sent on it, so the RST loses nothing -- and a graceful close here
+// STALLS THE LOOP: a just-accepted socket has no loop of its own until its
+// first axl_tcp_recv_async, so its close cannot be deferred and waits inline
+// for the FIN exchange (up to AXL_TCP_FIN_WAIT2_GRACE_US for a peer that holds
+// its end open, longer for one that never ACKs). A full server under a flood
+// of connect-and-hold peers dispatched nothing else for that long per arrival
+// (test-server-reject-stall-qemu.sh). lwIP's tcp_abort and Linux's
+// SO_LINGER{0} make the same choice for a connection refused on arrival.
 // ---------------------------------------------------------------------------
 
 static bool
@@ -543,7 +556,7 @@ on_accept_ready_body(
     if (!s->running) {
         /* Server shutting down — stop accepting. */
         if (client != NULL) {
-            axl_tcp_close(client, AXL_TEARDOWN_GRACEFUL);
+            axl_tcp_close(client, AXL_TEARDOWN_RESET);
         }
         return false;
     }
@@ -585,28 +598,25 @@ on_accept_ready_body(
             // under both a top-level axl_loop_run and a resident loop.
             //
             if (s->tls_enabled) {
+                /* Either failure resets the slot through reset_connection,
+                   which RESETs a connection that never armed a receive. */
                 AxlTlsContext *tls = axl_tls_accept(client);
                 if (tls == NULL) {
                     axl_warning("TLS context creation failed for %s",
                                s->conns[i].client_addr);
-                    s->conns[i].active = false;
-                    axl_tcp_close(client, AXL_TEARDOWN_GRACEFUL);
+                    reset_connection(&s->conns[i]);
                     return true;  /* keep accepting more clients */
                 }
                 s->conns[i].tls_ctx        = tls;
 
                 /* Receive the first handshake flight (the ClientHello);
                    on_tls_handshake_data drives the handshake to completion. */
-                if (axl_tcp_recv_async(client, s->conns[i].tls_cipher_buf,
-                                       sizeof(s->conns[i].tls_cipher_buf),
-                                       s->loop, NULL, on_tls_handshake_data,
-                                       &s->conns[i]) != AXL_OK) {
+                if (!conn_recv_arm(s, &s->conns[i], s->conns[i].tls_cipher_buf,
+                                   sizeof(s->conns[i].tls_cipher_buf),
+                                   on_tls_handshake_data)) {
                     axl_warning("TLS handshake recv arm failed for %s",
                                s->conns[i].client_addr);
-                    axl_tls_free(tls);
-                    s->conns[i].tls_ctx = NULL;
-                    s->conns[i].active = false;
-                    axl_tcp_close(client, AXL_TEARDOWN_GRACEFUL);
+                    reset_connection(&s->conns[i]);
                 }
                 return true;  /* keep accepting; handshake continues async */
             }
@@ -623,7 +633,7 @@ on_accept_ready_body(
     // No free connection slots — reject the client
     //
     axl_debug("no free connection slots, rejecting client");
-    axl_tcp_close(client, AXL_TEARDOWN_GRACEFUL);
+    axl_tcp_close(client, AXL_TEARDOWN_RESET);
     return true;  /* keep accepting — next client may find a slot */
 }
 

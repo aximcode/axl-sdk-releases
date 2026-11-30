@@ -1025,6 +1025,10 @@ _axl_service_start_staged_opt(const AxlServiceDeploy *deploy, bool apply,
     if (deploy->driver_path == NULL) {
         return axl_service_start_embedded(deploy);
     }
+    /* A staged image may be packed: image_check keys it through the PE
+       inside, so P.new, and P once one is promoted, load only with the
+       loaders' unpacker. This file links the decoder anyway (image_check). */
+    axl_driver_support_packed();
 
     StageRun r = { .deploy = deploy, .o = stage_opts(deploy) };
     if (stage_paths(deploy, &r.sp) != AXL_OK || stage_nv_open(deploy->service, &r.nv) != AXL_OK

@@ -276,7 +276,12 @@ fi
 # diagnosed, and leaves no trace. libsupc++'s emergency exception pool is one.
 log "verify .init_array"
 _iatmp="$(mktemp -d)"
-trap 'rm -rf "$_iatmp"' EXIT
+# axl_trap_exit (scripts/axl-trap.sh), not a bare trap: g++ and readelf fork
+# below, and a child signalled before it resets its traps runs a bare one.
+# axl-trap.sh defines functions only; this script runs from the checkout.
+# shellcheck source=../../scripts/axl-trap.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"
+axl_trap_exit 'rm -rf "$_iatmp"'
 printf 'struct S { S(); ~S(); };\nS s;\n' > "$_iatmp/ctor.cpp"
 "$PREFIX/bin/$TARGET-g++" -c "$_iatmp/ctor.cpp" -o "$_iatmp/ctor.o"
 _secs=$("$PREFIX/bin/$TARGET-readelf" -SW "$_iatmp/ctor.o")

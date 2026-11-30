@@ -323,6 +323,78 @@ needs a teardown: HELD from a service with none is refused with a warning
 and treated as an ordinary failure. The tags are derived in a namespace of
 their own, so no service name can publish another service's tag.
 
+## A running service logs to its own log, which `status` shows
+
+The loop's ticks run at `TPL_CALLBACK` (a firmware notify timer), and UEFI's
+ConOut is not atomic across TPLs: a line a service logged to the console from
+a tick could interrupt the Shell's -- or a foreground application's -- console
+write part-way through one string, and land in the middle of it
+(`src/log/README.md`, *Console lines from a timer callback can land inside
+other output*, has a real example). So the framework keeps a running
+service's lines off the console:
+
+- From setup's first line, every record the driver image logs is kept in a
+  log of its own: the newest `AXL_SERVICE_LOG_KEEP_BYTES` (8 KB) of whole
+  lines, in the transcript format the file and serial sinks write -- date and
+  time, level, domain, message.
+- When setup succeeds (or comes up held), and before the loop's tick is
+  attached, the image's console goes QUIET: a line that could interrupt the
+  Shell's own console write goes only to its log -- one it logs above
+  `TPL_APPLICATION` (from its loop, a timer, an event notify), or one it
+  logs inside a call into its own console tap or device (a console share or
+  renderer behind it, serving that very write). A line it logs at
+  `TPL_APPLICATION` otherwise -- a foreground command calling into the
+  driver, as the Shell's `ls` calls a filesystem driver -- is that command's
+  own output and still prints. Before teardown the console
+  is loud again. So `start` prints setup's lines, `stop` prints teardown's
+  and the driver's leak verdict, and nothing the running service logs from
+  its loop can split what the Shell prints. A teardown that FAILS prints its
+  report and then goes quiet again: the half-stopped service may still hold
+  callbacks that log (as a service whose setup held does).
+- `status` prints the state line, then the newest lines of that log --
+  10 by default, as `systemctl status` shows a unit's journal; `-n N` asks
+  for more, `-n 0` for the state line alone:
+
+  ```
+  FS0:\> my-svc.efi status
+  my-svc: running
+    2026-11-18T16:20:01.123456 [INFO ] my-svc: listening on port 8080
+    2026-11-18T16:21:44.010203 [INFO ] my-svc: GET /index.html 200
+  ```
+
+- The log stays readable while the service is stopping (a held setup, a
+  failed teardown) -- often the moment it is needed -- and goes when the image
+  unloads.
+- `start` WITHOUT `--detach` -- the launcher supervising in the foreground
+  (`axl_service_supervise()`) -- follows the log onto the screen, as
+  `journalctl -f` follows a unit: the lines appear as they did before, whole
+  and timestamped, and one line says how many were dropped if the service
+  logged faster than the log holds. The foreground program owns the screen
+  then, so nothing can interleave.
+
+A custom launcher shows it the same way: `axl_service_log_print(svc, n)`
+prints the block, and `axl_service_log_text()` returns a snapshot (with a
+count of lines kept, for "what was logged since"; `sshd stop` reads its
+failure reason that way).
+
+Where the defaults differ:
+
+- **`log_to_console = true`** in the descriptor keeps the behaviour from
+  before: the running service logs to the console, and keeps no log.
+- **A console redirected to a serial port** (`axl_log_set_console_serial()`,
+  as sshd does with a log port) is not the screen: it is left on, and the
+  lines are kept as well.
+- **The log takes one of the image's 8 log-handler slots**, before setup
+  runs, so a setup that attaches sinks of its own has 7. If none is left,
+  or the log cannot be published, it does not start: the service runs as
+  before, on the console, with one warning saying why.
+- **`axl_service_attach_driver()`** -- the raw entry -- leaves the image's
+  logging to its caller.
+
+A version-skewed pair degrades quietly: a launcher reading a driver built
+before this existed (or one whose log layout is older) shows the state line
+alone, and an older launcher simply never asks.
+
 ## Cross-binary ABI tripwire
 
 When the same `static const AxlService` descriptor is initialized

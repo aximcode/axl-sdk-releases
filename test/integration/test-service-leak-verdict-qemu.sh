@@ -76,15 +76,15 @@ for dom in svc-verdict svc-vleak; do
     fi
 done
 
-# Every launcher exit is clean (four), and so is the clean driver's unload:
-# five clean verdicts. start --detach hands the driver its options and exits
-# while the driver stays resident, so the launcher must not keep (and so
-# leak) its copy of them.
+# Every launcher exit is clean (six: two starts, two status, two stops), and
+# so is the clean driver's unload: seven clean verdicts. start --detach hands
+# the driver its options and exits while the driver stays resident, so the
+# launcher must not keep (and so leak) its copy of them.
 n_clean=$(count 'mem: no leaks detected$')
-if [[ "$n_clean" == 5 ]]; then
-    test_host_pass "verdicts: five clean (four launcher exits + the clean driver's unload)"
+if [[ "$n_clean" == 7 ]]; then
+    test_host_pass "verdicts: seven clean (six launcher exits + the clean driver's unload)"
 else
-    test_host_fail "verdicts: five clean (four launcher exits + the clean driver's unload) (saw $n_clean)"
+    test_host_fail "verdicts: seven clean (six launcher exits + the clean driver's unload) (saw $n_clean)"
 fi
 
 # The leaking driver's unload: one report, one block, from the fixture.

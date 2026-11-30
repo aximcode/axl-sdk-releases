@@ -16,6 +16,8 @@
 # Usage: check-compile-fixtures.sh cb-noexcept|handle-exclusions --tree DIR --like SRC
 # A command that cannot be had (compile-like exit 125) is CANNOT RUN, never a
 # compile that failed -- for the reject cases that would read as a pass.
+source "$(dirname "${BASH_SOURCE[0]}")/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WHICH="${1:-}"; shift || true
@@ -29,7 +31,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$TREE" && -n "$LIKE" ]] || { echo "usage: $0 cb-noexcept|handle-exclusions --tree DIR --like SRC" >&2; exit 2; }
 W="$(mktemp -d -t axl-cfix.XXXXXXXX)"
-trap 'rm -rf "$W"' EXIT
+axl_trap_exit 'rm -rf "$W"'
 
 # cc FIXTURE [FLAG...] -- compile; output in $W/err; returns the compiler's
 # status, and exits the gate on 125.
@@ -61,7 +63,10 @@ cb-noexcept)
         echo "    <axl/axl-macros.h>, or the C++ std is below C++17)"
         exit 1
     fi
-    exec python3 "$REPO/scripts/check-cb-noexcept.py" "$REPO/include/axl"
+    # Not exec: exec replaces the shell, and its EXIT trap (removing $W)
+    # would never run -- every gates run left an axl-cfix.* dir behind.
+    python3 "$REPO/scripts/check-cb-noexcept.py" "$REPO/include/axl"
+    exit $?
     ;;
 handle-exclusions)
     if ! cc test/handle-exclusion-fixture.cpp; then

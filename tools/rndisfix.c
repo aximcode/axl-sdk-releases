@@ -255,6 +255,8 @@ run_rndisfix(AxlArgs *a)
 
 AXL_TOOL_MAIN(rndisfix)
 {
+    /* Packed images load: its network bring-up loads drivers from disk. */
+    axl_driver_support_packed();
     return axl_args_run(argc, argv, &(AxlArgsNode){
         .name         = "rndisfix",
         .help         = "Send RNDIS_SET_MSG/OID_GEN_CURRENT_PACKET_FILTER to "

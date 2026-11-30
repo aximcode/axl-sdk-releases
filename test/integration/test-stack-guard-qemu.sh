@@ -24,6 +24,8 @@
 #
 # Usage: ./test/integration/test-stack-guard-qemu.sh [X64|AARCH64|both]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,7 +43,7 @@ esac
 
 SRC="$SCRIPT_DIR/stack-guard-selftest.c"
 WORK="$(mktemp -d -t axl-stackguard.XXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 pass=0
 fail=0

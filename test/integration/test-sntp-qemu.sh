@@ -38,7 +38,7 @@ echo "=== AxlNetSntp Integration Test ($TEST_ARCH) ==="
 SNTP_PID=0
 python3 "$(dirname "$0")/sntp-server.py" "$SNTP_HOST_PORT" "$SNTP_UNIX_SECS" &
 SNTP_PID=$!
-trap 'test_cleanup; [[ $SNTP_PID -gt 0 ]] && kill $SNTP_PID 2>/dev/null || true' EXIT
+axl_trap_exit 'test_cleanup; [[ $SNTP_PID -gt 0 ]] && kill $SNTP_PID 2>/dev/null || true'
 sleep 1
 echo "  SNTP responder PID: $SNTP_PID, port: $SNTP_HOST_PORT, unix_secs: $SNTP_UNIX_SECS"
 

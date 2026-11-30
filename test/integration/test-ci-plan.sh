@@ -12,6 +12,8 @@
 # The list it encodes was paid for once already: AXL-CI-Release-Speed-Design.md
 # §11.6 rejected `'**/*.md'` for exactly these traps, and its warning is the
 # one to keep -- "prose is not a synonym for nothing depends on it".
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
@@ -22,7 +24,7 @@ pass() { echo "  PASS: $1"; PASS=$((PASS+1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL+1)); }
 
 PLAN="$PROJECT_DIR/scripts/ci-plan.sh"
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); axl_trap_exit 'rm -rf "$TMP"'
 
 REPO="$TMP/repo"; mkdir -p "$REPO"; cd "$REPO"
 git init -q .; git config user.email t@t; git config user.name t
@@ -197,6 +199,73 @@ if [[ "$_rc" -eq 0 && "$_n_wf" -gt 0 && "$_out" =~ ^check-workflows:\ ${_n_wf}\ 
     pass "the workflows: no duplicate key, every job and apt-get bounded ($_out)"
 else
     fail "check-workflows.py (exit $_rc): $_out"
+fi
+
+# ── pytest on every CI job whose ctest reads the registration ──
+#
+# Every ctest against a debug tree registers the pytest tests
+# (cmake/AxlPytest.cmake); without pytest that is pytest.unavailable, which
+# gate.check-test-est fails as a broken registration (the lint job's
+# `ctest -L check` reached it on every push before this). A container (lint)
+# and a hosted runner INSTALL it, pinned; a self-hosted runner HAS it -- it runs
+# as a developer's account -- so its step only CHECKS the version, and an
+# install there would overwrite that account's own pytest.
+# A hosted runner ALSO names itself (AXL_PYTEST_HOSTED_RUNNER=1): only there
+# may no pool service SKIP the pytest guest tests; no other step may set it.
+# pytest_pins WORKFLOW INI REQS -> "<lint install> <hosted install> <host check> <host no-install>
+#   <minversion> <hosted signal> <signals anywhere> <versions pinned outside REQS> <REQS pins>"
+# The pytest framework's runtime dependency (test/integration/py/
+# requirements.txt: pytest; qemu.qmp went with the Python pool at the P7
+# cutover -- nothing imports it) is installed FROM that file -- never typed
+# into a workflow -- in the lint container (after its checkout) and on a
+# hosted runner; a self-hosted runner only checks its version. A dependency
+# the host has and a container lacks once failed CI's discovery (qemu.qmp,
+# 2026-11-23).
+PY_REQS='test/integration/py/requirements.txt'
+pytest_pins() {
+    local wf="$1" ini="$2" reqs="$3" hostblk hostedblk lintblk
+    hostblk=$(sed -n "/^      - name: Check the runner's pytest (self-hosted)\$/,/^      - name: /p" "$wf")
+    hostedblk=$(sed -n "/^      - name: Install pytest (hosted)\$/,/^      - name: \|^\$/p" "$wf")
+    lintblk=$(sed -n "/^      - name: Install the pytest framework's dependencies\$/,/^      - name: \|^\$/p" "$wf")
+    printf '%s %s %s %s %s %s %s %s %s\n' \
+        "$(grep -cxF "          pip3 install --no-cache-dir --break-system-packages -r $PY_REQS" <<< "$lintblk")" \
+        "$(grep -cxF -e "        if: runner.environment == 'github-hosted'" -e "          pip3 install --user --no-cache-dir --break-system-packages -r $PY_REQS" <<< "$hostedblk")" \
+        "$(grep -cxF -e "        if: runner.environment != 'github-hosted'" -e "          [ \"\${v%%.*}\" -ge 9 ] 2>/dev/null \\" <<< "$hostblk")" \
+        "$(grep -c 'pip3\? install\|-m pip install' <<< "$hostblk")" \
+        "$(grep -cxF 'minversion = 9.0' "$ini")" \
+        "$(grep -cxF '          echo "AXL_PYTEST_HOSTED_RUNNER=1" >> "$GITHUB_ENV"' <<< "$hostedblk")" \
+        "$(grep -c 'AXL_PYTEST_HOSTED_RUNNER' "$wf")" \
+        "$(grep -cE 'pytest==|qemu\.qmp' "$wf")" \
+        "$(grep -cxE 'pytest==9\.0\.2' "$reqs" 2>/dev/null) $(grep -c 'qemu\.qmp' "$reqs" 2>/dev/null)"
+}
+_pins=$(pytest_pins .github/workflows/ci.yml test/integration/py/pytest.ini "$PY_REQS")
+if [[ "$_pins" == "1 2 2 0 1 1 1 0 1 0" ]]; then
+    pass "pytest: the lint container (after checkout) and a hosted runner install $PY_REQS, a self-hosted one only checks pytest 9, pytest.ini needs 9.0, only the hosted step sets AXL_PYTEST_HOSTED_RUNNER, the version lives in $PY_REQS alone, and nothing asks for qemu.qmp"
+else
+    fail "pytest: pins $_pins (want 1 2 2 0 1 1 1 0 1 0: lint install, hosted install+if, host if+pytest check, no install on the host, minversion, the hosted signal, set nowhere else, no version or qemu.qmp in the workflow, pytest pinned in $PY_REQS and no qemu.qmp there)"
+fi
+# ...and the rule can fail: an install on the self-hosted path, a version
+# typed into the workflow, the hosted signal set on the host, and a
+# requirements file that lost pytest's pin, are each seen.
+cp .github/workflows/ci.yml "$TMP/ci-pin.yml"
+sed -i "s/^          echo \"pytest \$v\"\$/          pip3 install --user pytest==9.0.2\n          echo AXL_PYTEST_HOSTED_RUNNER=1 >> \$GITHUB_ENV/" "$TMP/ci-pin.yml"
+grep -v '^pytest==' "$PY_REQS" > "$TMP/reqs-pin.txt"
+_ctl=$(pytest_pins "$TMP/ci-pin.yml" test/integration/py/pytest.ini "$TMP/reqs-pin.txt")
+if [[ "$_ctl" == "1 2 2 1 1 1 2 1 0 0" ]]; then
+    pass "pytest pins (control): a host install, a version in the workflow, the hosted signal set on the host and a lost pytest pin are seen"
+else
+    fail "pytest pins (control): $_ctl (want 1 2 2 1 1 1 2 1 0 0) -- the pin check cannot see what it guards"
+fi
+# ...and a qemu.qmp brought back -- its import check in the host step, its
+# pin in the requirements file -- is seen too.
+cp .github/workflows/ci.yml "$TMP/ci-qmp.yml"
+sed -i "s/^          echo \"pytest \$v\"\$/          python3 -c 'import qemu.qmp' 2>\/dev\/null\n          echo \"pytest \$v\"/" "$TMP/ci-qmp.yml"
+{ cat "$PY_REQS"; echo 'qemu.qmp==0.0.6'; } > "$TMP/reqs-qmp.txt"
+_qmp=$(pytest_pins "$TMP/ci-qmp.yml" test/integration/py/pytest.ini "$TMP/reqs-qmp.txt")
+if [[ "$_qmp" == "1 2 2 0 1 1 1 1 1 1" ]]; then
+    pass "pytest pins (control): a qemu.qmp import back in the workflow and a qemu.qmp pin back in $PY_REQS are seen"
+else
+    fail "pytest pins (control): $_qmp (want 1 2 2 0 1 1 1 1 1 1) -- a returning qemu.qmp would go unseen"
 fi
 
 # THE CONTROLS: each rule must be able to FAIL, with its exact message, or the

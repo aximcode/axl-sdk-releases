@@ -5,8 +5,8 @@
 #   ./test/integration/profile-run.sh <runner-output.log> [logdir]
 #   ./test/integration/profile-run.sh --last <runner-output.log>
 #
-# `logdir` defaults to the "logs: /tmp/tmp.XXXX" path the runner prints in the
-# log you pass; --last uses the newest /tmp/tmp.* instead.
+# `logdir` defaults to the "logs: /tmp/axl-runlog.XXXX" path the runner prints
+# in the log you pass; --last uses the newest axl-runlog.* instead.
 #
 # WHY THIS EXISTS. "The suite takes too long" is a claim nobody had measured,
 # and the intuition was wrong: the run this was written against spent 6.8 of
@@ -23,10 +23,12 @@
 # sorted list of durations, because the list looks like a smooth tail.
 #
 # It also prints est-vs-actual drift. Those estimates are not decoration:
-# `run-integration.sh --shard` packs shards by `est=` (longest-processing-time
-# first), so estimates that have gone stale silently unbalance CI, and the
-# error is in the direction that hurts -- a test whose est is half its real
-# cost drags one shard long while the others idle.
+# ctest orders a run by each test's COST, which the registration seeds from
+# `est=` until ctest has measured it, so an estimate gone stale misorders a
+# run -- a test whose est is half its real cost starts late and runs alone
+# while the other slots idle.
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -euo pipefail
 
@@ -43,7 +45,7 @@ fi
 LOGDIR="${2:-}"
 if [[ -z "$LOGDIR" ]]; then
     if [[ "$USE_LAST" -eq 1 ]]; then
-        LOGDIR="$(ls -dt /tmp/tmp.* 2>/dev/null | head -1 || true)"
+        LOGDIR="$(ls -dt "${TMPDIR:-/tmp}"/axl-runlog.* 2>/dev/null | head -1 || true)"
     else
         LOGDIR="$(grep -oE '^logs: .*' "$SUMMARY" | tail -1 | awk '{print $2}' || true)"
     fi
@@ -62,7 +64,7 @@ echo "jobs    : $JOBS"
 echo
 
 # --- durations, from the runner's own verdict lines -------------------------
-tmp_d="$(mktemp)"; trap 'rm -f "$tmp_d"' EXIT
+tmp_d="$(mktemp)"; axl_trap_exit 'rm -f "$tmp_d"'
 grep -oE "[A-Za-z0-9_.-]+\.sh (PASS|FAIL|TIMEOUT) [0-9]+s" "$SUMMARY" \
     | awk '{d=$3; sub(/s$/,"",d); print d"\t"$1"\t"$2}' > "$tmp_d" || true
 
@@ -134,6 +136,6 @@ while IFS=$'\t' read -r dur name _; do
     e="$(grep -m1 '^# test-meta:' "$f" | grep -oE 'est=[0-9]+' | cut -d= -f2 || true)"
     [[ "$e" =~ ^[0-9]+$ ]] && [[ "$e" -gt 0 ]] || continue
     awk -v e="$e" -v d="$dur" -v n="$name" 'BEGIN{printf "%.2f\t%s\t%s\t%s\n", d/e, e, d, n}'
-done < "$tmp_d" | sort -rn | head -8 \
+done < "$tmp_d" | sort -rn \
   | awk -F'\t' 'BEGIN{printf "  %6s %6s %6s  %s\n","ratio","est","actual","test"}
-                {printf "  %5.1fx %6s %6s  %s\n", $1, $2, $3, $4}'
+                NR <= 8 {printf "  %5.1fx %6s %6s  %s\n", $1, $2, $3, $4}'

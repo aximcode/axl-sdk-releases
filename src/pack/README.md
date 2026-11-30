@@ -95,7 +95,10 @@ the stub's objcopy (`cmake/AxlWrapEfi.cmake`'s, and `axl-cc --compress`'s
 through its link symbols; anything holding only the FILE finds it by name in
 the section table with `axl_pack_find_payload`, which bounds every offset the
 file supplies against the bytes it was given. That is what AXL's own driver
-loaders do (src/util/README.md, "Packed (Compressed) Images"): a raw image is
+loaders do (src/util/README.md, "Packed (Compressed) Images"), in every
+image; they unpack what they find only in an image that called
+`axl_driver_support_packed()`, the one reference from a loader to
+`axl_pack_unpack`, and refuse it otherwise. A raw image is
 recognised from its headers alone, and a raw image that happens to embed a
 packed blob in `.rodata` is never mistaken for a wrapped one -- the magic is
 never scanned for.
@@ -412,11 +415,14 @@ the stub's re-read, the driver loader's chunked reads, the serial log port
 the error-console routing and the console line writer, each by its measured
 512 B steps.
 
-A raw image is not always the image that shipped before. Every image that
-links AXL's driver loaders now carries the in-process unwrap (the LZMA
-decoder, this architecture's branch converter and the format module, about
-12 KB on x64): ten x64 tools grew by 11-13 KB raw, and `9p` (a launcher plus
-an embedded server driver, both linking the loaders) by 38,912 B. `sshd`
+A raw image is not always the image that shipped before. When the table was
+measured every image that linked AXL's driver loaders carried the in-process
+unwrap (the LZMA decoder, this architecture's branch converter and the
+format module, about 12 KB on x64): ten x64 tools grew by 11-13 KB raw, and
+`9p` (a launcher plus an embedded server driver, both linking the loaders)
+by 38,912 B. Since `axl_driver_support_packed()` only an image that calls it
+does (src/util/README.md): `fbcon` and the `sshd` launcher no longer carry
+it. `sshd`
 shrank 17,920 B raw despite carrying it twice, because AxlPk's ECDSA/RSA
 provider became opt-in and `sshd` uses only Ed25519 (CHANGELOG, Breaking).
 Every one of those images wraps, so all of them ship smaller than before.

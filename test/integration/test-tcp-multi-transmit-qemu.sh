@@ -104,7 +104,7 @@ REC_PID=$!
 # handler reads the EXIT trap when the signal arrives, and runs it itself),
 # and ends the test. Trapping TERM here too would make a killed test RESUME
 # after the cleanup (see common-test.sh's _test_killed).
-trap 'test_cleanup; [[ $REC_PID -gt 0 ]] && kill $REC_PID 2>/dev/null || true' EXIT
+axl_trap_exit 'test_cleanup; [[ $REC_PID -gt 0 ]] && kill $REC_PID 2>/dev/null || true'
 
 sleep 1
 echo "  recorder PID: $REC_PID, port: $REC_HOST_PORT"

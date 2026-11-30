@@ -15,7 +15,12 @@
 # Not linted, as before: vendored code (deps/), src/backend/,
 # src/net/axl-mbedtls-platform.c, drivers/.
 
-set(AXL_CLANG_TIDY_VERSION 21)    # keep in sync with ci.yml's clang-tidy-NN
+# The MAJOR is the pin: CI's ubuntu:26.04 apt ships clang-tidy-22 at 22.1.2
+# while EL/Fedora dev boxes carry 22.1.8. That patch skew is accepted: a
+# point release adds no checks, though an analyzer fix in one can still move a
+# verdict, so CI's job stays the authority. A major that differs from this one
+# is warned about below.
+set(AXL_CLANG_TIDY_VERSION 22)    # keep in sync with ci.yml's clang-tidy-NN / clang-NN
 find_program(AXL_CLANG_TIDY NAMES clang-tidy-${AXL_CLANG_TIDY_VERSION} clang-tidy REQUIRED)
 execute_process(COMMAND ${AXL_CLANG_TIDY} --version OUTPUT_VARIABLE _ct_ver)
 string(REGEX MATCH "version ([0-9]+)" _ "${_ct_ver}")

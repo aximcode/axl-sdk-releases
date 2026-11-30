@@ -61,12 +61,17 @@
 #   second-kexinit-while-active
 #                     a second KEXINIT mid-exchange: UNIMPLEMENTED naming
 #                     it, the exchange completes
-#   held-on-the-wire  300 KB of shell output across several server-started
+#   held-on-the-wire  1 MB of shell output across several server-started
 #                     exchanges, each holding output, under the wire check
 #   wrong-guess-rekey a rekey KEXINIT with a wrong guess and the guessed
 #                     packet: that packet is dropped, the exchange completes
 #   kex-replied-guard a second KEX_ECDH_INIT after the REPLY: UNIMPLEMENTED,
 #                     the exchange completes
+#   held-flush-pause  the peer's KEXINIT, then 3500 CHANNEL_OPENs whose
+#                     refusals are held, then the exchange: the held flush
+#                     takes the queue past TXQ_HIGH, input pauses, and
+#                     resumes on the send completion that brings it under
+#                     TXQ_LOW; the completion says backpressure held it
 #   held-cap          the peer's KEXINIT, then 8000 CHANNEL_OPENs and never
 #                     its KEX_ECDH_INIT: the held replies pass 128 KiB and
 #                     the connection is dropped -- logged, no leak, no crash
@@ -77,7 +82,7 @@
 # Usage: ./test/integration/test-ssh-rekey-hostile-qemu.sh [--arch X64|AARCH64]
 
 HOSTILE_SUMMARY="ssh rekey hostile"
-HOSTILE_SCENARIOS="rekey-control peer-rekey-then-data data-after-peer-kexinit server-rekey-crossing rekey-under-backpressure in-flight-across-switch second-kexinit-while-active held-on-the-wire wrong-guess-rekey kex-replied-guard held-cap"
+HOSTILE_SCENARIOS="rekey-control peer-rekey-then-data data-after-peer-kexinit server-rekey-crossing rekey-under-backpressure in-flight-across-switch second-kexinit-while-active held-on-the-wire wrong-guess-rekey kex-replied-guard held-flush-pause held-cap"
 
 # Seconds each scenario may take, summed into the fixture's deadline
 # (lib/ssh-hostile-lib.sh). Measured 2026-10-09, standalone: every
@@ -90,7 +95,7 @@ declare -A HOSTILE_BUDGET=(
     [server-rekey-crossing]=4 [rekey-under-backpressure]=6
     [in-flight-across-switch]=3 [second-kexinit-while-active]=3
     [held-on-the-wire]=6 [wrong-guess-rekey]=3 [kex-replied-guard]=3
-    [held-cap]=8
+    [held-flush-pause]=8 [held-cap]=8
 )
 
 source "$(dirname "$0")/lib/ssh-hostile-lib.sh"
@@ -110,10 +115,10 @@ took() { echo "  $1 took $((SECONDS - t0))s"; }
 # The server's rekey lines, whole: DEBUG, so the console timestamp, the
 # level and `ssh:func:line: ` come first (measured).
 DBG='[0-9:.]+ \[DEBUG\] ssh:[a-z_0-9]+:[0-9]+: '
-DONE_RE="${DBG}rekey: complete"
-PEER_RE="${DBG}rekey: started by the peer"
-OURS_RE="${DBG}rekey: started by us, [0-9]+ bytes out, [0-9]+ in"
-HELD_RE="${DBG}rekey: sealed [1-9][0-9]* held after our NEWKEYS"
+DONE_RE="${DBG}${SSH_REKEY_DONE_TAIL}"
+PEER_RE="${DBG}${SSH_REKEY_PEER_TAIL}"
+OURS_RE="${DBG}${SSH_REKEY_OURS_TAIL}"
+HELD_RE="${DBG}${SSH_REKEY_HELD_TAIL}"
 refused_re() { echo "${DBG}rekey: message $1 refused mid-exchange"; }
 
 # The shell's start, and its lines in a transcript after `authenticated`.
@@ -169,8 +174,8 @@ if wants rekey-control; then
     check "rekey-control: both connections ended and released their principals" \
         wait_since "$m" 2 10 'SERVER: PRINCIPAL-RELEASED'
     check "rekey-control: ...the server's side: the exchange completed, then the peer's first packet under its keys ended it" \
-        test "$(since "$m" | grep -xE -- "${DBG}(rekey: complete|disconnect: .*)" \
-                  | sed -E 's/^.*: (rekey|disconnect): /\1: /' || true)" \
+        test "$(since "$m" | grep -xE -- "${DBG}(rekey: complete, .*|disconnect: .*)" \
+                  | sed -E 's/^.*: (rekey|disconnect): /\1: /; s/^(rekey: complete), .*/\1/' || true)" \
             = "$(printf '%s\n' 'rekey: complete' 'disconnect: protocol error')"
     took rekey-control
 fi
@@ -244,8 +249,8 @@ if wants server-rekey-crossing; then
             "peer: data out \"\\nsink 98304 $(nsum x 98304)\\n\"" \
             'peer: got 98 name=exit-status want=0 rest=00000000' \
             'peer: got 96' 'peer: got 97' 'peer: sent 97 seq=1'
-    cr_in=$( { since "$m" | grep -oE 'started by us, [0-9]+ bytes out, [0-9]+ in$' \
-        || true; } | awk -v l="$REKEY_LIMIT" '$7 > l {n++} END{print n+0}')
+    cr_in=$( { since "$m" | grep -xE -- "$OURS_RE" \
+        || true; } | awk -v l="$REKEY_LIMIT" '$(NF-1) > l {n++} END{print n+0}')
     check "server-rekey-crossing: exactly one exchange, the server's (on its inbound count, $cr_in), none started by the peer's KEXINIT" \
         test "$(since_re "$m" "$OURS_RE")" = 1 -a "$cr_in" = 1 \
             -a "$(since_re "$m" "$PEER_RE")" = 0 -a "$(since_re "$m" "$DONE_RE")" = 1
@@ -277,10 +282,14 @@ if wants rekey-under-backpressure; then
                 "peer: sum out=300014 err=0 sha256=$(nsum x 300000 $'flood 300000\r\n')" \
                 'peer: sent 97 seq=0' 'peer: got 97')"
     bp_first=$(since "$m" | grep -nxE -- "$DONE_RE" | head -1 | cut -d: -f1 || true)
+    # The first start's own counts: " B bytes out, I in" with I past the
+    # limit is what "on its inbound count" means.
+    bp_in=$( { since "$m" | grep -xE -- "$OURS_RE" || true; } | head -1 \
+        | awk '{print $(NF-1) + 0}')
     bp_flood=$(since "$m" | grep -nxF 'SERVER: FLOOD-DONE 300000' | head -1 | cut -d: -f1 || true)
-    check "rekey-under-backpressure: the first exchange was the server's, on its inbound count, and completed before the flood could finish (lines ${bp_first:-none} < ${bp_flood:-none})" \
+    check "rekey-under-backpressure: the first exchange was the server's, on its inbound count (${bp_in:-none} in), and completed before the flood could finish (lines ${bp_first:-none} < ${bp_flood:-none})" \
         test -n "$bp_first" -a -n "$bp_flood" -a "${bp_first:-0}" -lt "${bp_flood:-0}" \
-            -a "$(since_re "$m" "$PEER_RE")" = 0
+            -a "$(since_re "$m" "$PEER_RE")" = 0 -a "${bp_in:-0}" -gt "$REKEY_LIMIT"
     check "rekey-under-backpressure: every exchange the server started completed, and the peer answered each ($bp_more after the first)" \
         test "$(since_re "$m" "$OURS_RE")" = "$(since_re "$m" "$DONE_RE")" \
             -a "$(since_re "$m" "$DONE_RE")" = "$bp_more"
@@ -333,7 +342,7 @@ fi
 
 # --- held-on-the-wire --------------------------------------------------------------
 #
-# Ruling R4. 300 KB of shell output against the 64 KB limit: the server
+# Ruling R4. 1 MB of shell output against the 64 KB limit: the server
 # starts exchange after exchange from its SEND path, so each holds the
 # packet whose sending started it (and whatever else it produces) until its
 # NEWKEYS. The peer answers each as ssh(1) would, mid-read, under the wire
@@ -343,7 +352,12 @@ fi
 if wants held-on-the-wire; then
     t0=$SECONDS
     m=$(mark)
-    peer held-wire "$SHELL_START,send:94:$(data $'flood 300000\r'),expectsum:300014,send:97:$RCPT,expect:97"
+    # 1 MB, not 300 KB: like sshd, no exchange starts while one runs, and the
+    # output held during one is sent -- and counted -- under the NEXT key, so
+    # a slower exchange absorbs more and the count falls with load. 300 KB
+    # gave 2 under a full suite (~150 KB per exchange); at that rate 1 MB
+    # still gives ~6, twice the floor below. (2026-11-17)
+    peer held-wire "$SHELL_START,send:94:$(data $'flood 1000000\r'),expectsum:1000015,send:97:$RCPT,expect:97"
     settled "$m" held-on-the-wire
     hw_peer=$(server_rekeys held-wire)
     hw_ours=$(since_re "$m" "$OURS_RE")
@@ -355,7 +369,7 @@ if wants held-on-the-wire; then
             = "$(printf '%s\n' 'peer: authenticated' "$OPENED" "$(got91 held-wire)" \
                 'peer: sent 98 seq=3' 'peer: got 99' 'peer: got 93 bytes=2097152' \
                 'peer: sent 94 seq=4' \
-                "peer: sum out=300014 err=0 sha256=$(nsum x 300000 $'flood 300000\r\n')" \
+                "peer: sum out=1000015 err=0 sha256=$(nsum x 1000000 $'flood 1000000\r\n')" \
                 'peer: sent 97 seq=0' 'peer: got 97')"
     check "held-on-the-wire: at least 3 exchanges, all the server's, all completed, each answered by the peer ($hw_ours / $hw_done / $hw_peer)" \
         test "$hw_ours" -ge 3 -a "$hw_done" = "$hw_ours" -a "$hw_peer" = "$hw_ours" \
@@ -410,6 +424,57 @@ if wants kex-replied-guard; then
     check "kex-replied-guard: the guest refused message 30 mid-exchange, once, and completed one exchange" \
         test "$(since_re "$m" "$(refused_re 30)")" = 1 -a "$(since_re "$m" "$DONE_RE")" = 1
     took kex-replied-guard
+fi
+
+# --- held-flush-pause ---------------------------------------------------------------
+#
+# The one way the queue gets past TXQ_HIGH after our NEWKEYS, made on
+# purpose: the peer's KEXINIT, 3500 CHANNEL_OPENs of a type nobody serves --
+# each refusal HELD (21 bytes with its length prefix, 73,500 in all, under
+# REKEY_HELD_MAX) -- then its KEX_ECDH_INIT. Our NEWKEYS flushes them: 44
+# bytes each on the wire, ~154,000, past TXQ_HIGH, so pump pauses input
+# with the peer's NEWKEYS still to come, and resumes once the peer reads
+# the queue under TXQ_LOW. Deterministic, so it is where
+# ssh_tx_pause_audit's rules are shown to SEE a pause and a resume (they
+# judge test-ssh-rekey-qemu.sh's runs, which on a well-behaved server
+# never pause), and where the completion's backpressure witness is pinned.
+#
+# DETERMINISTIC ON ONE TRANSPORT PROPERTY: pump pauses only if, when it
+# next runs, the 154,232-byte run is still in flight -- its send completes
+# only once the peer has read most of it (~90 KB, the part past TcpDxe's
+# send buffer). A transport that took the whole send at once would complete
+# it at once, the queue would be under TXQ_LOW before pump looked, and
+# there would be no pause: then "input paused once" fails here, loudly,
+# rather than the audits passing for having seen nothing.
+if wants held-flush-pause; then
+    t0=$SECONDS
+    m=$(mark)
+    hp_open=$(hexof open-hex --type nosuch)
+    peer held-pause "kexinit,flood:3500:90:$hp_open,rekey,expectn:3500:92"
+    settled "$m" held-flush-pause
+    hp_log="$TEST_TMPDIR/ssh-held-pause.log"
+    # TXQ_LOW, AXL_SSH_PACKET_MAX and test-ssh-rekey-qemu.sh's ADJ_SLACK.
+    read -r hp_bp hp_br hp_np hp_nr hp_pu <<< "$(since "$m" | ssh_tx_pause_audit 65536 35000 2048)"
+    hp_pauses=$(since_re "$m" "${DBG}${SSH_TX_PAUSE_TAIL}")
+    hp_resumes=$(since_re "$m" "${DBG}${SSH_TX_RESUME_TAIL}")
+    echo "  held-flush-pause: rc $PEER_RC; $hp_pauses pause(s), $hp_resumes resume(s) on a completion; $(since "$m" | grep -oE 'tx: (pausing input|input resumes)[^$]*' | tr '\n' ';' || true)"
+    check "held-flush-pause: the exchange completed and every refusal arrived (rc 0, 3500 x 92)" \
+        test "$PEER_RC" = 0 -a "$(grep -vxF 'peer: wrote 3500 x 90' "$hp_log")" \
+            = "$(printf '%s\n' 'peer: authenticated' 'peer: sent 20 seq=2' \
+                'peer: writing 3500 x 90 seqs=3..3502' 'peer: rekeyed, started by us' \
+                'peer: got 3500 x 92')"
+    check "held-flush-pause: input paused once and resumed once, on a send completion" \
+        test "$hp_pauses" = 1 -a "$hp_resumes" = 1
+    check "held-flush-pause: every line the pause audit read carried its numbers ($hp_pu did not)" \
+        test "$hp_pu" = 0
+    check "held-flush-pause: the pause audit matched the pause and the resume ($hp_np/$hp_nr against $(since "$m" | ssh_tx_pause_seen "$DBG"))" \
+        test "$hp_np $hp_nr" = "$(since "$m" | ssh_tx_pause_seen "$DBG")"
+    check "held-flush-pause: the pause came from the held flush, and the resume on the completion that took the queue under TXQ_LOW ($hp_bp, $hp_br not)" \
+        test "$hp_bp" = 0 -a "$hp_br" = 0
+    check "held-flush-pause: the completion names backpressure as what held its input" \
+        test "$(since "$m" | grep -cxE -- "${DBG}rekey: complete, .*, input held by backpressure" || true)" = 1 \
+            -a "$(since_re "$m" "$DONE_RE")" = 1
+    took held-flush-pause
 fi
 
 # --- held-cap ----------------------------------------------------------------------

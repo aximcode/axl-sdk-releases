@@ -421,11 +421,11 @@ ASKPASS
 @echo -off
 echo Connecting drivers...
 connect -r
-stall 1000000
+sleep.efi 1
 
 echo Configuring network via DHCP...
 ifconfig -s eth0 dhcp
-stall 3000000
+netinfo.efi wait
 
 echo Starting SSH server...
 ssh-server-selftest.efi ${GUEST_PORT} ${SERVER_DEADLINE_MS} authorized_keys credentials ${GRACE_SEC} ${PEN_SPEC} ${HOSTILE_EXEMPT:-$HOST_AS_SEEN}${HOSTILE_EXTRA_ARGS:+ $HOSTILE_EXTRA_ARGS} ctl=${CTL_GUEST_PORT}
@@ -438,15 +438,31 @@ NSHEOF
     test_build_qemu_cmd
     test_add_port_forward "$HOST_PORT" "$GUEST_PORT" "$CTL_HOST_PORT" "$CTL_GUEST_PORT" \
         ${HOSTILE_EXTRA_FWD[@]+"${HOSTILE_EXTRA_FWD[@]}"}
+    # HOSTILE_NET_DUMP=<file>: capture the guest NIC's traffic there
+    # (test_add_net_dump), for a test that reads the wire's timing.
+    if [[ -n "${HOSTILE_NET_DUMP:-}" ]]; then
+        test_add_net_dump "$HOSTILE_NET_DUMP"
+    fi
+    # HOSTILE_QMP=1: a QMP socket on the guest's QEMU (test_add_qmp), for a
+    # test that reads device state (test_qmp).
+    if [[ "${HOSTILE_QMP:-}" == 1 ]]; then
+        test_add_qmp "$TEST_TMPDIR/qmp.sock"
+    fi
     test_run_background
 
     # EXIT alone: common-test.sh's INT/TERM handlers report a kill, run this
     # EXIT trap themselves, and end the script. Trapping them here as well
     # would make a killed test resume after its cleanup and report whatever
     # its interrupted wait concluded.
-    trap '_hostile_cleanup' EXIT
+    axl_trap_exit '_hostile_cleanup'
 
-    echo "  QEMU PID: $(test_guest_qemu_pid || echo none), host :$HOST_PORT -> guest :$GUEST_PORT (control :$CTL_HOST_PORT -> :$CTL_GUEST_PORT)"
+    # The witness's pid (the load witness, above). Not found is not fatal:
+    # every window then reads "unmeasured", and a check resting on it FAILs.
+    local _qp
+    if _qp=$(test_guest_qemu_pid); then
+        HOSTILE_QPID=$(qemu_guest_pid "$_qp") || HOSTILE_QPID=""
+    fi
+    echo "  QEMU PID: $(test_guest_qemu_pid || echo none) (witness ${HOSTILE_QPID:-none}), host :$HOST_PORT -> guest :$GUEST_PORT (control :$CTL_HOST_PORT -> :$CTL_GUEST_PORT)"
     echo "  fixture deadline: $(( SERVER_DEADLINE_MS / 1000 ))s"
 
     if ! test_wait_boot "ssh: listening" 90; then
@@ -476,6 +492,91 @@ check() {
     else
         echo "FAIL: $name"; fail=$((fail+1))
     fi
+}
+
+# judge WHY NAME CMD... -- check NAME; but with WHY non-empty, a failure is
+# UNJUDGED instead -- named, counted, never a pass: WHY says which rate or
+# load the check rests on did not hold. A run whose only misses are those
+# exits 77 from hostile_finish with an `UNJUDGED:` line, which
+# lib/run-one.sh retries, as test-net-latency-qemu.sh does for a timing miss
+# under CPU starvation. A test sets HOSTILE_UNJUDGED_WHY to say, in that
+# line, what its unjudged checks rest on and why that is no verdict (load,
+# or the reason it names): the line ends with it, not with a stock "load".
+UNJUDGED=0
+HOSTILE_UNJUDGED_WHY="resting on a rate that did not hold -- not a verdict"
+judge() {
+    local why="$1" name="$2"
+    shift 2
+    if "$@" >/dev/null 2>&1; then
+        echo "PASS: $name"; pass=$((pass+1))
+    elif [[ -n "$why" ]]; then
+        echo "UNJUDGED-CHECK: $name -- $why"
+        UNJUDGED=$((UNJUDGED + 1))
+    else
+        echo "FAIL: $name"; fail=$((fail+1))
+    fi
+}
+
+# THE LOAD WITNESS: how long the guest's most-delayed QEMU thread waited for
+# a CPU over a window (thread_run_delays and run_delay_window_max_ms in
+# scripts/axl-common.sh), judged against AXL_STARVE_MAX_MS -- the one limit
+# qloop and test-net-latency-qemu.sh use. The LARGEST single thread's
+# growth, never the sum across threads (run_delay_window_ms): the window is
+# one wall-clock interval, and several threads each moderately delayed would
+# sum to an excuse no one of them earned. A check whose miss can be the
+# host's doing -- a connection the guest took seconds to reach, under load --
+# is UNJUDGED only when its window waited over that limit; the same miss on
+# a guest that was not kept from running is a FAIL. hostile_boot resolves
+# the pid: the leased guest's QEMU, or the booted one behind run-qemu.sh's
+# `timeout` wrapper (whose own threads never wait for anything).
+HOSTILE_QPID=""
+
+# hostile_cpu_mark -- a reading to measure a window from; empty when the
+# guest's QEMU cannot be read (a window from it is then "not measured",
+# never 0).
+hostile_cpu_mark() {
+    [[ -n "$HOSTILE_QPID" ]] || return 0
+    thread_run_delays "$HOSTILE_QPID" || true
+}
+
+# hostile_cpu_wait_ms MARK -- the ms the guest's most-delayed QEMU thread
+# waited for a CPU since MARK (run_delay_window_max_ms), or "unmeasured".
+hostile_cpu_wait_ms() {
+    local now ms
+    if [[ -n "$1" ]] && now=$(hostile_cpu_mark) && [[ -n "$now" ]] \
+       && ms=$(run_delay_window_max_ms "$1" "$now"); then
+        echo "$ms"
+    else
+        echo unmeasured
+    fi
+}
+
+# hostile_starved WAIT -- WAIT (from hostile_cpu_wait_ms) was measured and is
+# over AXL_STARVE_MAX_MS.
+hostile_starved() {
+    [[ "$1" =~ ^[0-9]+$ ]] && (( $1 > AXL_STARVE_MAX_MS ))
+}
+
+# hostile_fw_backlog_full -- how many connections the guest's firmware has
+# turned away at a full accept backlog so far: TcpDxe's own line for each
+# SYN it discards, in the firmware's DEBUG output (TEST_FW_DEBUG_LOG, which a
+# pooled guest always has and a booted X64 one only with TEST_QEMU_DEBUGCON).
+# QEMU's user network retries such a SYN seconds later, so a connection that
+# lost every retry never reaches the server at all. "unmeasured" without
+# the log.
+HOSTILE_FW_BACKLOG_LINE='SockCreate: Socket parent has reached its connection limit'
+hostile_fw_backlog_full() {
+    local n rc=0
+    if [[ -n "${TEST_FW_DEBUG_LOG:-}" && -f "$TEST_FW_DEBUG_LOG" ]]; then
+        # grep -c: 1 is "none" (a count of 0), 2 is "could not read" -- not
+        # measured, never a count.
+        n=$(grep -acF "$HOSTILE_FW_BACKLOG_LINE" "$TEST_FW_DEBUG_LOG") || rc=$?
+        if [[ "$rc" -le 1 && "$n" =~ ^[0-9]+$ ]]; then
+            echo "$n"
+            return 0
+        fi
+    fi
+    echo unmeasured
 }
 
 # Wait up to $3 seconds for host file $1 to hold the exact line $2. In the
@@ -510,6 +611,107 @@ peer_is() {
 tick_now() {
     grep -oE 'SERVER: TICK [0-9]+' "$TEST_LOG" 2>/dev/null | tail -1 \
         | grep -oE '[0-9]+$' || true
+}
+
+# THE SERVER'S REKEY AND BACKPRESSURE LINES, as every test that reads them
+# matches them -- ONE copy, so a change to a line's shape cannot leave a
+# stale pattern behind that silently stops matching (a test grepping -x
+# with an old copy counts zero and fails for the wrong reason). Each is the
+# part after the console's `[DEBUG] ssh:func:line: ` prefix; a test puts its
+# own DBG in front.
+#   rekey: started by us on send|read, B bytes out, I in
+#   rekey: complete, W bytes out under the new key, A when its NEWKEYS
+#       arrived|its NEWKEYS parsed after its receive, queue N at our
+#       NEWKEYS, peaked at Q[, input held by backpressure|a channel
+#       hook|the server]
+#   rekey: sealed N held after our NEWKEYS, B bytes
+#   tx: pausing input, N bytes queued
+#   tx: input resumes on a send completion, B bytes queued before it, Q after
+#   tx: input resumes with no send completing, Q bytes queued
+SSH_REKEY_PEER_TAIL='rekey: started by the peer'
+SSH_REKEY_OURS_TAIL='rekey: started by us on (send|read), [0-9]+ bytes out, [0-9]+ in'
+# The send-path starts: OURS_TAIL with its path fixed, derived, not copied.
+SSH_REKEY_SEND_TAIL="${SSH_REKEY_OURS_TAIL/(send|read)/send}"
+SSH_REKEY_HELD_TAIL='rekey: sealed [1-9][0-9]* held after our NEWKEYS, [0-9]+ bytes'
+SSH_REKEY_DONE_TAIL='rekey: complete, [0-9]+ bytes out under the new key, ([0-9]+ when its NEWKEYS arrived|its NEWKEYS parsed after its receive), queue [0-9]+ at our NEWKEYS, peaked at [0-9]+(, input held by (backpressure|a channel hook|the server))?'
+SSH_TX_PAUSE_TAIL='tx: pausing input, [0-9]+ bytes queued'
+SSH_TX_RESUME_TAIL='tx: input resumes on a send completion, [0-9]+ bytes queued before it, [0-9]+ after'
+SSH_TX_RESUME_NONE_TAIL='tx: input resumes with no send completing, [0-9]+ bytes queued'
+# AN AWK AUDIT READS THESE TAILS, never its own copy: pass one with -v and
+# match `$0 ~ (tail "$")`. And every audit reports how many lines of each
+# kind it matched, for its caller to hold equal to a count taken with the
+# same tail: an audit that matched nothing -- a line reshaped in the library
+# and not here, or here and not there -- otherwise reads as an audit that
+# found nothing wrong.
+
+# ssh_tx_pause_audit LOW PACKET_MAX SLACK -- from the log slice on stdin,
+# the input pauses and resumes against the rule that makes a pause the
+# PEER's doing (axl-ssh-server.c: pump pauses past TXQ_HIGH; on_sent resumes
+# on the send completion that brings the queue under TXQ_LOW). Prints
+# "BADPAUSE BADRESUME PAUSES RESUMES UNPARSED": PAUSES and RESUMES the lines
+# it matched (ssh_tx_pause_seen), UNPARSED the matched lines a required
+# number could not be read from (a reworded field would otherwise read 0):
+#   BADPAUSE   a pause outside an open exchange that has sealed held output
+#              ("rekey: sealed ..., H bytes" since its start) -- the one way
+#              the queue gets past TXQ_HIGH when the channel flush stops at
+#              TXQ_LOW -- or with more queued than that way can put there:
+#              max(N + H, LOW + PACKET_MAX) + SLACK, N the queue as our
+#              NEWKEYS went in (its completion's "queue N at our NEWKEYS");
+#   BADRESUME  a resume not on a send completion, or on one that did not
+#              take the queue from LOW or above to under it.
+# For a test whose peer floods no requests: replies to requests are the
+# other way past TXQ_HIGH, which this does not admit.
+ssh_tx_pause_audit() {
+    awk -v low="$1" -v p="$2" -v slack="$3" \
+        -v peer="$SSH_REKEY_PEER_TAIL" -v ours="$SSH_REKEY_OURS_TAIL" \
+        -v held="$SSH_REKEY_HELD_TAIL" -v done_="$SSH_REKEY_DONE_TAIL" \
+        -v pause="$SSH_TX_PAUSE_TAIL" -v res="$SSH_TX_RESUME_TAIL" \
+        -v resnone="$SSH_TX_RESUME_NONE_TAIL" '
+        function judge(   i, n) {
+            n = 0
+            if (match($0, /queue [0-9]+ at our NEWKEYS/))
+                n = substr($0, RSTART + 6, RLENGTH - 21) + 0
+            else
+                unparsed++
+            for (i = 0; i < np; i++)
+                if (pv[i] > (n + h > low + p ? n + h : low + p) + slack) badp++
+            np = 0
+        }
+        $0 ~ (peer "$") || $0 ~ (ours "$") { badp += np; np = 0; open = 1; h = -1; next }
+        $0 ~ (held "$") {
+            if ($(NF-1) !~ /^[0-9]+$/) unparsed++
+            if (open) h = $(NF-1) + 0
+            next
+        }
+        $0 ~ (done_ "$") { judge(); open = 0; h = -1; next }
+        $0 ~ (pause "$") {
+            npause++
+            if ($(NF-2) !~ /^[0-9]+$/) unparsed++
+            if (!open || h < 0) badp++
+            else pv[np++] = $(NF-2) + 0
+            next
+        }
+        $0 ~ (res "$") {
+            nres++
+            if (!match($0, /[0-9]+ bytes queued before it/) || $(NF-1) !~ /^[0-9]+$/) unparsed++
+            b = substr($0, RSTART, RLENGTH) + 0
+            q = $(NF-1) + 0
+            if (b < low || q >= low) badr++
+            next
+        }
+        $0 ~ (resnone "$") { nres++; badr++ }
+        END { print badp + np, badr + 0, npause + 0, nres + 0, unparsed + 0 }'
+}
+
+# ssh_tx_pause_seen DBG -- from the log slice on stdin, "PAUSES RESUMES"
+# counted with the shared tails and the caller's DBG, whole lines: what
+# ssh_tx_pause_audit's own counts must equal.
+ssh_tx_pause_seen() {
+    local t
+    t=$(cat)
+    printf '%s %s\n' \
+        "$(grep -cxE -- "$1$SSH_TX_PAUSE_TAIL" <<< "$t" || true)" \
+        "$(grep -cxE -- "$1($SSH_TX_RESUME_TAIL|$SSH_TX_RESUME_NONE_TAIL)" <<< "$t" || true)"
 }
 
 # A file of $1 bytes at path $2 holding the fixture's "stream" pattern:
@@ -959,6 +1161,18 @@ hostile_finish() {
     fi
 
     echo
-    echo "$HOSTILE_SUMMARY: $pass passed, $fail failed ($TEST_ARCH)"
-    [[ "$fail" -eq 0 ]]
+    # UNJUDGED: checks a test chose not to judge because a rate or load they
+    # rest on did not hold (judge). Never a pass: a run with any is reported
+    # as such here, and -- with nothing failed -- returns 77, which the test
+    # exits with (its last command).
+    if [[ "${UNJUDGED:-0}" -gt 0 ]]; then
+        echo "$HOSTILE_SUMMARY: $pass passed, $fail failed, ${UNJUDGED} UNJUDGED ($TEST_ARCH)"
+    else
+        echo "$HOSTILE_SUMMARY: $pass passed, $fail failed ($TEST_ARCH)"
+    fi
+    [[ "$fail" -eq 0 ]] || return 1
+    if [[ "${UNJUDGED:-0}" -gt 0 ]]; then
+        echo "UNJUDGED: $UNJUDGED check(s) $HOSTILE_UNJUDGED_WHY ($pass passed, 0 failed)"
+        return 77
+    fi
 }

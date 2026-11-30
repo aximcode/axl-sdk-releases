@@ -35,6 +35,8 @@
 # Auxiliary; opts out of the test-axl.sh ratchet. x64 only -- nothing here is
 # arch-specific, but it is a single-tool smoke test and a second boot costs
 # more than the coverage adds.
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -u
 
 ARCH="X64"
@@ -72,7 +74,7 @@ fail() { echo "FAIL: $1"; [[ -n "${2:-}" ]] && echo "  $2"; FAIL=$((FAIL + 1)); 
 
 NSH="$(mktemp --suffix=.nsh)"
 LOG="$(mktemp)"
-trap 'rm -f "$NSH" "$LOG"' EXIT
+axl_trap_exit 'rm -f "$NSH" "$LOG"'
 
 # One shell session throughout: `load` publishes AXLFF: and seeds the source,
 # then tar runs against it and %lasterror% is read in the same instance. Its

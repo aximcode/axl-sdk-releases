@@ -654,7 +654,9 @@ This is an accepted pattern in this project. Patches live in
 to the locally-built QEMU at `$QEMU_DIR`. axl-common.sh's QEMU
 discovery already prefers that build over a system QEMU.
 
-Existing patch:
+Existing patches (all four are listed, with what each test does without
+them, in `docs/DEBUGGING.md`, "Locally carried QEMU patches"; `0002` to
+`0004` are network test aids, not fixture replay):
 
 - **`0001-smbus-eeprom-add-memdev-link.patch`** — adds a
   `memdev=<link<memory-backend>>` property to QEMU's `smbus-eeprom`

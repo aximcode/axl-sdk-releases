@@ -51,7 +51,7 @@ commands over `EFI_TCG2_PROTOCOL.SubmitCommand`:
   digest is computed in software) -> `Create` (a keyedhash sealed object
   whose authPolicy is that digest); unseal runs `Load` ->
   `StartAuthSession` -> `PolicyPCR` -> `Unseal`. The blob `axl_tpm_seal`
-  returns is opaque ciphertext the caller persists; `axl_tpm_unseal`
+  returns is ciphertext the caller persists; `axl_tpm_unseal`
   returns `AXL_DENIED` if the measured state changed. Uses empty
   owner/parent authorization (the common firmware default); cross-boot
   unseal also needs a stable owner primary seed (no `TPM2_Clear` between).
@@ -59,6 +59,15 @@ commands over `EFI_TCG2_PROTOCOL.SubmitCommand`:
   command failed and its raw responseCode (e.g. an authorized owner
   hierarchy failing the empty-auth `CreatePrimary`) — enough to diagnose a
   real-hardware seal failure in one boot instead of guessing.
+- `axl_tpm_sealed_pcr_mask` reads which PCRs a sealed blob is bound to, as
+  a bitmask (bit *i* = PCR *i*), with no TPM: the blob's only readable
+  part. It is the set the TPM binds, so {7,0} reads as {0,7}. Use it to
+  find blobs sealed under an older policy and re-seal them -- the blob is
+  the record, so nothing beside it need store the policy. The header is
+  not authenticated, but a rewritten one cannot unseal (the selection is
+  in the sealed object's policy digest), so trust the mask beside a
+  successful unseal. It accepts exactly the blobs `axl_tpm_unseal` parses
+  (one shared parser).
 
 The raw-command paths are validated against `swtpm` in QEMU
 (`test/integration/test-tpm-qemu.sh`, `test-tpm-seal-qemu.sh`); the

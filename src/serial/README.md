@@ -120,10 +120,11 @@ choosing a port for a log:
 
 ```c
 AxlHandle h = NULL;
-while ((h = axl_serial_next(h)) != NULL && axl_serial_is_console(h)) {
+while ((h = axl_serial_next(h)) != NULL
+       && (axl_serial_is_console(h) || axl_serial_is_held(h))) {
 }
 if (h != NULL) {
-    axl_serial_open(h, &port);   // a port the console does not use
+    axl_serial_open(h, &port);   // a port neither the console nor a holder uses
 }
 ```
 
@@ -132,3 +133,22 @@ at all every port answers false. The answer is the
 console as it is now: a take-over that removed the terminal's console-out
 tag (`AxlConsoleDevice` without `passthrough_local`) makes the port answer
 false until it is restored.
+
+### A port another agent holds
+
+Some ports carry someone else's protocol: a debug agent, a Serial-Over-LAN
+redirector. Such a holder opens the port's serial I/O EXCLUSIVE, which
+disconnects the terminal from it -- so the port is *not* a console, and a
+"first port the console does not use" choice would pick it and write into
+the holder's stream.
+
+`axl_serial_is_held(h)` answers whether the firmware records an exclusive
+open of the port (BY_DRIVER|EXCLUSIVE from a driver, or EXCLUSIVE alone from
+an image) and no console is bound on it. A console port is never held:
+EDK2's terminal opens it BY_DRIVER, and a vendor console driver that opens
+it EXCLUSIVE is the console's own. This image's own `axl_serial_open` claims
+never count (that is `axl_serial_is_open`).
+`axl_serial_open` and `axl_serial_open_shared` refuse a held port with
+`AXL_BUSY`, asking again at every open, so a hold taken since the question
+is still honoured. `axl_serial_next` still lists a held port: an inventory
+shows it, as held.

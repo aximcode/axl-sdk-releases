@@ -55,6 +55,18 @@ only the **cheap** jobs (`plan`, `gcc x64`, `gcc aa64`, `clang-tidy`); the
 authoritative; `AXL-CI-Release-Speed-Design.md` §14 records the decision and
 its residual risk.
 
+**Both gates boot x64 only, on purpose.** The dispatched suite and
+`release-suite.sh` run the x64 unit tests (`verify.sh --only=x64`) and the
+x64 integration tree (`ctest --preset x64-ci`); `gcc aa64` compiles every
+target but boots none, and `run-integration.sh --ci` refuses `--arch AARCH64`.
+That is an owner decision to bound CI wall clock: the x64 suite alone keeps
+this host's CPUs saturated, and aa64 guests run under TCG, so adding them would
+lengthen every dispatch by their whole work rather than overlap it. aa64 is
+checked locally instead -- `verify.sh` boots the aa64 unit tests beside x64,
+and `run-integration.sh --arch AARCH64` runs the aa64 integration tests -- so a
+change that can reach aa64 needs that local run before it is pushed, because
+nothing in CI or the release gate will boot it.
+
 **Either of these certifies a release**, and `cut-release.sh` checks both
 before it changes anything — and **refuses** when neither does:
 
@@ -67,9 +79,12 @@ before it changes anything — and **refuses** when neither does:
 2. **A local `scripts/release-suite.sh` run** on a clean tree at the commit
    being released, **plus** a green push run of the three cheap jobs on that
    same tree. `release-suite.sh` is the SAME list of steps CI's integration job
-   runs — unit tests in QEMU, the build, `install.sh --arch all --cpp`,
-   `run-integration.sh` (uncached, local-only tests included) and the harness
-   self-tests — and only its complete success writes the sha-bound
+   runs — unit tests in QEMU, the build, `install.sh --arch all --cpp`, the
+   integration suite through CTest (`ctest --preset x64-integration` with the
+   cache off, local-only tests included; CI's `--ci` runs `ctest --preset
+   x64-ci` after `check-test-est.py`), which is every bash integration test
+   AND every pytest bundle, and the harness self-tests — and only its
+   complete success writes the sha-bound
    `.last-run-stamp` the gate reads. A bare `run-integration.sh --no-cache` no
    longer certifies a release: it ran less than the CI job it stood in for.
    The local run still cannot see a clean checkout that does not link — a dev
@@ -130,7 +145,13 @@ own retry does not help when the starvation is sustained. A release gate that
 cries wolf is worse than a slower one, because the next red gets triaged as
 "probably contention" and one day it will not be.
 
-**UNJUDGED: a timing test the box starved certifies nothing.**
+**UNJUDGED: a test the box or the network kept from a verdict certifies nothing.**
+Two tests can say UNJUDGED: a timing test whose guest the host starved of CPU
+(below), and `test-consumer-install.sh` when a package install hit its wall
+clock -- the distribution's mirror did not answer -- with nothing failed
+before it (`test/integration/lib/pkg-outage.sh`; a package manager that
+exited with an error, or any failure before the timeout, stays FAIL). Both
+are handled the same way.
 `test-net-latency-qemu.sh` times round trips against bounds (p90 under 5 ms),
 and on a shared box it missed them at load 18+ with nothing wrong in the code
 -- once in a dispatched CI run (5.136 ms against 5). It now carries qloop's
@@ -146,7 +167,7 @@ docs/AXL-Build-System-Design.md §10.14), under the same preset:
 |---|---|
 | PASS | passes -- the bound was judged, on a quiet box |
 | FAIL, or a plain SKIP (it judged nothing) | fails |
-| UNJUDGED again | **exit 3, no stamp**: `release-suite: UNJUDGED at step 4/5 ... Re-run on a quiet box.` |
+| UNJUDGED again | **exit 3, no stamp**: `release-suite: UNJUDGED at step 4/5 ... Re-run once that has cleared.` |
 
 Decided 2026-11-09, and the same in `--ci`: the dispatched suite is the only
 place CI runs the integration tests, and a green one IS a release certificate
@@ -160,10 +181,15 @@ Outside a release run it is never a FAIL: `run-integration.sh` names it,
 counts it apart from passes (`N UNJUDGED`) and exits 3 -- not 0, so a script
 chaining on success still stops, and not 1.
 
-`run-integration.sh` discovers every `test-*.sh` (including the patched-QEMU /
-real-pointer `local-only` tests, which your dev box CAN run) and runs each in
-its own QEMU. A green `release-suite.sh`, with the cheap push CI green on the
-same tree, is the release gate. Then:
+The suite is the tree's CTest registration, not a file glob: every
+`test/integration/test-*.sh` (including the patched-QEMU / real-pointer
+`local-only` tests, which your dev box CAN run) and every pytest file under
+`test/integration/py/` as one bundle each (`ctest -L integration` lists
+them). Each test leases a pool guest where the registration says it can, and
+boots its own QEMU otherwise. `run-integration.sh` -- now a shim over
+`scripts/axltest test` -- is the everyday front end to the same registration;
+it does not certify a release. A green `release-suite.sh`, with the cheap push
+CI green on the same tree, is the release gate. Then:
 
 ```sh
 scripts/cut-release.sh X.Y.Z               # cut; REFUSES if nothing certifies HEAD
@@ -393,6 +419,32 @@ a comment explaining its trigger).
 
 ## Prerequisites
 
+- **The .rpm signing key is in the `release` Environment's secrets**
+  (Settings > Environments > release): `AXL_RPM_SIGNING_KEY` (the armored
+  private key) and `AXL_RPM_SIGNING_PASSPHRASE`. Its deployment rule admits
+  only `v*` tags, so only a tagged release can read them -- not a
+  workflow_dispatch of an edited branch. release.yml's `sign-rpm` job, the
+  one job in that Environment, signs with them (`scripts/sign-rpm.sh`) and
+  verifies against the committed public key,
+  `packaging/RPM-GPG-KEY-axl-sdk`, which the release publishes beside the
+  packages. A missing secret, or one that drifted from the committed key,
+  fails that step; nothing is published unsigned. The key is RSA 4096,
+  fingerprint `E131E7489C913F66E734C20BC0A80A50C8E0B09E`, expiring
+  2029-11-21. Its private half, passphrase and revocation certificate live
+  offline with the owner, apart from each other; GitHub holds the only online
+  copy. To replace a secret: `gh secret set <NAME> --env release < <file>`.
+  - **Before it expires:** extend it (`gpg --quick-set-expire <fpr> 3y`; it
+    is one primary key, no subkeys), then re-export the public key over
+    `packaging/RPM-GPG-KEY-axl-sdk` and the private key into the secret, and
+    say so in the CHANGELOG. Users re-import it -- on rpm older than 4.20
+    (RHEL 9, EL10) after `rpm -e gpg-pubkey-c8e0b09e-<hex>`, since those skip
+    a key ID they already hold. Check then whether rpm 6 judges an expired
+    key at signing time or now: if now, packages signed before the renewal
+    stop verifying for users who have not re-imported.
+  - **If it leaks:** publish the revocation certificate, make a new key,
+    replace the committed public key and both secrets, and say so in the
+    CHANGELOG.
+
 - You've picked the flow — see
   [Which flow](#which-flow-from-main-or-from-a-tag). On the `main` flow:
   you're on `main`, working tree clean, and `git log origin/main..HEAD`
@@ -465,24 +517,27 @@ a comment explaining its trigger).
   `2 warnings generated` lines per file are noise.
 
   **Version skew — local-clean does NOT imply CI-clean (unless versions
-  match).** CI pins **`clang-tidy-21`** by running the `lint` job inside an
+  match).** CI pins **LLVM 22** (`clang-tidy-22`, and `clang-22` as the
+  `clang` its gates invoke) by running the `lint` job inside an
   **`ubuntu:26.04` container** (26.04 is the first Ubuntu whose apt ships
-  clang-tidy-21 natively; 24.04 tops out at 20). `cmake/AxlLint.cmake` pins the
-  same `AXL_CLANG_TIDY_VERSION 21` — so a clean `scripts/lint.sh` *does* mean a clean CI
-  lint when your local clang-tidy is 21. Three ways to get a matching 21:
-  - **Ubuntu 26.04+:** `sudo apt-get install clang-tidy-21`.
+  clang-tidy-22 natively; 24.04 tops out at 20). `cmake/AxlLint.cmake` pins the
+  same `AXL_CLANG_TIDY_VERSION 22` — so a clean `scripts/lint.sh` *does* mean a clean CI
+  lint when your local clang-tidy is 22. The pin is the MAJOR: CI's apt carries
+  22.1.2 while EL/Fedora carry 22.1.8, a patch skew that adds no checks but can,
+  rarely, move an analyzer verdict. Three ways to get a matching 22:
+  - **Ubuntu 26.04+:** `sudo apt-get install clang-tidy-22 clang-22`.
   - **EL/Fedora/macOS dev boxes:** the distro's current `clang-tidy` is often
-    already 21 — the lint preset detects that and uses it without warning
+    already 22 — the lint preset detects that and uses it without warning
     (it only warns on a *real* mismatch).
   - **Any host:** run CI's exact lint in the same image —
     `podman run --rm -v "$PWD":/src:ro ubuntu:26.04 …` (the container `ci.yml`'s
-    lint job uses), so local == CI byte-for-byte regardless of distro.
+    lint job uses), so local == CI regardless of distro.
 
   This pinning exists because a *newer* local clang-tidy silently passed code an
   older CI clang-tidy flagged — v1.0.0 hit exactly that
   (`bugprone-sizeof-expression` on a correct array-of-pointers `sizeof`). When
   you intentionally move clang-tidy versions, bump it in both `ci.yml` (the
-  `clang-tidy-NN` install + invocation, and the `ubuntu:NN.NN` container if the
+  `clang-tidy-NN`/`clang-NN` install and the `clang` link, and the `ubuntu:NN.NN` container if the
   new version needs a newer base) and `AXL_CLANG_TIDY_VERSION` in
   `cmake/AxlLint.cmake` together.
   Either way, the §4b CI-on-`main` run remains the authoritative gate.
@@ -764,6 +819,11 @@ Two things to get right:
   `main`'s `## Unreleased` intact and place the newly-dated section beneath it.
 
 ## Cut the release
+
+These are the steps `scripts/cut-release.sh` performs, in its order. Use the
+script; this section is here so you can read what it does, and to finish by
+hand a cut that stopped part-way (see also
+[Recovery](#recovery-a-failed-release-tag)). There is no second release path.
 
 ### 1. Bump the version
 
@@ -1066,7 +1126,9 @@ prerelease, which publishes no packages):
 
 Don't count from this table: the authority is the rule `release.yml`
 publishes by — `scripts/make-release-assets.sh assets --version X.Y.Z`
-lists every asset but `SHA256SUMS`. `scripts/check-published-release.sh
+lists every asset but `SHA256SUMS`, which `scripts/release-sums.sh` writes --
+the one writer of that file, so every consumer's check reads the same
+format. `scripts/check-published-release.sh
 vX.Y.Z` is the check to run on the published release: it downloads every
 asset against `SHA256SUMS` and checks the package names. (This section said "six" through 4.7.5, which actually
 published seven; the uefi-tools row is two files.)

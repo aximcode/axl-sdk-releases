@@ -19,6 +19,8 @@
 # `scripts/axl-build.sh ARCH=aa64 tools` has been done) and SKIPs in the
 # x64-only CI job. Auxiliary; opts out of the test-axl.sh ratchet.
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,7 +46,7 @@ fi
 # x86_64: distinctive vendor/family/model/stepping → guest CPUID
 # ----------------------------------------------------------------------
 FIX_X="$(mktemp -d)"
-trap 'rm -rf "$FIX_X" "${FIX_A:-}"' EXIT
+axl_trap_exit 'rm -rf "$FIX_X" "${FIX_A:-}"'
 cat > "$FIX_X/cpu.json" <<'EOF'
 { "arch": "x86_64", "vendor": "GenuineIntel", "family": 6, "model": 42, "stepping": 7 }
 EOF
@@ -57,7 +59,7 @@ if grep -qE "Model: 42" <<< "$OUT" && grep -qE "Stepping: 7" <<< "$OUT" \
     pass "guest CPUID reflects the fixture's family/model/stepping/vendor"
 else
     fail "captured CPU identity did not reach the guest" \
-         "$(grep -iE 'Vendor:|Family:|Model:' <<< "$OUT" | head)"
+         "$(grep -m10 -iE 'Vendor:|Family:|Model:' <<< "$OUT")"
 fi
 
 # Direct run-qemu.sh --cpu (one less layer): a model QEMU would not pick
@@ -69,7 +71,7 @@ if grep -qE "Model: 42" <<< "$OUT2" && grep -qE "Stepping: 7" <<< "$OUT2"; then
     pass "run-qemu.sh --cpu sets the guest CPUID directly"
 else
     fail "run-qemu.sh --cpu did not reach the guest" \
-         "$(grep -iE 'Family:|Model:' <<< "$OUT2" | head)"
+         "$(grep -m10 -iE 'Family:|Model:' <<< "$OUT2")"
 fi
 
 # ----------------------------------------------------------------------
@@ -94,7 +96,7 @@ EOF
         pass "guest MIDR_EL1 reflects the fixture's captured MIDR (part 0xd0b)"
     else
         fail "captured MIDR did not reach the aarch64 guest" \
-             "$(grep -iE 'Implementer|Part|MIDR' <<< "$OUTA" | head)"
+             "$(grep -m10 -iE 'Implementer|Part|MIDR' <<< "$OUTA")"
     fi
 else
     echo "SKIP: aarch64 CPU replay (no qemu-system-aarch64 or aa64 sysinfo.efi" \

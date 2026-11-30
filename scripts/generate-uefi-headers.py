@@ -657,6 +657,39 @@ def replace_unknown_types(code: str, known_types: set[str],
     return "\n".join(result)
 
 
+def apply_pointer_members(code: str, name: str,
+                          members: list[str]) -> str:
+    """Turn by-value struct members the spec HTML mis-transcribed into pointers.
+
+    A manifest entry's "pointer_members" names members whose `*` the spec
+    HTML dropped (EFI_TCP4_CONFIG_DATA.ControlOption: the prose says "If
+    set to NULL", the TCP6 twin and EDK2 both declare a pointer). Each
+    named member must appear exactly once BY VALUE; anything else --
+    missing, already a pointer (the spec was fixed: drop the fixup), or
+    ambiguous -- raises, so a stale fixup cannot silently do nothing.
+    """
+    for member in members:
+        pattern = re.compile(
+            rf"^(\s*(?:CONST\s+)?[A-Za-z_]\w*)(\s+)(\*?)({re.escape(member)})"
+            rf"(\s*;)", re.MULTILINE)
+        matches = list(pattern.finditer(code))
+        if len(matches) != 1:
+            raise ValueError(
+                f"{name}: pointer_members '{member}' matched {len(matches)} "
+                f"member declarations (expected exactly 1)")
+        m = matches[0]
+        if m.group(3):
+            raise ValueError(
+                f"{name}: pointer_members '{member}' is already a pointer in "
+                f"the spec -- remove the fixup from the manifest")
+        ws = m.group(2)
+        # Keep the column: the `*` takes one space of the padding.
+        pad = ws[:-1] if len(ws) > 1 else ws
+        code = (code[:m.start()] + f"{m.group(1)}{pad}*{member}{m.group(5)}"
+                + code[m.end():])
+    return code
+
+
 def build_known_types(manifest: dict[str, object]) -> set[str]:
     """Build the set of all type names known from preamble + manifest."""
     known = set(PREAMBLE_TYPES)
@@ -725,6 +758,21 @@ def validate_manifest(manifest: dict[str, object]) -> list[str]:
                     f"{hdr_name}: '{name}' duplicates entry in "
                     f"{all_names[name]}")
             all_names[name] = hdr_name
+            if "pointer_members" in entry:
+                pm = entry["pointer_members"]
+                if kind != "struct":
+                    warnings.append(
+                        f"{hdr_name}: '{name}' pointer_members is only "
+                        f"valid on kind 'struct'")
+                if (not isinstance(pm, list) or not pm
+                        or not all(isinstance(x, str) for x in pm)):
+                    warnings.append(
+                        f"{hdr_name}: '{name}' pointer_members must be a "
+                        f"non-empty list of member names")
+                if not isinstance(entry.get("why"), str) or not entry["why"]:
+                    warnings.append(
+                        f"{hdr_name}: '{name}' pointer_members needs a "
+                        f"'why' string saying where the spec is wrong")
 
     return warnings
 
@@ -1084,8 +1132,20 @@ def check_sources(scan_paths: list[Path], manifest: dict[str, object],
                   extra_header: Path | None = None) -> int:
     """Check source files for UEFI types not covered by the manifest.
 
-    Returns 0 if all types are covered, 1 if there are missing entries.
+    Returns 0 if all types are covered, 1 if there are missing entries, 2 if
+    a scan path is missing or holds no C source -- either would otherwise be
+    scanned as empty and read as "all covered" (gate.check-uefi-manifest).
     """
+    for scan_path in scan_paths:
+        if not scan_path.exists():
+            print(f"generate-uefi-headers: --check {scan_path}: no such file or "
+                  f"directory -- a missing scan path would read as covered")
+            return 2
+        if scan_path.is_dir() and not any(
+                f.suffix in (".c", ".h") for f in scan_path.rglob("*")):
+            print(f"generate-uefi-headers: --check {scan_path}: no .c or .h files "
+                  f"-- nothing would be checked")
+            return 2
     # Build set of all names provided by the manifest + preamble
     provided: set[str] = set(PREAMBLE_TYPES) | set(BUILTIN_UEFI_NAMES)
     # Add all scalar type names
@@ -1192,6 +1252,14 @@ def main() -> int:
               f"({len(gnames)} GUIDs) from {args.guid_names_from}")
         return 0
 
+    # --check reads only the manifest, the extra header and the sources, never
+    # the spec HTML -- which is not in git (deps/ is ignored), so a CI checkout
+    # has none. It runs before the spec is required: gate.check-uefi-manifest
+    # depends on that.
+    if args.check:
+        return check_sources(args.check, load_json5(args.manifest),
+                             args.manifest, args.extra_header)
+
     # Filter to input dirs that exist (PI spec may not be downloaded yet)
     input_dirs = [d for d in args.input if d.is_dir()]
     if not input_dirs:
@@ -1237,16 +1305,16 @@ def main() -> int:
 
     manifest = load_json5(args.manifest)
 
-    if args.check:
-        return check_sources(args.check, manifest, args.manifest,
-                             args.extra_header)
-
     # Validate manifest
     manifest_warnings = validate_manifest(manifest)
     for w in manifest_warnings:
         print(f"  MANIFEST WARNING: {w}")
     if manifest_warnings:
         print()
+    if any("pointer_members" in w for w in manifest_warnings):
+        print("Error: invalid pointer_members fixup in the manifest",
+              file=sys.stderr)
+        return 1
 
     output_dir = args.output
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1336,6 +1404,13 @@ def main() -> int:
             if result:
                 if kind in ("struct", "union"):
                     result = add_struct_tag(result, name)
+                if "pointer_members" in entry:
+                    try:
+                        result = apply_pointer_members(
+                            result, name, entry["pointer_members"])
+                    except ValueError as exc:
+                        print(f"Error: {exc}", file=sys.stderr)
+                        return 1
                 if kind in ("struct", "union", "funcptr"):
                     original = result
                     void_list: list[str] = []

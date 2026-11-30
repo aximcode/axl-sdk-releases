@@ -1,15 +1,15 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=30 local-only=0 guest=none
+# test-meta: arch=both needs= est=13 local-only=0 guest=standard
 # test-meta: builds=sshd-faults
-# guest=none: sshd's fault hooks read fixed fs0:\sshd-fault-* files, and on
-#   a leased guest fs0: is not the test's disk.
 # test-sshd-stuck-qemu.sh -- sshd whose console take-over cannot be undone:
 # what `sshd stop`, `sshd status` and `sshd` say, and that a later stop
 # finishes the job.
 #
 # sshd-t.efi is a TEST build of sshd (goal `sshd-faults`): the driver also
 # links test/integration/sshd-test-hook.c, whose strong test points are armed
-# by files on the boot volume. No shipped sshd links it.
+# by files in the Shell's current directory -- the script's own: fs0:\ booted,
+# the lease's directory pooled -- so the script names them relatively. No
+# shipped sshd links it.
 #
 #   teardown  sshd serves; with the console device's disconnect refused,
 #             `sshd stop` fails (exit 1) and the service is STOPPING:
@@ -53,23 +53,22 @@ STUCK="sshd: stuck - the console take-over could not be undone; 'sshd stop' trie
 # label | the Shell command(s) | the sshd line that must appear | %lasterror%
 STEPS=(
     "START|sshd-t.efi -P stuck-pw|sshd: serving the UEFI Shell on 10.0.2.15 port 22|0x0"
-    "STOP-1|echo x > fs0:\\sshd-fault-disconnect; sshd-t.efi stop|sshd: could not stop the server|0x1"
+    "STOP-1|echo x > sshd-fault-disconnect; sshd-t.efi stop|sshd: could not stop the server|0x1"
     "STATUS-1|sshd-t.efi status|$STUCK|0x5"
-    "STOP-2|del fs0:\\sshd-fault-disconnect; sshd-t.efi stop|sshd: stopped|0x0"
+    "STOP-2|del sshd-fault-disconnect; sshd-t.efi stop|sshd: stopped|0x0"
     "STATUS-2|sshd-t.efi status|sshd: stopped|0x0"
-    "HELD|echo x > fs0:\\sshd-fault-disconnect; echo x > fs0:\\sshd-fault-setup; sshd-t.efi -P stuck-pw|$STUCK|0x1"
+    "HELD|echo x > sshd-fault-disconnect; echo x > sshd-fault-setup; sshd-t.efi -P stuck-pw|$STUCK|0x1"
     "STATUS-3|sshd-t.efi status|$STUCK|0x5"
-    "STOP-3|del fs0:\\sshd-fault-disconnect; del fs0:\\sshd-fault-setup; sshd-t.efi stop|sshd: stopped|0x0"
+    "STOP-3|del sshd-fault-disconnect; del sshd-fault-setup; sshd-t.efi stop|sshd: stopped|0x0"
     "STATUS-4|sshd-t.efi status|sshd: stopped|0x0"
 )
 LABELS=()
 for st in "${STEPS[@]}"; do LABELS+=("${st%%|*}"); done
 LABELS+=(DONE)
 
-{
+stuck_nsh() {
+    local st label cmds c parts
     echo "@echo -off"
-    echo "fs0:"
-    echo "cd \\"
     for st in "${STEPS[@]}"; do
         IFS='|' read -r label cmds _ _ <<< "$st"
         echo "echo SSTK-$label"
@@ -78,11 +77,15 @@ LABELS+=(DONE)
             echo "${c# }"
         done
         echo "echo SSTK-RC=%lasterror%"
-        echo "stall 500000"
+        echo "sleep.efi 0.5"
     done
     echo "echo SSTK-DONE"
-    echo "reset -s"
-} | test_set_startup
+}
+# Generated, so test_use_nsh_text: booted, a startup.nsh runs it from fs0:\
+# and resets; pooled, the agent runs it in the lease's directory. Fed by a
+# process substitution, not a pipe: a pipe would run it in a subshell, and
+# the script it names would be lost to the pooled run.
+test_use_nsh_text test-sshd-stuck-qemu < <(stuck_nsh)
 
 test_build_image
 

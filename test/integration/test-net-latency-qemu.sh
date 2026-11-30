@@ -1,7 +1,11 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=240 local-only=0 builds=net-latency-selftest guest=none
-# guest=none: not converted yet (pool design §6.7 step 8 item 7): a
-#   --background run-qemu.sh guest per measurement.
+# test-meta: arch=both needs= est=50 local-only=0 builds=net-latency-selftest guest=plain_firmware
+# guest=plain_firmware: each measurement is a run-qemu.sh --background run on
+#   the leased guest (restored between runs, not booted). That class keeps the
+#   firmware's own 10 ms tick: the agent's 1 ms tick (every other class's, while
+#   it is in use) would turn the FIRMWARE control and the ready/done periods
+#   into the agent's. Run directly, or under test-net-latency-starved-qemu.sh,
+#   it boots each measurement as before.
 # test-net-latency-qemu.sh -- axl_net_set_latency's round trips, measured:
 # a guest echo server (net-latency-selftest.efi) under each policy, timed
 # from the host by lib/tcp-rtt.py over a forwarded port, in two shapes:
@@ -73,7 +77,7 @@ while [[ $# -gt 0 ]]; do
 done
 declare -A _NATIVE=([X64]=x64 [AARCH64]=aa64)
 NATIVE="${_NATIVE[$TEST_ARCH]:-x64}"
-# thread_run_delays, qemu_real_pid, AXL_STARVE_MAX_MS: qloop's witness, read
+# thread_run_delays, qemu_guest_pid, AXL_STARVE_MAX_MS: qloop's witness, read
 # per thread over a short window.
 # shellcheck source=../../scripts/axl-common.sh
 source "$PROJECT_DIR/scripts/axl-common.sh"
@@ -96,6 +100,12 @@ for _k in "${!_knob_re[@]}"; do
         exit 2
     fi
 done
+# Pinning a LEASED guest's QEMU would outlive the lease: the next test to lease
+# that guest would run on one CPU. Only a booted run may be pinned.
+if [[ -n "${NETLAT_TEST_PIN_CPU:-}" && -n "${AXL_POOL_AGENT:-}" ]]; then
+    echo "net-latency: NETLAT_TEST_PIN_CPU pins the guest's QEMU, and this run holds a lease (AXL_POOL_AGENT): run it booted" >&2
+    exit 2
+fi
 P90_MS="${NETLAT_TEST_P90_MS:-5}"
 STARVE_MAX_MS="${NETLAT_TEST_STARVE_MAX_MS:-$AXL_STARVE_MAX_MS}"
 ONLY="${NETLAT_TEST_ONLY:-}"
@@ -109,7 +119,7 @@ cleanup() {
     for p in "${QPIDS[@]}"; do kill "$p" 2>/dev/null; done
     rm -rf "$WORK"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 PASS=0
 FAIL=0
@@ -132,6 +142,17 @@ timing() {
     return 0
 }
 
+# complete_line <file> <marker>: the first line of <file> (CRs dropped) that
+# starts with <marker> AND has its newline -- empty until then. QEMU writes the
+# guest's serial a byte at a time, as the guest's vCPU sends it, so a read can
+# land between the marker and the rest of its line; on a loaded box a vCPU
+# preempted mid-line made that a window of milliseconds, and a ready or done
+# line read there carried no period ("got none", 2026-11-14). A line counts
+# only once its newline has arrived, so its value is whole when it is read.
+complete_line() {
+    tr -d '\r' 2>/dev/null < "$1" | grep -aozP "(?m)^\Q$2\E[^\n]*(?=\n)" | tr '\0' '\n' | sed -n 1p
+}
+
 # measure <mode> <shape>: boot, time the round trips, collect the guest's
 # lines. Sets READY_PERIOD, DONE_PERIOD, MEDIAN, P90, FIRST (empty on failure)
 # and WAIT, the ms the guest's QEMU waited for a CPU over the round trips
@@ -139,12 +160,16 @@ timing() {
 measure() {
     local mode="$1" shape="$2" log="$WORK/$1-$2.run" nsh="$WORK/$1-$2.nsh"
     READY_PERIOD="" DONE_PERIOD="" MEDIAN="" P90="" FIRST="" WAIT=""
-    printf 'fs0:\\net-latency-selftest.efi %s %s 7777\n' "$mode" "$shape" > "$nsh"
+    # By bare name, not fs0:\ -- on a leased guest fs0: is not the run's disk
+    # (run-qemu.sh boots a script that names it); the Shell's path has the
+    # run's directory pooled and the disk's root booted.
+    printf '@echo -off\nnet-latency-selftest.efi %s %s 7777\n' "$mode" "$shape" > "$nsh"
     timeout 60s "$PROJECT_DIR/scripts/run-qemu.sh" --arch "$TEST_ARCH" --background \
         --timeout 200 --net --hostfwd auto:7777 --nsh "$nsh" \
         "$PREFIX/net-latency-selftest.efi" > "$log" 2>&1
-    local qpid serial port i
+    local qpid gpid serial port i
     qpid=$(grep -oP '^QEMU_PID=\K\d+' "$log")
+    gpid=$(grep -oP '^GUEST_QEMU_PID=\K\d+' "$log")
     serial=$(grep -oP '^SERIAL_LOG=\K.*' "$log")
     port=$(grep -oP '^HOSTFWD_7777=\K\d+' "$log")
     [[ -n "$qpid" ]] && QPIDS+=("$qpid")
@@ -153,15 +178,19 @@ measure() {
         sed 's/^/      /' "$log" | head -8
         return
     fi
+    local line=""
     for i in $(seq 1 600); do
-        grep -aq 'LATENCY-READY\|net-latency-selftest:' "$serial" 2>/dev/null && break
+        line=$(complete_line "$serial" 'LATENCY-READY ')
+        [[ -n "$line" ]] && break
+        grep -aq 'net-latency-selftest:' "$serial" 2>/dev/null && break
         sleep 0.2
     done
-    READY_PERIOD=$(tr -d '\r' < "$serial" | grep -aoP '^LATENCY-READY .* period=\K\d+')
-    # The witness, over exactly the round trips: the REAL qemu (QEMU_PID is
-    # its `timeout` wrapper, whose threads never wait for anything).
+    READY_PERIOD=$(grep -oP '^LATENCY-READY .* period=\K\d+$' <<< "$line")
+    # The witness, over exactly the round trips: the REAL qemu, GUEST_QEMU_PID
+    # (QEMU_PID is a `timeout` wrapper booted, the run's stand-in leased;
+    # neither waits for a CPU).
     local rtt rpid w0="" w1=""
-    if rpid=$(qemu_real_pid "$qpid"); then
+    if rpid=${gpid:-$(qemu_guest_pid "$qpid")} && [[ -n "$rpid" ]]; then
         if [[ -n "${NETLAT_TEST_PIN_CPU:-}" ]] \
            && ! taskset -a -p -c "$NETLAT_TEST_PIN_CPU" "$rpid" > /dev/null; then
             fail "$mode/$shape: QEMU pinned to CPU $NETLAT_TEST_PIN_CPU (NETLAT_TEST_PIN_CPU)"
@@ -175,11 +204,13 @@ measure() {
     MEDIAN=$(grep -oP 'median_ms=\K[0-9.]+' <<< "$rtt")
     P90=$(grep -oP 'p90_ms=\K[0-9.]+' <<< "$rtt")
     FIRST=$(grep -oP 'first_ms=\K[0-9.]+' <<< "$rtt")
+    line=""
     for i in $(seq 1 100); do
-        grep -aq 'LATENCY-DONE' "$serial" 2>/dev/null && break
+        line=$(complete_line "$serial" 'LATENCY-DONE ')
+        [[ -n "$line" ]] && break
         sleep 0.2
     done
-    DONE_PERIOD=$(tr -d '\r' < "$serial" | grep -aoP '^LATENCY-DONE period=\K\d+')
+    DONE_PERIOD=$(grep -oP '^LATENCY-DONE period=\K\d+$' <<< "$line")
     local wfig="cpu_wait=unmeasured"
     [[ -n "$WAIT" ]] && wfig="cpu_wait_ms=$WAIT"
     echo "  $mode/$shape: ready_period=${READY_PERIOD:-?} $rtt done_period=${DONE_PERIOD:-?} $wfig"
@@ -211,8 +242,9 @@ done
 # NETLAT_TEST_ONLY.
 if [[ -z "$ONLY" ]]; then
     {
-        echo 'fs0:\net-latency-selftest.efi exit-arm'
-        echo 'fs0:\net-latency-selftest.efi period'
+        echo '@echo -off'
+        echo 'net-latency-selftest.efi exit-arm'
+        echo 'net-latency-selftest.efi period'
         echo 'stall 300000'
         echo 'echo SHELL-ALIVE'
     } > "$WORK/exit.nsh"
@@ -224,7 +256,7 @@ if [[ -z "$ONLY" ]]; then
         pass "after exit: socket work in a later exit handler leaves no poll timer behind (10 ms, Shell alive)"
     else
         fail "after exit: socket work in a later exit handler leaves no poll timer behind"
-        grep -aE 'EXIT-ARM|PERIOD|SHELL-ALIVE|ERROR|!!!' <<< "$EXIT_OUT" | head -6 | sed 's/^/      /'
+        grep -m6 -aE 'EXIT-ARM|PERIOD|SHELL-ALIVE|ERROR|!!!' <<< "$EXIT_OUT" | sed 's/^/      /'
     fi
 fi
 

@@ -15,7 +15,8 @@
 #           is not a failure -- the guest= tests then miss and boot.
 #
 # Exit: 0 the service answers and has an agent for ARCH (its status line is
-# printed), or auto and it does not ("pool: unavailable (...) -- guest= tests
+# printed, naming the service neutrally: `pool: service <id> on <socket>,
+# agents: ...` -- not the CLI that answered, axlpool or axlvmpool), or auto and it does not ("pool: unavailable (...) -- guest= tests
 # boot"); 2 it does not, asked for (the reason is on stderr).
 set -uo pipefail
 
@@ -33,13 +34,21 @@ refuse() {   # refuse REASON
     exit 2
 }
 
-# 2>&1 on the whole group: a failed `cd` is a reason too, not an empty one.
-if ! status=$( { cd "$project/test/pool" && python3 -m axlpool status --socket "$sock"; } 2>&1); then
-    refuse "$status"
+# axl_pool_cli: the pool's command line, AXL_POOL_CLI honoured.
+# shellcheck source=../../../scripts/axl-common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/axl-common.sh" || exit 2
+
+# 2>&1 on the whole call: a failed `cd` is a reason too, not an empty one.
+if ! status=$(axl_pool_cli -C "$project" status --socket "$sock" 2>&1); then
+    # A client that is not there says so as a pool miss does (the marker is
+    # for lib/pool-or-boot.sh, not a reader): its reason alone.
+    refuse "${status#AXLPOOL-MISS: }"
 fi
+# `<cli>: service <id> on <sock>, ...`: the service, not the CLI's name.
+[[ "$status" =~ ^[A-Za-z0-9_-]+:\ (service\ .*)$ ]] && status="${BASH_REMATCH[1]}"
 # A service with no agent for this arch would miss every lease: every
 # guest= test run twice and the run never pooled. Refused like no service.
 if ! grep -qw "$arch" <<< "${status#*agents:}"; then
     refuse "the service has no agent for $arch ($status)"
 fi
-printf '%s\n' "$status"
+printf 'pool: %s\n' "$status"

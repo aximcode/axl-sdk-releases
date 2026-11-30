@@ -43,7 +43,8 @@ axl9p_split_host_port(
 bool
 axl9p_report_service(
     const char       *label,
-    const AxlService *svc
+    const AxlService *svc,
+    size_t            lines
 )
 {
     const AxlServiceDeploy deploy = { .service = svc };
@@ -53,7 +54,9 @@ axl9p_report_service(
        looks up is the GUID derived from svc->name - so the blob fields a
        launch would need are correctly absent here. */
     running = axl_service_is_running(&deploy);
-    axl_printf("%s: %s\n", label, running ? "running" : "stopped");
+    /* `status`'s own state line and log block: degraded and stopping
+       services say so rather than reading as running. */
+    axl_service_status_print(svc, label, lines);
     return running;
 }
 

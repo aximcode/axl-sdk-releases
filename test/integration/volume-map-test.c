@@ -117,10 +117,11 @@ shell_fsn_for(EFI_SHELL_PROTOCOL *sh, void *device_path)
 }
 
 /* Assert the name<->shell-alias invariant for every mapped volume. Returns the
- * number of volumes that HAD a shell mapping (so the caller can require the
- * setup actually exercised divergence). */
+ * number of volumes that HAD a shell mapping; *diverged is set when some
+ * volume's shell alias is not the "fs<i>" its LocateHandle index i would have
+ * named it -- the setup the index-naming bug is visible in. */
 static int
-assert_invariant(EFI_SHELL_PROTOCOL *sh, const char *phase)
+assert_invariant(EFI_SHELL_PROTOCOL *sh, const char *phase, bool *diverged)
 {
     AxlVolume vols[16];
     size_t    n = 0;
@@ -147,6 +148,11 @@ assert_invariant(EFI_SHELL_PROTOCOL *sh, const char *phase)
                      "%s: vol[%zu] name '%s' == shell alias '%s'",
                      phase, i, vols[i].name, fsn);
         check(axl_strcasecmp(vols[i].name, fsn) == 0, buf);
+        char by_index[16];
+        axl_snprintf(by_index, sizeof(by_index), "fs%zu", i);
+        if (axl_strcasecmp(by_index, fsn) != 0) {
+            *diverged = true;
+        }
         axl_free(fsn);
     }
     return mapped;
@@ -169,9 +175,14 @@ main(int argc, char **argv)
     /* Phase 1 — with the --mount volume present, LocateHandle order diverges
      * from the shell's fsN order, so this catches the index-naming bug. Each
      * mapped volume is asserted inside assert_invariant. */
-    int mapped = assert_invariant(sh, "before");
-    check(mapped >= 2,
-          "at least two volumes have a shell map (divergence is exercised)");
+    bool diverged = false;
+    int mapped = assert_invariant(sh, "before", &diverged);
+    check(mapped >= 2, "at least two volumes have a shell map");
+    /* Without it every name above matches by coincidence, the bug included:
+     * the run proves nothing (aa64's machines, booted or leased, number
+     * their volumes in LocateHandle order). */
+    check(diverged, "the LocateHandle order and the shell's fsN order diverge "
+                    "(index naming would be seen)");
 
     size_t n_before = 0;
     axl_volume_enumerate(NULL, 0, &n_before);
@@ -191,7 +202,8 @@ main(int argc, char **argv)
          * exact trigger in the report). assert_invariant re-checks each mapped
          * volume; the ramdisk itself is unmapped until the shell remaps on its
          * next command, so it falls back to a positional name and is skipped. */
-        assert_invariant(sh, "after");
+        bool after_diverged = false;
+        assert_invariant(sh, "after", &after_diverged);
     } else {
         /* Ramdisk creation needs EFI_RAM_DISK_PROTOCOL; if the firmware lacks
          * it and the embedded RamDiskDxe won't load, skip the mkrd half rather
@@ -201,8 +213,7 @@ main(int argc, char **argv)
 
 done:
     axl_printf("volume-map-test: %d passed, %d failed\n", g_pass, g_fail);
-    /* Power off so the QEMU harness exits promptly instead of idling to its
-     * timeout (serial output above is already flushed synchronously). */
-    axl_reset(AXL_RESET_SHUTDOWN);
+    /* No power-off: a booted run-qemu.sh app run ends with its own
+     * `reset -s`, and on a leased guest a shutdown would end the guest. */
     return g_fail == 0 ? 0 : 1;
 }

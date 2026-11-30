@@ -29,6 +29,8 @@
 #
 # Usage: ./test/integration/test-lsusb-qemu.sh [X64|AARCH64|both]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,7 +50,7 @@ esac
 
 TMP="$(mktemp -d)"
 # LSUSB_KEEP_LOGS=DIR keeps every boot's serial log for a post-mortem.
-trap 'if [[ -n "${LSUSB_KEEP_LOGS:-}" ]]; then mkdir -p "$LSUSB_KEEP_LOGS"; cp "$TMP"/*.log "$LSUSB_KEEP_LOGS"/ 2>/dev/null || true; fi; rm -rf "$TMP"' EXIT
+axl_trap_exit 'if [[ -n "${LSUSB_KEEP_LOGS:-}" ]]; then mkdir -p "$LSUSB_KEEP_LOGS"; cp "$TMP"/*.log "$LSUSB_KEEP_LOGS"/ 2>/dev/null || true; fi; rm -rf "$TMP"'
 
 # A blank (no filesystem) backing image for usb-storage.
 STICK="$TMP/stick.img"

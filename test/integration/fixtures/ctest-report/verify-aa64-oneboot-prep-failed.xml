@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)"
+	tests="2"
+	failures="1"
+	disabled="0"
+	skipped="1"
+	hostname=""
+	time="0"
+	timestamp="2026-11-14T01:58:17"
+	>
+	<testcase name="integration.prep" classname="integration.prep" time="0.00148899" status="fail">
+		<failure message="Failed"/>
+		<properties>
+			<property name="cmake_labels" value="prep"/>
+		</properties>
+		<system-out>pre-building once (ARCH=aa64 all)...
+suite-prep.sh: line 9: syntax error
+
+</system-out>
+	</testcase>
+	<testcase name="unit.one-boot" classname="unit.one-boot" time="0" status="notrun">
+		<skipped message="Fixture dependency failed"/>
+		<properties>
+			<property name="cmake_labels" value="arch:x64;unit-boot"/>
+		</properties>
+		<system-out>Failed test dependencies: integration.prep</system-out>
+	</testcase>
+</testsuite>

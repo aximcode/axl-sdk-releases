@@ -267,20 +267,30 @@ beyond the initial-rsp/entry setup.
 
 ### Where it stands
 
-Eight commits on `origin/main`, unpaused, tree clean:
+**Paused since 2026-04-24.** The tests below are in the
+integration suite (`run-integration.sh --list`), so a full suite
+run still exercises the POC (x64). Later commits only kept it
+building through library changes (the CMake port, the JSON flag
+space, `axl_tcp_close`'s teardown mode). None of them changed
+the kernel's behavior.
+
+The landing commits, all on `origin/main`:
 
 | Commit | Scope |
 |---|---|
-| `613bb7e` | `docs: add AXL-Kernel-Design.md` |
-| `01cfce5` | K1+K2 — coroutines working on UEFI |
-| `6823352` | Axlk\* types, document PCB, fix idle busy-spin |
-| `4eae073` | K3 — fd table, TCP syscalls, AxlLoop |
-| `4cf981d` | K6 — HwInfo port passes the go/no-go gate |
-| `3d31814` | K5 — AARCH64 support, all tests green on aa64 |
-| `f5c233d` | 2nd SoftBMC port — BootConfig reads UEFI NVRAM |
-| `(this)`  | 3rd SoftBMC port — ReqLog (RAM-resident ring buffer) |
+| `2a7d4c5c` | `docs: add AXL-Kernel-Design.md` |
+| `e456f8f2` | K1+K2 — coroutines working on UEFI |
+| `eebfb04f` | Axlk\* types, document PCB, fix idle busy-spin |
+| `ae5ed46b` | K3 — fd table, TCP syscalls, AxlLoop |
+| `542c6373` | K6 — HwInfo port passes the go/no-go gate |
+| `f8f67cb1` | K5 — AARCH64 support, all tests green on aa64 |
+| `68982e45` | 2nd SoftBMC port — BootConfig reads UEFI NVRAM |
+| `4d9b42ba` | 3rd SoftBMC port — ReqLog (RAM-resident ring buffer) |
+| `e2e7a172` | `axlk_waitpid(WNOHANG)` — lift the sequential connection cap |
+| `0a42d9d8` | design doc moved into `experiments/axl-kernel/` + Phase K10 |
 
-All integration tests pass on both X64 and AARCH64:
+All integration tests passed on both X64 and AARCH64 at the pause
+(the suite runs them on x64 only; aa64 is by hand, below):
 - `test-kernel-poc.sh` — K1+K2 ping-pong + spawn/wait stress + canary (5/5)
 - `test-axlk-echo.sh` — K3 fork-per-connection echo (7/7)
 - `test-axlk-hwinfo.sh` — K6 HwInfo port (all endpoints)
@@ -330,8 +340,13 @@ Remaining options are all "extend a validated design":
    (K6 HwInfo, NVRAM, RAM ring) plus all named exit criteria.
    This is the recommendation — every remaining phase adds
    *features* to a validated design.
-2. **K4 — signals + pipes.** Next natural primitive. Unblocks
-   SIGINT-to-group and shell-style pipelines.
+2. **K4 — `axl_poll`, signals + pipes.** Next natural primitive.
+   `axl_poll` (one process waiting on several fds at once) is the
+   owner's stated reason to resume (2026-11-16, programming
+   model). The design doc's K4 section has the two gaps it must
+   close: a PCB holds only one in-flight syscall, and the TCP
+   syscalls are completion-based, not readiness-based. Signals and
+   pipes unblock SIGINT-to-group and shell-style pipelines.
 3. **POST + request-body parsing.** Small, unblocks mutation
    endpoints (set BootNext, etc.).
 4. **Concurrent-client stress, crash scenarios, 100-client flood.**

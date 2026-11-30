@@ -121,6 +121,9 @@ struct AxlLoop {
      * cannot win every iteration and starve the ones after it. Per loop,
      * not global: loops nest (axl_loop_iterate_until, sync wrappers). */
     size_t          wait_rotor;
+    /* A wait failure no source accounts for has been reported (see
+     * wait_drop_invalid in axl-loop.c): once per loop, not once per pass. */
+    bool            wait_fault_reported;
     AxlEventHandle  break_event;
     AxlEventHandle  poll_timer;
     /* ConIn->WaitForKey, captured at loop creation. Always added to the
@@ -228,6 +231,12 @@ bool _axl_loop_in_callback(void);
 /// registered; this is how a test sees which loop actually holds it.
 /// Forward-declared by the test, which cannot include this header.
 bool _axl_loop_has_source(const AxlLoop *loop, AxlSourceId id);
+
+/* Test seams: replace the console key event / Shell break event a loop
+   captured at creation (AxlTestLoop's stale-wait-event test; the live ones
+   belong to the firmware and cannot be closed under a test). */
+void _axl_loop_set_keypress_event(AxlLoop *loop, AxlEventHandle event);
+void _axl_loop_set_break_event(AxlLoop *loop, AxlEventHandle event);
 
 /// Run every driver-attached loop's tick at most every @p tick_us
 /// microseconds (0: back to each loop's attached interval), and attach new

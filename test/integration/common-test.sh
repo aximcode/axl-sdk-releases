@@ -47,7 +47,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/test-cache.sh"
 axl_timing_now _TM_T0
 _TM_FIRST="" _TM_LAST_END=0 _TM_GUEST_US=0 _TM_BOOT_US=0
 _TM_BOOTED=0 _TM_POOLED=0 _TM_DONE=0 _TM_N=0 _TM_CUR=""
-_TM_KIND=() _TM_VIA=() _TM_START=() _TM_OWNER=() _TM_WATCH=() _TM_WPID=() _TM_LOG=() _TM_PID=()
+_TM_KIND=() _TM_VIA=() _TM_START=() _TM_OWNER=() _TM_WATCH=() _TM_WPID=() _TM_LOG=() _TM_LOGBASE=() _TM_PID=()
 # Run directly from a terminal, the lines reach it -- this script's and its
 # children's (run-qemu.sh's), which otherwise write to a terminal or to this
 # file only, never into a captured stderr.
@@ -61,20 +61,44 @@ _tm_begin() {
     _TM_N=$(( i + 1 ))
     axl_timing_now now
     _TM_KIND[i]=$1 _TM_VIA[i]=$2 _TM_START[i]=$now _TM_OWNER[i]=$BASHPID
-    _TM_WATCH[i]="" _TM_WPID[i]="" _TM_LOG[i]="" _TM_PID[i]=""
+    _TM_WATCH[i]="" _TM_WPID[i]="" _TM_LOG[i]="" _TM_LOGBASE[i]="" _TM_PID[i]=""
     [[ -n "$_TM_FIRST" ]] || _TM_FIRST=$now
     _TM_CUR=$i
 }
 
-# _tm_ts_boot VAR LOG -- the boot reading from a `ts -s`-stamped log: the
-# stamp on the banner's line, which counts from the guest's launch. Empty
-# when the banner is absent.
+# A booted foreground run's log is stamped `ts '[%.s]'` -- seconds since the
+# epoch -- while the guest runs, and rebased to its launch (_tm_rebase) once
+# it has ended. Not `ts -s`: that counts from ts's own start, and perl's
+# start lags QEMU's -- 15 ms idle, 50-85 ms on a loaded host -- so every
+# stamp, and the boot reading taken from one, came out short by it. Nothing
+# in between: a filter after ts must pass each line on at once (the boot
+# bound's watcher reads the log live), and mawk reading a pipe holds lines
+# until its buffer fills.
+#
+# _tm_rebase LOG US: LOG's "[<epoch seconds>] " stamps as seconds since US
+# (microseconds since the epoch), in place.
+_tm_rebase() {
+    awk -v t0="$2" '{
+        if (match($0, /^\[[0-9]+\.[0-9]+\]/)) {
+            v = substr($0, 2, RLENGTH - 2) - t0 / 1000000
+            if (v < 0) v = 0
+            $0 = sprintf("[%.6f]", v) substr($0, RLENGTH + 1)
+        }
+        print
+    }' "$1" > "$1.rebase" && mv -f "$1.rebase" "$1"
+}
+
+# _tm_ts_boot VAR LOG BASE -- the boot reading from a stamped log: the stamp
+# on the banner's line, from the guest's launch -- BASE (us since the epoch)
+# taken off a stamp not yet rebased (a run a signal ended). Empty when the
+# banner is absent.
 _tm_ts_boot() {
     local l frac v=""
     l=$(grep -m1 -a -- "$AXL_TIMING_BOOT_MARK" "$2" 2>/dev/null) || l=""
     if [[ "$l" =~ ^\[([0-9]+)\.([0-9]+)\] ]]; then
         frac="${BASH_REMATCH[2]}000000"
         v=$(( 10#${BASH_REMATCH[1]} * 1000000 + 10#${frac:0:6} ))
+        [[ -n "${3:-}" ]] && (( v >= $3 )) && v=$(( v - $3 ))
     fi
     printf -v "$1" '%s' "$v"
 }
@@ -96,7 +120,7 @@ _tm_close() {
         axl_timing_read b "${_TM_WATCH[i]}.boot"
         [[ -n "$b" ]] && boot=$(( b - _TM_START[i] ))
     elif [[ -n "${_TM_LOG[i]}" ]]; then
-        _tm_ts_boot boot "${_TM_LOG[i]}"
+        _tm_ts_boot boot "${_TM_LOG[i]}" "${_TM_LOGBASE[i]}"
     fi
     span=$(( end - _TM_START[i] ))
     (( span < 0 )) && span=0
@@ -194,19 +218,22 @@ test_timing_end() {
 }
 
 # ---------------------------------------------------------------------------
-# Pooled mode (docs/AXL-Test-Guest-Pool-Design.md §6). Under `axlpool run`
+# Pooled mode (docs/AXL-Test-Guest-Pool-Design.md §6). Under `axlvmpool lease`
 # (AXL_POOL_AGENT set) a test does not boot: it runs its checked-in
 # <TestName>.nsh on a leased, already-booted guest through the guest's agent.
 # The same test runs unchanged without a pool, booting as it always did --
 # test_use_nsh, test_build_image and test_run_foreground do the right thing
-# in both. What a pooled guest CANNOT give a test -- another NIC, a device,
-# typed input -- refuses loudly here (_test_unpooled) rather than being
-# silently skipped: such a test must not declare a guest class.
+# in both. What a pooled guest CANNOT give a test -- another NIC, a device
+# -- refuses loudly here (_test_unpooled) rather than being silently
+# skipped: such a test must not declare a guest class. Typed input IS
+# served (test_enable_stdin): the lease's serial input, with the console
+# handed to a Shell (_test_run_pooled_console).
 # ---------------------------------------------------------------------------
 
 # The guest's QEMU command line, built by test_build_qemu_cmd. Declared so a
 # check of it under `set -u` holds before (or without) that call.
 TEST_QEMU_CMD=()
+TEST_QEMU_NAMED=()   # what launches it under the test's name (test_setup)
 TEST_POOL_FWDS=()   # test_add_port_forward's pairs on a pooled guest (HOST:GUEST)
 # The file holding the firmware's DEBUG output (ASSERTs included) for the last
 # run -- an AARCH64 guest's debug UART, an X64 guest's 0x402 debugcon
@@ -218,12 +245,38 @@ TEST_POOL_FWDS=()   # test_add_port_forward's pairs on a pooled guest (HOST:GUES
 TEST_FW_DEBUG_LOG=""
 
 _test_pooled() {
-    [[ -n "${AXL_POOL_AGENT:-}" ]]
+    axl_in_lease
+}
+
+# _test_smp: the vCPUs the test asked for (TEST_SMP, a positive integer;
+# unset is QEMU's default, one). Anything else is refused, not read as one.
+_test_smp() {
+    local n="${TEST_SMP:-1}"
+    if [[ ! "$n" =~ ^[1-9][0-9]*$ ]]; then
+        echo "  FAIL: $(basename "$0"): TEST_SMP='$n' is not a vCPU count" >&2
+        exit 1
+    fi
+    echo "$n"
+}
+
+# _test_pool_class_smp: the vCPUs of the leased class's guest -- the N of a
+# `--qemu-arg -smp --qemu-arg N` in its arguments (AXL_POOL_CLASS_ARGS, one
+# per line, as test/pool/classes.toml writes -smp), else one.
+_test_pool_class_smp() {
+    local -a a=()
+    local i n=1
+    [[ -n "${AXL_POOL_CLASS_ARGS:-}" ]] && mapfile -t a <<< "$AXL_POOL_CLASS_ARGS"
+    for (( i = 0; i + 3 < ${#a[@]}; i++ )); do
+        if [[ "${a[i]}" == --qemu-arg && "${a[i+1]}" == -smp && "${a[i+2]}" == --qemu-arg ]]; then
+            n="${a[i+3]%%,*}"
+        fi
+    done
+    echo "$n"
 }
 
 # A POOL failure inside a pooled test: not the test's verdict. Marked
-# exactly as the wrapper marks its own (POOL_MISS_MARKER in axlpool/
-# service.py) so run-integration.sh reruns the test booted, and exit 77.
+# exactly as the lease client marks its own (`AXLPOOL-MISS: `, the pool's
+# contract) so run-integration.sh reruns the test booted, and exit 77.
 _test_pool_miss() {   # _test_pool_miss REASON
     echo "  pool: $1" >&2
     echo "AXLPOOL-MISS: $(basename "$0"): $1" >&2
@@ -238,12 +291,35 @@ _test_unpooled() {   # _test_unpooled WHAT -- refuse WHAT on a pooled guest
     fi
 }
 
-# One Shell line through the leased guest's agent (axlpool exec): its output
-# on stdout, its exit 0 / 1 (failed) / 124 (timed out) / 77 (pool failure).
+# _test_pool_exec_reason FILE -- why a pooled exec exited 77, for its miss
+# line: the client's own `<client> exec: ...` line in FILE (the default
+# axlvmpool's, or a knob's), else "exit 77".
+_test_pool_exec_reason() {
+    grep -m1 -E '^[A-Za-z0-9_.-]+ exec:' "$1" 2>/dev/null || echo 'exit 77'
+}
+
+# One Shell line through the leased guest's agent (the client's exec): its
+# output on stdout, its exit 0 / 1 (failed) / 124 (timed out) / 77 (pool
+# failure).
 _test_pool_exec() {   # _test_pool_exec TIMEOUT LINE [--console]
-    # exec: python IS the subshell, so a signal to it (a background run's
+    # exec: the client IS the subshell, so a signal to it (a background run's
     # cleanup) reaches the client, not a shell that would leave it running.
-    (cd "$PROJECT_DIR/test/pool" && exec python3 -m axlpool exec --timeout "$1" ${3:-} -- "$2")
+    (axl_pool_cli_exec -C "$PROJECT_DIR" exec --timeout "$1" ${3:-} -- "$2")
+}
+# `axlvmpool console ARGS` / `axlvmpool type ARGS` on the leased guest, run to
+# completion (scripts/axl-common.sh axl_pool_cli: AXL_POOL_CLI replaces it).
+_test_pool_console() {
+    (axl_pool_cli_exec -C "$PROJECT_DIR" console "$@")
+}
+_test_pool_type() {
+    (axl_pool_cli_exec -C "$PROJECT_DIR" type "$@")
+}
+# _test_pool_console_watch OFF -- the hand-over watched from serial offset
+# OFF until the script's end marker, in the BACKGROUND into the run's
+# exec.out: exec'd, so $! (TEST_POOL_BG_PID) is the client itself.
+_test_pool_console_watch() {
+    axl_pool_cli_exec -C "$PROJECT_DIR" console --watch --since "$1" \
+        --until "$TEST_POOL_NO_SCRIPT" --timeout 86400 > "$TEST_TMPDIR/exec.out" 2>&1 &
 }
 
 # The leased guest back to its clean snapshot, the lease kept (axlpool
@@ -252,6 +328,10 @@ _test_pool_exec() {   # _test_pool_exec TIMEOUT LINE [--console]
 # run, the console streamed from here on.
 TEST_POOL_FRESH=""   # restored since the last run (test_build_image did it)
 _test_pool_restore_fresh() {
+    # The stick first, by this test, as it attached it: the pool's restore
+    # removes what a lease added too, but the harness's own record
+    # (TEST_POOL_DISK2_ON/_NODE) must agree with the guest's devices.
+    _test_pool_disk2_detach
     _test_pool_restore || _test_pool_miss "could not restore the guest after an earlier run (exit $?)"
     # The pool's restore drops every host forward but the agent's (pool.py
     # restore): the next run adds its own again.
@@ -259,12 +339,108 @@ _test_pool_restore_fresh() {
     TEST_POOL_SERIAL_OFFSET=$(stat -c %s "$AXL_POOL_SERIAL" 2>/dev/null || echo 0)
     TEST_POOL_FRESH=1
 }
-_test_pool_restore() {
-    if [[ -n "${AXL_POOL_CLI:-}" ]]; then
-        "$AXL_POOL_CLI" restore > /dev/null 2>&1
-    else
-        (cd "$PROJECT_DIR/test/pool" && exec python3 -m axlpool restore) > /dev/null 2>&1
+# TEST_DISK2 on a lease: the image hot-plugged as a USB stick on the
+# standard machine's xHCI (axl_usb0), as a boot attaches it, once per fresh
+# guest. Then `map -u`, which maps the new volume and keeps every existing
+# one: `map -r` renumbers, and the lease's own share (AXL_POOL_GUEST_DIR)
+# moved from fs1: to fs2: under it. The guest finds the stick's volume itself
+# (a marker file the test stages on it): its number is not the boot's.
+TEST_POOL_DISK2_ON=""      # the stick's device is attached
+TEST_POOL_DISK2_NODE=""    # its block node exists (it can outlive a refused device_add)
+_test_pool_disk2_attach() {
+    local out
+    [[ -n "${TEST_DISK2:-}" && -z "$TEST_POOL_DISK2_ON" ]] || return 0
+    [[ -f "$TEST_DISK2" ]] || { echo "  FAIL: $(basename "$0"): no TEST_DISK2 image $TEST_DISK2" >&2; exit 1; }
+    # Interpolated into JSON below: only what a path made by this harness is.
+    [[ "$TEST_DISK2" =~ ^/[A-Za-z0-9._/+-]+$ ]] \
+        || _test_pool_miss "TEST_DISK2 path [$TEST_DISK2] is not one QMP JSON can carry unquoted"
+    if [[ -z "$TEST_POOL_DISK2_NODE" ]]; then
+        out=$(_test_pool_qmp "$AXL_POOL_QMP" blockdev-add \
+                  "{\"driver\": \"raw\", \"node-name\": \"axl_lease_disk2\", \"file\": {\"driver\": \"file\", \"filename\": \"$TEST_DISK2\"}}" 2>&1) \
+            || _test_pool_miss "the lease could not open TEST_DISK2 (blockdev-add): $out"
+        TEST_POOL_DISK2_NODE=1
     fi
+    out=$(_test_pool_qmp "$AXL_POOL_QMP" device_add \
+              '{"driver": "usb-storage", "id": "axl_lease_disk2_dev", "drive": "axl_lease_disk2", "bus": "axl_usb0.0"}' 2>&1) \
+        || _test_pool_miss "the lease could not hot-plug TEST_DISK2 (device_add): $out"
+    TEST_POOL_DISK2_ON=1
+    _test_pool_exec 30 "map -u" > /dev/null \
+        || _test_pool_miss "map -u after hot-plugging TEST_DISK2 failed"
+}
+# _test_pool_disk2_detach: the stick unplugged and its node closed, so the
+# host may read the image; nothing when neither is there. device_del of a
+# USB device is QEMU's own (no guest to wait on); the wait bounds the event,
+# and a QEMU that cannot answer is a failure, never read as "gone".
+_test_pool_disk2_detach() {
+    local i out gone=""
+    if [[ -n "$TEST_POOL_DISK2_ON" ]]; then
+        _test_pool_qmp "$AXL_POOL_QMP" device_del '{"id": "axl_lease_disk2_dev"}' > /dev/null 2>&1 || true
+        for i in $(seq 1 50); do
+            out=$(_test_pool_qmp "$AXL_POOL_QMP" qom-list '{"path": "/machine/peripheral"}' 2>&1) || break
+            [[ "$out" == *'"axl_lease_disk2_dev"'* ]] || { gone=1; break; }
+            sleep 0.1
+        done
+        if [[ -z "$gone" ]]; then
+            echo "  FAIL: $(basename "$0"): TEST_DISK2's stick did not leave the lease: $out" >&2
+            exit 1
+        fi
+        TEST_POOL_DISK2_ON=""
+    fi
+    if [[ -n "$TEST_POOL_DISK2_NODE" ]]; then
+        # The node stays "in use" for ~50 ms after its device has gone
+        # (measured, both arches): retried within the same bound.
+        for i in $(seq 1 50); do
+            out=$(_test_pool_qmp "$AXL_POOL_QMP" blockdev-del '{"node-name": "axl_lease_disk2"}' 2>&1) \
+                && { TEST_POOL_DISK2_NODE=""; break; }
+            sleep 0.1
+        done
+        if [[ -n "$TEST_POOL_DISK2_NODE" ]]; then
+            echo "  FAIL: $(basename "$0"): could not close TEST_DISK2 on the lease: $out" >&2
+            exit 1
+        fi
+    fi
+}
+
+# test_release_disk2: after it, TEST_DISK2 may be read on the host (mtools):
+# booted, the guest is stopped (the image is its disk until then); pooled,
+# the stick is unplugged -- whatever the guest still runs no longer reaches
+# it. Neither flushes the guest's FAT cache: what it had not written is not
+# there, as when a machine loses power.
+test_release_disk2() {
+    if _test_pooled; then
+        _test_pool_disk2_detach
+        return
+    fi
+    if [[ -n "${TEST_QEMU_PID:-}" && "$TEST_QEMU_PID" != 0 ]]; then
+        kill "$TEST_QEMU_PID" 2>/dev/null || true
+        wait "$TEST_QEMU_PID" 2>/dev/null || true
+        TEST_QEMU_PID=0
+    fi
+}
+
+# _test_pool_bg_live_check: a pooled `scripts/run-qemu.sh --background` run of
+# this test still holds the leased guest (the lease's live-run marker,
+# axl_pool_bg_live_pid): restoring the guest, or running on it, would end
+# that run under the test. The test's FAIL, said -- it ends that run first
+# (kill its QEMU_PID=) -- never a silent restore.
+_test_pool_bg_live_check() {
+    local live
+    if live=$(axl_pool_bg_live_wait 5); then   # a run just ended is let finish
+        # What it is doing: the processes under it (its stand-in, socket,
+        # a `type` in flight), named.
+        local doing
+        # (`ps --ppid` exits 1 when it selects nothing: under pipefail and
+        # set -e that would end the test before its FAIL line.)
+        doing=$(ps -o args= --ppid "$live" 2>/dev/null | cut -c1-80 | paste -sd ';' -) || true
+        echo "  FAIL: $(basename "$0"): a pooled scripts/run-qemu.sh --background run still holds" \
+             "the leased guest -- its owner, pid $live, running: ${doing:-nothing (ending)};" \
+             "end it (kill its QEMU_PID=) before a test_run_* run" >&2
+        exit 1
+    fi
+}
+_test_pool_restore() {
+    _test_pool_bg_live_check
+    axl_pool_cli -C "$PROJECT_DIR" restore > /dev/null 2>&1
 }
 # Where this test's console stream starts: the lease's start, or the restore
 # _test_pool_enter made after a pooled run-qemu.sh run.
@@ -412,7 +588,7 @@ test_parse_args() {
 # of its wait after the limit.
 #
 # So INT and TERM report the kill and then END the script through
-# axl_die_by_signal (scripts/axl-common.sh): it runs the EXIT trap -- the
+# axl_die_by_signal (scripts/axl-trap.sh): it runs the EXIT trap -- the
 # test's cleanup -- itself, once, and then dies by the signal. It has to run
 # it itself. This handler's first version re-raised the signal and trusted
 # bash to run the EXIT trap on the way out, and for a signal trapped before
@@ -422,12 +598,16 @@ test_parse_args() {
 #
 # Installed HERE, at source time, so every test that sources this file gets it
 # -- including one that later replaces the EXIT trap with its own cleanup:
-# traps are per signal, so `trap X EXIT` leaves INT and TERM alone, and the
-# handler reads whatever the EXIT trap is when the signal arrives. What
-# defeats it is a test trapping INT or TERM itself: install your cleanup with
-# `trap X EXIT` and let these two handlers call it.
+# traps are per signal, so replacing the EXIT trap leaves INT and TERM alone,
+# and the handler reads whatever the EXIT trap is when the signal arrives.
+# What defeats it is a test trapping INT or TERM itself: install your cleanup
+# with `axl_trap_exit X` and let these two handlers call it. axl_trap_exit,
+# never a bare `trap X EXIT`: a child the test forks keeps a bare EXIT trap
+# until it resets its traps, and a signal in that window runs X in the child
+# (axl-trap.sh, "THE EXIT TRAP IS ITS SETTER'S ALONE"). gate.check-exit-trap
+# fails a bare one.
 #
-# run-integration.sh exports AXL_TEST_TIMEOUT, its per-test limit, so the
+# The CTest registration sets AXL_TEST_TIMEOUT, the per-test limit, so the
 # message can name it -- and can tell a TERM at that limit from one that
 # arrived early, which the limit did not send. $SECONDS is this shell's age;
 # `timeout` starts it at once, so at the limit it reads the limit or one less.
@@ -437,7 +617,7 @@ test_parse_args() {
 _test_killed() {
     local sig="$1" limit="${AXL_TEST_TIMEOUT:-}" name
     # No $(basename): a subshell here is killed by a repeat of the signal
-    # (axl_die_by_signal, scripts/axl-common.sh), which has not yet ignored it.
+    # (axl_die_by_signal, scripts/axl-trap.sh), which has not yet ignored it.
     name=${0##*/}
     echo ""
     if [[ "$sig" == TERM && "$limit" =~ ^[0-9]+$ \
@@ -493,6 +673,12 @@ test_setup() {
     TEST_QEMU_BIN=$(find_qemu "$TEST_ARCH") || { echo "QEMU not found for $TEST_ARCH"; exit 1; }
     QEMU_DIR="$(dirname "$TEST_QEMU_BIN")"
     export QEMU_DIR
+    # Its guests' QEMU shows this test's name (qemu-x64/<test>: ps, top -c),
+    # its own run-qemu.sh calls too, which read it from the environment.
+    # This test's own name, never an outer test's (a test run from inside
+    # another inherits its environment).
+    export AXL_QEMU_NAME="$(basename "$0" .sh)"
+    mapfile -d '' -t TEST_QEMU_NAMED < <(axl_qemu_named "$TEST_ARCH")
     find_firmware "$TEST_ARCH" || { echo "Firmware not found for $TEST_ARCH"; exit 1; }
     # Truncation happens in run-integration.sh's run_one, NOT here: several
     # tests call test_setup more than once (test-sd-sibling drives three
@@ -518,7 +704,11 @@ test_setup() {
     # the INT/TERM handlers above report the kill, run this EXIT trap
     # themselves, and end the script. Trapping TERM here as well is what made
     # a killed test resume after its cleanup -- see _test_killed.
-    trap 'test_cleanup' EXIT
+    # axl_trap_exit, not a bare trap: a child forked in the window before it
+    # resets its traps runs an inherited EXIT trap on a signal, and this one
+    # would kill the test's guest and remove its staging from inside the
+    # child (the run-qemu.sh TMPDIR race, axl_trap_exit in axl-trap.sh).
+    axl_trap_exit 'test_cleanup'
 
     if _test_pooled && [[ "${AXL_POOL_ARCH:-}" != "$TEST_ARCH" ]]; then
         _test_pool_miss "leased an ${AXL_POOL_ARCH:-?} guest for a $TEST_ARCH test"
@@ -530,6 +720,15 @@ test_cleanup() {
     local _exit_rc=$?
     # The TIMING summary first: before anything below can hang.
     _tm_finish
+    # A foreground boot in flight when a signal ended the test (the runner's
+    # limit, an outer `timeout`): what its guest was doing, for how long, and
+    # how its console ended. In a subshell: nothing in it may cut the cleanup
+    # below short.
+    if [[ -n "$TEST_FG_LIVE" ]]; then
+        axl_phase_unwatch "$TEST_PHASE_WPID"
+        (axl_guest_signal_diag "$(basename "$0")" "$_exit_rc" "$TEST_LOG" "$TEST_TMPDIR" \
+            "$TEST_FG_LAUNCH_US" "$TEST_FG_BOOT_S" "boot bound" "$TEST_FG_RUN_S" "run limit") || true
+    fi
     _test_report_curl_errors "$_exit_rc"
     # A pooled run killed mid-exec, or a background one ending: its exec
     # client (whose guest-side program keeps running until the release
@@ -538,6 +737,15 @@ test_cleanup() {
         test_guest_stop
     fi
     _test_pooled && _test_pool_dump_del
+    # A network hold a failed run left on the guest (test_net_hold_start).
+    test_net_hold_stop
+    # A stick a failed run left attached: unplugged here, by the test that
+    # attached it. The pool's release removes leftovers too, but only a
+    # service that runs that code (a SIGKILL never reaches this line). In a
+    # subshell: a failure here is reported, but cannot change the exit status.
+    if _test_pooled; then
+        (_test_pool_disk2_detach) || true
+    fi
     if [[ -n "${TEST_SCHED_PID:-}" ]]; then
         kill "$TEST_SCHED_PID" 2>/dev/null || true
         wait "$TEST_SCHED_PID" 2>/dev/null || true
@@ -706,28 +914,93 @@ test_use_nsh() {
     fi
 }
 
-# test_use_nsh_text NAME -- as test_use_nsh, for a script this test GENERATES
-# (stdin) rather than checks in: test-axl.sh's list of binaries depends on
-# TEST_APPS_ONLY. Written to the staging dir as NAME.nsh; booting, a
-# startup.nsh runs it from fs0:\ and then `reset -s`; pooled, the agent runs
-# it from the lease's share directory. What generated it -- the test's own
-# script, or a lib/*.sh it sources (lib/ssh-hostile-lib.sh's hostile_boot) --
-# is already a cache input (lib/test-cache.sh hashes every lib/*.sh).
+# test_use_nsh_text [--keep-up] NAME -- as test_use_nsh, for a script this
+# test GENERATES (stdin) rather than checks in: test-axl.sh's list of
+# binaries depends on TEST_APPS_ONLY. Written to the staging dir as NAME.nsh;
+# booting, a startup.nsh runs it from fs0:\ and then `reset -s` (with
+# --keep-up, as test_use_nsh's, the Shell's prompt instead); pooled, the
+# agent runs it from the lease's share directory. What generated it -- the
+# test's own script, or a lib/*.sh it sources (lib/ssh-hostile-lib.sh's
+# hostile_boot) -- is already a cache input (lib/test-cache.sh hashes every
+# lib/*.sh).
 test_use_nsh_text() {
+    local end=$'reset -s\n'
+    if [[ "${1:-}" == --keep-up ]]; then
+        end=""
+        shift
+    fi
     TEST_NSH="$1.nsh"
     TEST_NSH_LINE="$TEST_NSH"
     mkdir -p "$TEST_STAGING"
     cat > "$TEST_STAGING/$TEST_NSH"
     if ! _test_pooled; then
-        printf '@echo -off\nfs0:\ncd \\\n%s\nreset -s\n' "$TEST_NSH_LINE" > "$TEST_STAGING/startup.nsh"
+        printf '@echo -off\nfs0:\ncd \\\n%s\n%s' "$TEST_NSH_LINE" "$end" > "$TEST_STAGING/startup.nsh"
     fi
+}
+
+# ---------------------------------------------------------------------------
+# Reading back what the guest wrote to its disk
+# ---------------------------------------------------------------------------
+
+# test_guest_fetch GUEST_PATH HOST_DEST -- copy a file the guest wrote to its
+# disk back to the host; non-zero when there is none. GUEST_PATH is relative
+# to the disk's root, with `/` separators (`fix/spd/0x50.bin`). Booted, the
+# disk is the FAT image ($TEST_DISK, read with mtools); pooled, it is the
+# lease's share directory, where the guest's file already is. A FAT name
+# matches in any case and a share's (a Linux directory's) does not, so the
+# pooled lookup ignores case as the FAT one does. The guest must have
+# written it relative to its current directory, not to fs0: -- a leased
+# guest's fs0: is not the test's disk. For a test_run_* run: a pooled
+# scripts/run-qemu.sh call runs in a directory of its own (rq-N) that its next
+# call removes.
+test_guest_fetch() {
+    local src="$1" dst="$2" found
+    if _test_pooled; then
+        found=$(cd "${AXL_POOL_HOST_DIR:?}" && find . -ipath "./$src" -type f -print -quit)
+        [[ -n "$found" ]] || return 1
+        cp "$AXL_POOL_HOST_DIR/${found#./}" "$dst"
+        return
+    fi
+    mcopy -n -i "$TEST_DISK" "::/$src" "$dst" 2>/dev/null
+}
+
+# test_guest_ls GUEST_DIR -- list a directory of the guest's disk, for a
+# failure's diagnostics (mdir booted, ls pooled).
+test_guest_ls() {
+    local dir="$1"
+    if _test_pooled; then
+        (cd "${AXL_POOL_HOST_DIR:?}" && ls -la "$dir") 2>&1
+        return 0
+    fi
+    mdir -i "$TEST_DISK" "::/$dir" 2>&1
 }
 
 # ---------------------------------------------------------------------------
 # Image creation
 # ---------------------------------------------------------------------------
 
+# _test_stage_used_tools -- stage tools/sleep.efi and tools/netinfo.efi for a
+# staged script that runs them (`sleep.efi 1`, `netinfo.efi wait`): the
+# idle waits that replace the Shell's busy `stall` (gBS->Stall spins the
+# vCPU) cost a test nothing to adopt. Both are in the `tools` goal, which the
+# runner builds before it judges the skip cache, and test_add_efi records
+# them as inputs -- so a change to either reaches every test using it. As
+# waits they print no clean leak verdict (axl_mem_set_verdict_quiet), so they
+# never vouch for the program a test judges, nor change a count of verdicts.
+_test_stage_used_tools() {
+    local tool
+    for tool in sleep netinfo; do
+        [[ -e "$TEST_STAGING/$tool.efi" ]] && continue
+        if grep -rqiE "(^|[[:space:]:\\])${tool}\.efi([[:space:]]|\$)" \
+                --include='*.nsh' "$TEST_STAGING" 2>/dev/null; then
+            test_add_efi "$(test_build_dir)/tools/$tool.efi"
+        fi
+    done
+}
+
 test_build_image() {
+    _test_stage_used_tools
+    axl_observe_staged "$TEST_STAGING"
     if _test_pooled; then
         # No image: the lease's share directory IS the guest's disk. A test
         # that builds again (another test_setup phase) gets a new disk, as a
@@ -749,14 +1022,22 @@ test_build_image() {
     shell_efi=$(find_shell_efi "$TEST_ARCH") || true
     if [[ -n "$shell_efi" && -f "$shell_efi" ]]; then
         # Boot the Shell via the AXL launcher ("-delay 0", skips the 5 s startup
-        # countdown); see stage_boot_shell in axl-common.sh. No trailing policy
-        # argument, so an unset AXL_SHELL_LAUNCHER means OFF here: this harness
-        # does not inspect its own serial log for the startup sentinel, so it
-        # cannot notice a firmware that never reaches the Shell, and must not
-        # opt anyone into a boot it could not undo. run-integration.sh sets
-        # AXL_SHELL_LAUNCHER=1 explicitly, so the suite still takes the win.
-        stage_boot_shell "$TEST_STAGING" "$TEST_ARCH" "$TEST_BOOT_NAME" "$shell_efi" || exit 1
+        # countdown -- ~4.6 s of a pegged core, the Shell polling the console);
+        # see stage_boot_shell in axl-common.sh. Its trailing policy argument
+        # (1): an unset AXL_SHELL_LAUNCHER means ON here, as it does for run-integration.sh and the CTest
+        # registration: a test run directly boots exactly as the suite boots
+        # it. On, the launcher is forced (no memo, no fallback), so a firmware
+        # it cannot reach the Shell on fails loudly -- the suite's behaviour,
+        # and the reason this harness needs no fallback of its own.
+        # AXL_SHELL_LAUNCHER=0 still turns it off (bisecting a launcher fault).
+        stage_boot_shell "$TEST_STAGING" "$TEST_ARCH" "$TEST_BOOT_NAME" "$shell_efi" 1 || exit 1
     fi
+
+    # The sentinel at the top of the startup script splits a boot's clock:
+    # the boot bound before it, the run limit after (axl-common.sh, "THE BOOT
+    # BOUND AND THE SCRIPT BOUND"). No startup.nsh, no split.
+    TEST_SENTINEL_STAGED=0
+    axl_stage_sentinel "$TEST_STAGING/startup.nsh" && TEST_SENTINEL_STAGED=1
 
     # Shared with run-qemu.sh — see qemu_stage_disk in axl-common.sh.
     qemu_stage_disk "$TEST_STAGING" "$TEST_DISK" TEST || exit 1
@@ -774,7 +1055,8 @@ test_build_qemu_cmd() {
         # silently not giving it would test the wrong thing (a read-only
         # check passing on a writable share).
         [[ "${TEST_DISK_READONLY:-0}" == 1 ]] && _test_unpooled "a read-only boot disk (TEST_DISK_READONLY)"
-        [[ -n "${TEST_DISK2:-}" ]] && _test_unpooled "a second disk (TEST_DISK2)"
+        # TEST_DISK2 is served: hot-plugged as a USB stick for the run
+        # (_test_pool_disk2_attach), as a boot attaches it.
         [[ -n "${TEST_QEMU_GDB:-}" ]] && _test_unpooled "a GDB stub (TEST_QEMU_GDB)"
         # TEST_QEMU_DEBUGCON is served: every pooled guest has the channel
         # (_test_pool_stream_start streams the run's part into it).
@@ -787,13 +1069,33 @@ test_build_qemu_cmd() {
         build_qemu_base_cmd "$TEST_ARCH" "$TEST_QEMU_BIN" 512M "$TEST_NVRAM" "" standard
         qemu_boot_wait_args
     )
+    # TEST_SMP=N: N vCPUs (QEMU's default is one). Pooled, the class gives
+    # them (_test_pool_machine_check holds the lease to the count).
+    [[ -n "${TEST_SMP:-}" ]] && TEST_QEMU_CMD+=(-smp "$(_test_smp)")
     # TEST_DISK_READONLY=1 attaches the boot disk as a READ-ONLY USB stick
     # instead (below, once the USB controller exists): BMC virtual media is
     # often read-only, and a tool that writes beside itself fails there.
+    # The boot disk must be the Shell's FS0: (the startup script enters
+    # fs0:\, and TEST_GUEST_CWD says FS0:\). The Shell numbers volumes in
+    # the order of their device paths' TEXT (EDK2 UefiSortLib
+    # DevicePathCompare), and TEST_DISK2's stick is `Pci(0x3,0x0)/USB(..)`
+    # (the xHCI at 00:03.0). X64's boot disk is q35's AHCI,
+    # `Pci(0x1F,0x2)/Sata(..)`, which sorts first. AARCH64's is a virtio-blk
+    # at the first free slot, `Pci(0x4,0x0)`, which sorts after the stick --
+    # so with TEST_DISK2 it is pinned at 00:1f.0, the slot q35's disk holds,
+    # `Pci(0x1F,0x0)`. Only then: without a stick nothing outranks it, and
+    # every other boot keeps its machine (test-boot-volume-qemu.sh).
+    # qemu_boot_disk_args (axl-common.sh): on AARCH64 the disk is created
+    # before any NIC the test adds, so the firmware reaches it before PXE.
+    local -a _disk=()
     if [[ "${TEST_DISK_READONLY:-0}" == 1 ]]; then
         TEST_QEMU_CMD+=(-drive "if=none,id=axl_stick,format=raw,readonly=on,file=$TEST_DISK")
+    elif [[ -n "${TEST_DISK2:-}" && "$TEST_ARCH" == AARCH64 ]]; then
+        mapfile -t _disk < <(qemu_boot_disk_args "$TEST_ARCH" "$TEST_DISK" raw 0x1f)
+        TEST_QEMU_CMD+=("${_disk[@]}")
     else
-        TEST_QEMU_CMD+=(-drive "format=raw,file=$TEST_DISK")
+        mapfile -t _disk < <(qemu_boot_disk_args "$TEST_ARCH" "$TEST_DISK" raw)
+        TEST_QEMU_CMD+=("${_disk[@]}")
     fi
     TEST_QEMU_CMD+=(
         -nographic
@@ -968,6 +1270,148 @@ _test_pool_dump_del() {
     TEST_POOL_DUMP_ON=""
     _test_pool_qmp "$AXL_POOL_QMP" object-del '{"id": "axl_dump0"}' > /dev/null 2>&1 \
         || echo "  pool: could not remove the packet capture from the leased guest" >&2
+}
+
+# test_net_hold_start PORT / test_net_hold / test_net_release /
+# test_net_hold_status / test_net_hold_stop -- hold the TCP data a running
+# guest sends from its port PORT, on demand, while its ACKs and everything
+# else pass (lib/net-hold-relay.py says why that is the only way to stall a
+# guest's send under QEMU's user network). START needs test_add_qmp before
+# the guest starts and the guest running; it starts the relay, adds its two
+# chardevs and a filter-redirector on net0 over QMP, and passes everything
+# until test_net_hold. test_net_release flushes what was held, in order, and
+# waits until the relay says QEMU has TAKEN all of it (state=passing comes
+# only after state=releasing has drained). test_net_hold_status prints the relay's
+# `held=N released=N state=S` line. test_net_hold_stop releases what is
+# held, removes the filter and chardevs, and only THEN ends the relay: a
+# redirector whose relay has gone DROPS every frame the guest sends (a write
+# to a closed chardev fails, and the filter does not fall back to passing),
+# so the order is what keeps the guest's network up. test_cleanup calls it
+# too, so a failed test does not leave a guest -- a leased one outlives the
+# test -- routed through a relay that is about to go. A test killed outright
+# (SIGKILL) leaves the filter, cutting the guest's network until something
+# removes it: test_net_hold_start removes a leftover before adding its own,
+# and axlvmpool's release (and a mid-lease restore) deletes every QOM object
+# and chardev the guest did not boot with (axlvmpool DESIGN item 117; its
+# `devices dropped` record names them), so a leased guest's next lessee
+# never meets it. Each helper returns 0 whatever happens (the status line
+# says what did), so a failure reaches the caller's own checks instead of
+# ending the test under errexit; only test_net_hold_start returns 1, and
+# only when the hold could not be set up.
+TEST_NET_HOLD_DIR=""
+TEST_NET_HOLD_PID=0
+test_net_hold_start() {
+    local port="$1" d i out
+    d="$TEST_TMPDIR/nh"
+    # QEMU connects to these as chardevs: sun_path is 108 bytes, a path of at
+    # most 107 characters and its NUL, and the longest is "$d/o.sock".
+    if (( ${#d} + 7 > 107 )) || ! [[ "$d" =~ ^[A-Za-z0-9_./+-]+$ ]]; then
+        echo "  FAIL: test_net_hold_start: [$d] is no usable socket directory" >&2
+        return 1
+    fi
+    mkdir -p "$d" || return 1
+    TEST_NET_HOLD_DIR="$d"
+    python3 "$TESTS_DIR/lib/net-hold-relay.py" --out "$d/o.sock" --in "$d/i.sock" \
+        --hold-port "$port" --hold-file "$d/hold" --status "$d/status" \
+        > "$d/relay.log" 2>&1 &
+    TEST_NET_HOLD_PID=$!
+    for ((i = 0; i < 50; i++)); do
+        grep -qx listening "$d/relay.log" 2>/dev/null && break
+        sleep 0.1
+    done
+    if ! grep -qx listening "$d/relay.log" 2>/dev/null; then
+        echo "  FAIL: test_net_hold_start: the relay did not start: $(tr '\n' '|' < "$d/relay.log")" >&2
+        return 1
+    fi
+    # Leftovers of a killed run on a leased guest: gone first.
+    test_qmp object-del '{"id": "axl_hold0"}' > /dev/null 2>&1 || true
+    test_qmp chardev-remove '{"id": "axl_hold_out"}' > /dev/null 2>&1 || true
+    test_qmp chardev-remove '{"id": "axl_hold_in"}' > /dev/null 2>&1 || true
+    local c
+    for c in out:o in:i; do
+        if ! out=$(test_qmp chardev-add "{\"id\": \"axl_hold_${c%%:*}\", \"backend\": {\"type\": \"socket\", \"data\": {\"addr\": {\"type\": \"unix\", \"data\": {\"path\": \"$d/${c##*:}.sock\"}}, \"server\": false}}}" 2>&1); then
+            echo "  FAIL: test_net_hold_start: chardev axl_hold_${c%%:*}: $out" >&2
+            return 1
+        fi
+    done
+    if ! out=$(test_qmp object-add '{"qom-type": "filter-redirector", "id": "axl_hold0", "netdev": "net0", "queue": "rx", "outdev": "axl_hold_out", "indev": "axl_hold_in"}' 2>&1); then
+        echo "  FAIL: test_net_hold_start: filter-redirector: $out" >&2
+        return 1
+    fi
+    for ((i = 0; i < 50; i++)); do
+        grep -q 'state=passing' "$d/status" 2>/dev/null && return 0
+        sleep 0.1
+    done
+    echo "  FAIL: test_net_hold_start: QEMU did not connect to the relay ($(cat "$d/status" 2>/dev/null))" >&2
+    return 1
+}
+# _test_net_hold_wait STATE -- until the relay's status says STATE (5 s).
+_test_net_hold_wait() {
+    local i
+    for ((i = 0; i < 50; i++)); do
+        grep -q "state=$1" "$TEST_NET_HOLD_DIR/status" 2>/dev/null && return 0
+        sleep 0.1
+    done
+    return 1
+}
+# 0 while the relay process lives.
+_test_net_hold_alive() {
+    (( TEST_NET_HOLD_PID > 0 )) && kill -0 "$TEST_NET_HOLD_PID" 2>/dev/null
+}
+test_net_hold() {
+    [[ -n "$TEST_NET_HOLD_DIR" ]] || return 0
+    : > "$TEST_NET_HOLD_DIR/hold" || true
+    _test_net_hold_wait holding || true
+}
+test_net_release() {
+    [[ -n "$TEST_NET_HOLD_DIR" ]] || return 0
+    rm -f "$TEST_NET_HOLD_DIR/hold"
+    _test_net_hold_wait passing || true
+}
+test_net_hold_status() {
+    [[ -n "$TEST_NET_HOLD_DIR" ]] || return 0
+    cat "$TEST_NET_HOLD_DIR/status" 2>/dev/null || true
+}
+test_net_hold_stop() {
+    [[ -n "$TEST_NET_HOLD_DIR" ]] || return 0
+    # A relay that has gone (or never got QEMU) has nothing to flush.
+    if _test_net_hold_alive && ! grep -q 'state=listening' "$TEST_NET_HOLD_DIR/status" 2>/dev/null; then
+        test_net_release
+    fi
+    # A booted guest may be gone already; a leased one outlives the test.
+    if ! test_qmp object-del '{"id": "axl_hold0"}' > /dev/null 2>&1 && _test_pooled; then
+        echo "  net hold: could not remove the filter-redirector from the leased guest" >&2
+    fi
+    test_qmp chardev-remove '{"id": "axl_hold_out"}' > /dev/null 2>&1 || true
+    test_qmp chardev-remove '{"id": "axl_hold_in"}' > /dev/null 2>&1 || true
+    if (( TEST_NET_HOLD_PID > 0 )); then
+        kill "$TEST_NET_HOLD_PID" 2>/dev/null || true
+        wait "$TEST_NET_HOLD_PID" 2>/dev/null || true
+    fi
+    TEST_NET_HOLD_PID=0
+    TEST_NET_HOLD_DIR=""
+}
+
+# test_add_qmp FILE -- a QMP socket on the guest's QEMU, for test_qmp. Booted,
+# a -qmp server at FILE (a path short enough for sun_path: under
+# TEST_TMPDIR); pooled, the leased guest's own (AXL_POOL_QMP), FILE unused.
+TEST_QMP_SOCK=""
+test_add_qmp() {
+    if _test_pooled; then
+        TEST_QMP_SOCK="$AXL_POOL_QMP"
+        return 0
+    fi
+    TEST_QMP_SOCK="$1"
+    TEST_QEMU_CMD+=(-qmp "unix:$1,server=on,wait=off")
+}
+# test_qmp COMMAND [ARGS-JSON] -- one QMP command to the guest's QEMU (after
+# test_add_qmp): its return printed as JSON, non-zero when it failed.
+test_qmp() {
+    if [[ -z "$TEST_QMP_SOCK" ]]; then
+        echo "test_qmp: no QMP socket (call test_add_qmp before the guest starts)" >&2
+        return 1
+    fi
+    _test_pool_qmp "$TEST_QMP_SOCK" "$@"
 }
 
 # Add networking (QEMU user-mode, no port forwarding)
@@ -1213,17 +1657,16 @@ test_add_smbus_eeprom() {
 # test_scale_timeout <seconds> -- sets TEST_SCALED_S, the wall-clock limit this
 # harness applies to a wait for the guest: the AArch64 allowance, then the
 # caller's declared TEST_TIMEOUT_SCALE. ONE definition for the foreground run
-# limit and test_wait_for, so a test that hard-codes "60" for a boot does not
-# stop at 60 s on aa64 under load (the known aa64 startup stall) while the
-# harness's own limit is 180.
+# limit and test_wait_boot. On a booted guest with the sentinel these limits
+# count from the startup script, not QEMU's start -- the boot has its own
+# bound (see "THE BOOT BOUND" below).
 TEST_SCALED_S=0
 test_scale_timeout() {
     local t="$1"
     #
-    # AArch64 QEMU under TCG boots noticeably slower than x86_64 and
-    # the per-suite QEMU startup cost dominates. Every extra test
-    # binary added to the aa64 sweep widens the gap. +60 over the
-    # x86_64 budget covers the current 10-binary matrix with
+    # AArch64 QEMU under TCG runs slower than x86_64 under KVM: the
+    # boot (now the boot bound's) and the script both. +60 over the
+    # x86_64 budget covers the one-boot unit matrix's script with
     # headroom; bump if we add more.
     #
     # A POOLED guest does not boot: none of that applies, and its commands
@@ -1254,6 +1697,47 @@ test_scale_timeout() {
     TEST_SCALED_S=$((t * _scale))
 }
 
+# THE BOOT BOUND. A booted run whose image has a startup.nsh
+# (TEST_SENTINEL_STAGED, test_build_image) splits its clock as run-qemu.sh's
+# foreground does: the limit test_scale_timeout scales -- the run limit of
+# test_run_foreground, the wait of test_wait_boot -- counts from the sentinel
+# the harness stages at the top of that script, and the boot before it has
+# TEST_BOOT_S: TEST_BOOT_TIMEOUT (a test may set it; default
+# axl_boot_timeout_default, 60 s X64 / 120 s AARCH64) times
+# TEST_TIMEOUT_SCALE. test_scale_timeout keeps its meaning: AARCH64's +60 is
+# the script's TCG allowance now, not the boot's -- TCG runs the script ~2x
+# slower too (the one-boot unit job), so it is not redundant; dropping it
+# would shorten every aa64 run limit. A pooled guest boots nothing: none of
+# this applies to it.
+TEST_SENTINEL_STAGED=0
+TEST_BOOT_S=0
+TEST_FG_LIVE=""        # a foreground boot in flight: its wrapper pid
+TEST_FG_LAUNCH_US=""   # ...its launch (us), and its bounds
+TEST_FG_BOOT_S=0
+TEST_FG_RUN_S=0
+TEST_PHASE_WPID=""
+TEST_BG_LAUNCH_US=""   # the booted background guest's launch (us)
+TEST_BG_SENTINEL=0     # ...and whether its image's startup.nsh has the sentinel
+# _test_image_has_sentinel: the split applies to this boot -- decided from
+# the image's OWN startup.nsh at launch (a test may swap the script into the
+# image after test_build_image: lib/stage-lib.sh's img_put), falling back to
+# what test_build_image staged where mtools cannot read the image.
+_test_image_has_sentinel() {
+    if command -v mtype > /dev/null 2>&1 && [[ -f "$TEST_DISK" ]]; then
+        axl_image_has_sentinel "$TEST_DISK"
+    else
+        [[ "$TEST_SENTINEL_STAGED" == 1 ]]
+    fi
+}
+_test_boot_bound() {
+    local b="${TEST_BOOT_TIMEOUT:-$(axl_boot_timeout_default "$TEST_ARCH")}"
+    if ! [[ "$b" =~ ^[1-9][0-9]*$ ]]; then
+        echo "FAIL: TEST_BOOT_TIMEOUT='$b' is not a positive integer; refusing to run." >&2
+        exit 2
+    fi
+    TEST_BOOT_S=$(( b * ${TEST_TIMEOUT_SCALE-1} ))
+}
+
 # Run QEMU in foreground with timeout. Serial output goes to TEST_LOG.
 #
 # If `ts` (moreutils) is available every output line is prefixed with
@@ -1278,16 +1762,35 @@ test_run_foreground() {
     # Backgrounded so the CPU sampler can attach to QEMU while it runs. The
     # pipeline and the `|| true` (a non-zero guest exit is not a harness
     # failure) are preserved exactly.
+    # The run limit counts from the sentinel when one is staged (see "THE
+    # BOOT BOUND" above): the `timeout` is then the backstop, boot bound + run
+    # limit + 5, and the watcher's deadlines are the ones that act -- on
+    # expiry it ALRMs the `timeout`, which exits 124 as before.
+    local _cap=$timeout_sec _boot_s=0
+    if _test_image_has_sentinel; then
+        _test_boot_bound
+        _boot_s=$TEST_BOOT_S
+        _cap=$(( _boot_s + timeout_sec + 5 ))
+    fi
     _tm_begin booted fg
     local _tm_i=$_TM_CUR
+    axl_timing_now TEST_FG_LAUNCH_US
     if command -v ts &>/dev/null; then
         _TM_LOG[_tm_i]="$TEST_LOG"   # stamped: the boot reading comes from it
-        ( timeout "$timeout_sec" "${TEST_QEMU_CMD[@]}" 2>&1 \
-            | ts -s '[%.s]' > "$TEST_LOG" ) &
+        _TM_LOGBASE[_tm_i]="$TEST_FG_LAUNCH_US"
+        ( timeout "$_cap" "${TEST_QEMU_NAMED[@]}" "${TEST_QEMU_CMD[@]}" 2>&1 \
+            | ts '[%.s]' > "$TEST_LOG" ) &
     else
-        ( timeout "$timeout_sec" "${TEST_QEMU_CMD[@]}" > "$TEST_LOG" 2>&1 ) &
+        ( timeout "$_cap" "${TEST_QEMU_NAMED[@]}" "${TEST_QEMU_CMD[@]}" > "$TEST_LOG" 2>&1 ) &
     fi
     local _wrapper=$!
+    TEST_FG_LIVE=$_wrapper TEST_FG_BOOT_S=$_boot_s TEST_FG_RUN_S=$timeout_sec
+    TEST_PHASE_WPID=""
+    if (( _boot_s > 0 )); then
+        axl_phase_watch "$_wrapper" "$TEST_LOG" "$TEST_TMPDIR" "$TEST_FG_LAUNCH_US" \
+            "$_boot_s" "$timeout_sec" 0
+        TEST_PHASE_WPID=$AXL_PHASE_WATCH_PID
+    fi
     TEST_GUEST_START_NS=$(date +%s%N)
     local _gpid; _gpid=$(_test_qemu_pid)
     cpu_monitor_start "$_gpid" "$TEST_TMPDIR"
@@ -1357,6 +1860,20 @@ test_run_foreground() {
     local _wrc=0
     wait "$_wrapper" 2>/dev/null || _wrc=$?
     TEST_GUEST_END_NS=$(date +%s%N)
+    axl_phase_unwatch "$TEST_PHASE_WPID"
+    # Its stamps from the launch now that nothing reads the log live.
+    [[ -z "${_TM_LOG[_tm_i]}" ]] || _tm_rebase "$TEST_LOG" "$TEST_FG_LAUNCH_US"
+    TEST_PHASE_WPID="" TEST_FG_LIVE=""
+    # A startup script that never ran is said here, with how far the console
+    # got -- a boot-bound expiry, or a guest that ended first. Read from the
+    # console, not from which deadline fired: a sentinel the watcher had not
+    # read yet is still a sentinel.
+    TEST_RUN_BOOT_FAILED=0
+    if (( _boot_s > 0 )) && [[ "$(axl_console_reached "$TEST_LOG" "$AXL_APP_OUTPUT_SENTINEL")" != "$AXL_APP_OUTPUT_SENTINEL" ]]; then
+        TEST_RUN_BOOT_FAILED=1
+        axl_guest_boot_failure "$(basename "$0")" "$TEST_LOG" \
+            "$(cat "$TEST_TMPDIR/.phase-expired" 2>/dev/null || true)" "$_boot_s" "boot bound"
+    fi
     _tm_close_now "$_tm_i" "$_wrc"
     # The sampler ends by itself once the guest is gone, but a wait that depends
     # on that is unbounded if the guest pid is ever reused or unkillable: stop it.
@@ -1464,6 +1981,9 @@ _test_pool_enter() {   # _test_pool_enter fg|bg
         echo "  FAIL: $(basename "$0"): pooled, but no test_use_nsh" >&2
         exit 1
     fi
+    # Every pooled test_run_* comes here, restoring or not (the console's
+    # hand-over too): none runs under a live run-qemu.sh --background run.
+    _test_pool_bg_live_check
     # Anything the test appended to the command line itself (a device, an
     # adder's) asked for a machine of its own: it runs only on a class whose
     # machine is exactly that.
@@ -1479,6 +1999,11 @@ _test_pool_enter() {   # _test_pool_enter fg|bg
     if [[ -f "${AXL_POOL_AGENT_IMAGE:-}" ]]; then
         cache_record_input "$(basename "$0")" "$AXL_POOL_AGENT_IMAGE"
     fi
+    # The machine this lease's guest is: a commit is refused when it is not
+    # the one the run decided under (a service restarted or revalidated
+    # mid-run, lib/test-cache.sh cache_record_lease). A service that sends
+    # no key records nothing.
+    cache_record_lease "$(basename "$0")" "${AXL_POOL_CLASS:-}" "${AXL_POOL_CLASS_KEY:-}"
     vol="${AXL_POOL_GUEST_DIR%%:*}:"
     dir="\\${AXL_POOL_GUEST_DIR#*:\\}"
     # A pooled scripts/run-qemu.sh call ran on this lease first (its rq-<n>
@@ -1498,6 +2023,7 @@ _test_pool_enter() {   # _test_pool_enter fg|bg
     fi
     TEST_POOL_FRESH=""
     TEST_POOL_RAN=1
+    _test_pool_disk2_attach
     _test_pool_dump_add
     TEST_GUEST_START_NS=$(date +%s%N)
     _tm_begin pooled "$1"
@@ -1526,14 +2052,29 @@ _test_pool_enter() {   # _test_pool_enter fg|bg
 # _test_default_nic boots it. The lease's class must be that machine, as
 # run-qemu.sh's pooled mode judges its own runs (_AXL_RQ_MACHINE_SIG=compare
 # against AXL_POOL_CLASS_ARGS); any other lease refuses the test, loudly --
-# it declared the wrong class.
+# it declared the wrong class. TEST_POOL_OWN_NICS=1: the class defines its
+# NIC set itself (axlvmpool.toml `nics` -- the off-network sshd boots), which
+# no option names, so the test adds no NIC argument and the comparison has
+# no NIC dimension; that the set is the boot's own is the parity test's
+# (test-sshd-pool-nics.sh), and the lease's class the boot's (sshd_boot).
 _test_pool_machine_check() {
     local a why rc=0 what="its own QEMU arguments" nic=(--net --nic-model "$(_test_nic_device)")
+    [[ "${TEST_POOL_OWN_NICS:-0}" == 1 ]] && nic=()
     # Nothing added asks for the standard guest, which the standard class is
-    # and the unit class extends (test-axl.sh's TCP peers and RAM, which no
-    # test adds); on any other class it is checked like the rest.
+    # and the unit classes extend (test-axl.sh's TCP peers and RAM, which no
+    # test adds; unit_smp4 adds vCPUs); on any other class it is checked like
+    # the rest. The vCPU count is the one property of those classes a test
+    # asks for (TEST_SMP), so it is held to the lease's: a TEST_SMP=4 run on
+    # a one-vCPU guest would test the no-AP fallback and call it MP.
     if (( ${#TEST_QEMU_CMD[@]} == 0 )); then
-        case "${AXL_POOL_CLASS:-}" in standard|unit) return 0 ;; esac
+        case "${AXL_POOL_CLASS:-}" in
+            standard|unit|unit_smp4)
+                local have
+                have=$(_test_pool_class_smp)
+                [[ "$have" == "$(_test_smp)" ]] && return 0
+                _test_unpooled "$(_test_smp) vCPU(s) (TEST_SMP; the ${AXL_POOL_CLASS} class's guest has $have)"
+                ;;
+        esac
         what="the standard guest"
     fi
     local -a m=(--arch "$TEST_ARCH" --bridges)
@@ -1554,7 +2095,8 @@ _test_pool_machine_check() {
 # pool failure (the share did not give the guest the staged file), not the
 # test's verdict.
 _test_pool_check_ran() {
-    # The stream stamps each line ("[<seconds>] "), and the guest ends it CRLF.
+    # A foreground stream stamps each line ("[<seconds>] "), a background one
+    # does not; the guest ends it CRLF.
     # Read with escape sequences stripped: a terminal escape at the line's
     # start (an attribute reset) must not hide the marker. Process
     # substitution, not a pipe: under pipefail `grep -q` leaving early would
@@ -1566,9 +2108,10 @@ _test_pool_check_ran() {
 }
 
 # _test_pool_stream_start: the guest's serial log from the lease's offset,
-# STREAMED through the same `ts -s` a booted run's QEMU output goes through
-# (every line carries its real "[<seconds>] " stamp, as tests that match
-# whole raw lines expect) into TEST_LOG, until _test_pool_stream_stop; the
+# STREAMED through `ts -s` (stamped as a booted foreground run's QEMU output
+# goes through (every line carries its real "[<seconds>] " stamp, as tests
+# that match whole raw lines expect) into TEST_LOG -- raw for [bg], as a
+# booted background run's is -- until _test_pool_stream_stop; the
 # host-load sampler and the quiet slot's witness run beside it. tail follows
 # until the sentinel ends, then drains and exits.
 _test_pool_stream_start() {   # [bg]: no samplers -- a booted background run has none
@@ -1614,7 +2157,13 @@ _test_pool_stream_start() {   # [bg]: no samplers -- a booted background run has
             TEST_STARVE_WHY="the pool named no guest QEMU pid (AXL_POOL_QEMU_PID='${AXL_POOL_QEMU_PID:-}')"
         fi
     fi
-    if command -v ts &>/dev/null; then
+    # A BACKGROUND run's log is read while the guest runs, as a booted
+    # background run's raw QEMU output is (test_run_background): unstamped,
+    # because `ts` holds a line until its newline, and the line a background
+    # test waits on is often a prompt that has none (test-stderr-row-qemu.sh's
+    # last `FS0:\>` row went missing through it). A foreground run's log is
+    # read after the run, so its stamps cost nothing.
+    if [[ "${1:-}" != bg ]] && command -v ts &>/dev/null; then
         ( tail -c "+$(( ${TEST_POOL_SERIAL_OFFSET:-${AXL_POOL_SERIAL_OFFSET:-0}} + 1 ))" -s 0.05 --pid="$sentinel" -f "$AXL_POOL_SERIAL" \
             | ts -s '[%.s]' > "$TEST_LOG" ) &
     else
@@ -1653,19 +2202,139 @@ _test_pool_stream_stop() {
 }
 
 # The pooled run of test_run_background: the test's .nsh started on the
-# leased guest and left running (axlpool exec --console in the background),
+# leased guest and left running (axlvmpool exec --console in the background),
 # its serial log streamed into TEST_LOG as a booted guest's is, and every
 # test_add_port_forward pair added to the guest's user network on 127.0.0.1
 # (QMP hostfwd_add) -- so the host reaches the guest's server exactly as it
 # reaches a booted one. No QEMU is the test's to kill: TEST_QEMU_PID is empty,
 # test_cleanup ends the stream and the exec, and the release resets the guest
-# and removes the forwards (axlpool/guest.py drop_forwards).
-# One QMP command to the leased guest's QEMU (axlpool qmp): its answer on
+# and removes the forwards (the pool's release).
+# One QMP command to the leased guest's QEMU (axlvmpool qmp): its answer on
 # stdout, or why not.
 _test_pool_qmp() {   # _test_pool_qmp SOCKET COMMAND ARGS-JSON
-    (cd "$PROJECT_DIR/test/pool" && exec python3 -m axlpool qmp "$@")
+    (axl_pool_cli_exec -C "$PROJECT_DIR" qmp "$@")
 }
 TEST_POOL_FWDS_ADDED=" "   # the forwards already on the leased guest (" H:G H:G ")
+# The directory a test's script runs in, as the guest's Shell names it (its
+# prompt is this and `>`; a program's image path starts with it): fs0:\ on a
+# boot, whose startup.nsh enters it; on a lease whose console was handed
+# over, the share's directory under the volume the console's Shell gave it
+# (_test_run_pooled_console). For a test whose expected output holds a prompt
+# or a path beside its files.
+TEST_GUEST_CWD='FS0:\'
+# The leased guest's console handed to a Shell (axlvmpool console: the agent's
+# POST /console), its prompt waited for, and the lease's directory entered
+# and the wrapper TYPED there -- the pooled test_run_background of a test
+# that types (test_enable_stdin), as a boot's startup.nsh enters fs0:\ and
+# runs the script on its console's Shell. The test's typed lines name files
+# relatively (the pilot's `ok.nsh`), so the directory is the Shell's current
+# one. That Shell builds its OWN mapping table as it starts, and it need not
+# be the agent's: with TEST_DISK2's stick plugged, the agent's `map -u`
+# kept the share at fs1: while the new Shell put the stick at FS1: and the
+# share at FS2: (measured), and its current directory, named by the agent's
+# fs1:, was lost. So the volume is found in the new Shell's table by the
+# share's device path (the agent's `map -sfo`), never assumed. The agent
+# serves nothing while that Shell runs; the release restores the guest.
+# The run's stand-in client (TEST_POOL_BG_PID) is `axlvmpool console --watch`:
+# it ends when the hand-over does -- the Shell exited, the machine rebooted,
+# QEMU went -- or when the wrapper says the test's script is missing, so
+# _test_pool_bg_ended reads it as a background run's end; and it dies with
+# this shell.
+# _test_pool_type_raw BYTES: BYTES typed into the leased guest's console as
+# they are (--file -, not through printf %b: a directory holds backslashes).
+_test_pool_type_raw() {
+    local out rc=0
+    out=$(printf '%s' "$1" | _test_pool_type --file - 2>&1) || rc=$?
+    case $rc in
+        0) ;;
+        2) echo "  FAIL: $(basename "$0"): the pool CLI refused its type arguments: $out" >&2; exit 1 ;;
+        *) _test_pool_miss "could not type into the console's Shell (exit $rc): $out" ;;
+    esac
+}
+_test_run_pooled_console() {
+    local rc=0 out off vol dir share fs builtins i
+    # Typed into a Shell below, so only what a lease dir is: a volume and
+    # backslash-separated plain names (_test_pool_enter checks it too).
+    [[ "${AXL_POOL_GUEST_DIR:-}" =~ ^[A-Za-z0-9]+:(\\[A-Za-z0-9_-]+)+$ ]] \
+        || _test_pool_miss "unexpected AXL_POOL_GUEST_DIR [${AXL_POOL_GUEST_DIR:-}] for typed lines"
+    vol="${AXL_POOL_GUEST_DIR%%:*}:"
+    dir="\\${AXL_POOL_GUEST_DIR#*:\\}"
+    # The share's device path, from the agent's table (`map -sfo`: one
+    # `Mappings,"FS1:","<path>",""` row a volume).
+    out=$(_test_pool_exec 30 "map -sfo") || _test_pool_miss "map -sfo on the leased guest failed (exit $?)"
+    share=$(printf '%s\n' "$out" | axl_pool_share_devpath "$vol")
+    [[ -n "$share" ]] || _test_pool_miss "the agent's map -sfo names no $vol: $out"
+    # The Shell's internal commands (`help`: `name  - text`) and its aliases
+    # (`alias`: `name:target`), asked of this Shell, not listed here: no
+    # alias is set below for one. None could take effect -- EDK2 converts an
+    # alias only for a name that is not an internal command (Shell.c,
+    # ShellCommandIsCommandOnList), and refuses to replace an existing alias
+    # (measured: `alias -v cat ls` says "alias: Access denied.") -- but that
+    # refusal would be an error line in the test's console log.
+    out=$(_test_pool_exec 30 "help") || _test_pool_miss "help on the leased guest failed (exit $?)"
+    builtins=" $(printf '%s\n' "$out" | tr -d '\r' | awk '/^[A-Za-z0-9_.-]+ +- / { print tolower($1) }' | tr '\n' ' ')"
+    [[ "$builtins" == *" ls "* ]] || _test_pool_miss "the leased guest's help lists no ls: $out"
+    out=$(_test_pool_exec 30 "alias") || _test_pool_miss "alias on the leased guest failed (exit $?)"
+    builtins+="$(printf '%s\n' "$out" | tr -d '\r' | awk -F: '/^ *[^ :]+:/ { sub(/^ +/, "", $1); print tolower($1) }' | tr '\n' ' ')"
+    off=$(stat -c %s "$AXL_POOL_SERIAL" 2>/dev/null || echo 0)
+    test_scale_timeout 60
+    out=$(_test_pool_console --timeout "$TEST_SCALED_S" 2>&1) || rc=$?
+    case $rc in
+        0) ;;
+        2) echo "  FAIL: $(basename "$0"): the pool CLI refused its console arguments: $out" >&2; exit 1 ;;
+        *) _test_pool_miss "could not hand the console to a Shell (exit $rc): $out" ;;
+    esac
+    # The new Shell's table, as it printed it before its prompt: a
+    # `FS2: Alias(s):F2:` line, its device path on the next.
+    tail -c "+$(( off + 1 ))" "$AXL_POOL_SERIAL" > "$TEST_TMPDIR/console-start.log"
+    fs=$(axl_strip_escapes "$TEST_TMPDIR/console-start.log" | tr -d '\r' | axl_pool_console_volume "$share")
+    [[ -n "$fs" ]] || _test_pool_miss "the console's Shell mapped no volume at the share's device path ($share)"
+    TEST_GUEST_CWD="$fs$dir\\"
+    # A typed bare `sshd` runs fs0:\sshd.efi booted -- the Shell appends
+    # ".EFI" (Shell.c mExecutableExtensions, upper case, fixed) and FAT
+    # matches any case, and the booted %path% holds FS0:\ -- but on the
+    # share, a case-sensitive Linux directory, no `sshd.EFI` exists and its
+    # directory is on no path. So each staged top-level program gets a
+    # volatile alias to its absolute path, set by the wrapper before the
+    # test's script runs: a bare name then runs that file from any directory,
+    # as booted. Not for a name the Shell already has (above).
+    local f n aliases=""
+    for f in "$AXL_POOL_HOST_DIR"/*.efi; do
+        [[ -f "$f" ]] || continue
+        n=$(basename "$f" .efi)
+        [[ "$n" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+        if [[ "$builtins" == *" ${n,,} "* ]]; then
+            echo "  pool: $n.efi is not aliased: the Shell has a command or alias of that name" >&2
+            continue
+        fi
+        aliases+="alias -v $n $fs$dir\\$n.efi"$'\r\n'
+    done
+    { printf '@echo -off\r\n%s' "$aliases"; tail -n +2 "$AXL_POOL_HOST_DIR/$TEST_POOL_LINE"; } \
+        > "$AXL_POOL_HOST_DIR/$TEST_POOL_LINE.new" \
+        && mv "$AXL_POOL_HOST_DIR/$TEST_POOL_LINE.new" "$AXL_POOL_HOST_DIR/$TEST_POOL_LINE" \
+        || _test_pool_miss "could not write the run's aliases into $TEST_POOL_LINE"
+    # The directory first, and its prompt waited for after the typed `cd`
+    # (read through ENVIRON: awk -v would take the backslashes as escapes):
+    # a cd that failed (or a byte lost) would leave the wrapper "not
+    # recognized" and the test failing on its own markers, when it is the
+    # pool's failure.
+    _test_pool_type_raw "$(printf '%s\r%s\r' "$fs" "cd $dir")"
+    test_scale_timeout 20
+    for ((i = 0; i < TEST_SCALED_S * 5; i++)); do
+        tail -c "+$(( off + 1 ))" "$AXL_POOL_SERIAL" > "$TEST_TMPDIR/console-start.log"
+        axl_strip_escapes "$TEST_TMPDIR/console-start.log" | tr -d '\r' \
+            | AXL_C="> cd $dir" AXL_P="$TEST_GUEST_CWD>" awk '
+                  BEGIN { c = ENVIRON["AXL_C"]; p = ENVIRON["AXL_P"] }
+                  index($0, c) && substr($0, length($0) - length(c) + 1) == c { on = 1; next }
+                  on && index($0, p) == 1 { hit = 1 }
+                  END { exit !hit }' && break
+        sleep 0.2
+    done
+    (( i < TEST_SCALED_S * 5 )) \
+        || _test_pool_miss "the console's Shell showed no $TEST_GUEST_CWD> prompt within ${TEST_SCALED_S} s of cd $dir"
+    _test_pool_type_raw "$TEST_POOL_LINE"$'\r'
+    _test_pool_console_watch "$off"
+}
 _test_run_pooled_background() {
     local f host guest out
     # One LIVE at a time: the agent runs the first until it is stopped, so a
@@ -1693,7 +2362,11 @@ _test_run_pooled_background() {
         TEST_POOL_FWDS_ADDED+="$f "
     done
     _test_pool_stream_start bg
-    _test_pool_exec 3600 "$TEST_POOL_LINE" --console > "$TEST_TMPDIR/exec.out" 2>&1 &
+    if [[ -n "$TEST_POOL_STDIN" ]]; then
+        _test_run_pooled_console
+    else
+        _test_pool_exec 3600 "$TEST_POOL_LINE" --console > "$TEST_TMPDIR/exec.out" 2>&1 &
+    fi
     TEST_POOL_BG_PID=$!
     # Said to this test's children: a pooled scripts/run-qemu.sh call now
     # boots instead of restoring the guest this run's server lives on.
@@ -1718,7 +2391,7 @@ _test_pool_bg_ended() {
     _test_pool_dump_del
     cat "$TEST_TMPDIR/exec.out" >> "$TEST_LOG" 2>/dev/null || true
     if [[ $rc -eq 77 ]]; then
-        _test_pool_miss "the agent could not run $TEST_POOL_LINE for $TEST_NSH ($(grep -m1 '^axlpool exec:' "$TEST_TMPDIR/exec.out" || echo 'exit 77'))"
+        _test_pool_miss "the agent could not run $TEST_POOL_LINE for $TEST_NSH ($(_test_pool_exec_reason "$TEST_TMPDIR/exec.out"))"
     fi
     _test_pool_check_ran
     return 0
@@ -1773,7 +2446,7 @@ test_guest_qemu_pid() {
 
 # The pooled run of test_run_foreground: into the lease's share directory
 # (the Shell's `cd` cannot change volume, so the volume first), then the
-# test's .nsh with its output on the guest's CONSOLE (axlpool exec --console),
+# test's .nsh with its output on the guest's CONSOLE (axlvmpool exec --console),
 # not captured. TEST_LOG is then the guest's serial log from the lease's
 # offset, streamed through `ts` as a booted run's is: what the script printed
 # and what the firmware printed (DEBUG output, an exception dump),
@@ -1782,6 +2455,10 @@ test_guest_qemu_pid() {
 # line ends would lose.
 _test_run_pooled() {
     local timeout_sec="$1" rc=0
+    # Typed input is served to a background run only (the console handed to
+    # a Shell, _test_run_pooled_console): a foreground run's line holds the
+    # agent until it ends, and nothing could type.
+    [[ -n "$TEST_POOL_STDIN" ]] && _test_unpooled "typed input in a foreground run (test_enable_stdin with test_run_foreground)"
     test_scale_timeout "$timeout_sec"
     timeout_sec=$TEST_SCALED_S
     _test_pool_enter fg
@@ -1796,7 +2473,7 @@ _test_run_pooled() {
     TEST_RUN_LIMIT="$timeout_sec"
     case "$rc" in
         124) TEST_RUN_TIMED_OUT=1 ;;
-        77)  _test_pool_miss "the agent could not run $TEST_POOL_LINE for $TEST_NSH ($(grep -m1 '^axlpool exec:' "$TEST_TMPDIR/exec.out" || echo 'exit 77'))" ;;
+        77)  _test_pool_miss "the agent could not run $TEST_POOL_LINE for $TEST_NSH ($(_test_pool_exec_reason "$TEST_TMPDIR/exec.out"))" ;;
     esac
     _test_pool_check_ran
     _test_check_dxe_assert
@@ -1973,10 +2650,13 @@ test_run_background() {
     _prof_launch background "${TEST_QEMU_CMD[@]}"
     axl_pdeath_init
     _tm_begin booted bg
+    axl_timing_now TEST_BG_LAUNCH_US   # test_wait_boot's boot bound counts from here
+    TEST_BG_SENTINEL=0
+    _test_image_has_sentinel && TEST_BG_SENTINEL=1
     if [[ -n "${TEST_STDIN_FD:-}" ]]; then
-        ${AXL_PDEATH[@]+"${AXL_PDEATH[@]}"} "${TEST_QEMU_CMD[@]}" > "$TEST_LOG" 2>&1 <&"$TEST_STDIN_FD" &
+        ${AXL_PDEATH[@]+"${AXL_PDEATH[@]}"} "${TEST_QEMU_NAMED[@]}" "${TEST_QEMU_CMD[@]}" > "$TEST_LOG" 2>&1 <&"$TEST_STDIN_FD" &
     else
-        ${AXL_PDEATH[@]+"${AXL_PDEATH[@]}"} "${TEST_QEMU_CMD[@]}" > "$TEST_LOG" 2>&1 &
+        ${AXL_PDEATH[@]+"${AXL_PDEATH[@]}"} "${TEST_QEMU_NAMED[@]}" "${TEST_QEMU_CMD[@]}" > "$TEST_LOG" 2>&1 &
     fi
     TEST_QEMU_PID=$!
     # Its end and boot reading come from a watcher: the guest may exit by
@@ -1985,12 +2665,9 @@ test_run_background() {
     _TM_WATCH[_TM_CUR]="$TEST_TMPDIR/.timing.$_TM_CUR"
     axl_timing_watch "$TEST_QEMU_PID" "$TEST_LOG" "${_TM_WATCH[_TM_CUR]}"
     _TM_WPID[_TM_CUR]=$AXL_TIMING_WATCH_PID
-    local i
-    for i in $(seq 1 20); do
-        kill -0 "$TEST_QEMU_PID" 2>/dev/null || break   # died: log is final
-        grep -qa "Could not set up host forwarding rule" "$TEST_LOG" 2>/dev/null && break
-        sleep 0.1
-    done
+    # Not at all when the guest forwards nothing; else until the refusal or
+    # QEMU's exit (its log is final then), 2 s at most.
+    axl_hostfwd_wait "$TEST_QEMU_PID" "$TEST_LOG" "${TEST_QEMU_CMD[@]}"
     if ! axl_report_hostfwd_failure "$TEST_LOG" "$(basename "$0")"; then
         return 1
     fi
@@ -2017,8 +2694,20 @@ test_run_background() {
 # Call BEFORE test_run_background; the FIFO is opened read-WRITE on this end
 # so QEMU never sees EOF between writes (a write-only open would close after
 # each printf and QEMU would stop watching stdin).
+#
+# On a pooled guest the same bytes go to the lease's serial input (axlpool
+# type: the pool's FIFO on the guest's QEMU stdin -- plain stdio there, no
+# HMP mux, so a Ctrl-A is the guest's, not QEMU's escape; no test types
+# one), and test_run_background hands the console
+# to a Shell and types the test's script there (_test_run_pooled_console):
+# the prompt a booted startup.nsh leaves behind. Whatever the guest has not
+# read when the lease ends is drained, never typed into the next test.
+TEST_POOL_STDIN=""   # pooled: test_enable_stdin was called
 test_enable_stdin() {
-    _test_unpooled "typed input (test_enable_stdin)"
+    if _test_pooled; then
+        TEST_POOL_STDIN=1
+        return 0
+    fi
     local fifo="$TEST_TMPDIR/qemu-stdin.fifo"
     rm -f "$fifo"
     mkfifo "$fifo"
@@ -2032,7 +2721,17 @@ test_enable_stdin() {
 # test_enable_stdin — calling it without one is a harness bug, and the
 # `set -u` bare expansion below is what makes that loud instead of silent.
 test_send_stdin() {
-    _test_unpooled "typed input (test_send_stdin)"
+    if _test_pooled; then
+        local out rc=0
+        [[ -n "$TEST_POOL_STDIN" ]] || { echo "  FAIL: $(basename "$0"): test_send_stdin without test_enable_stdin" >&2; exit 1; }
+        out=$(_test_pool_type -- "$1" 2>&1) || rc=$?
+        case $rc in
+            0) ;;
+            2) echo "  FAIL: $(basename "$0"): the pool CLI refused its type arguments: $out" >&2; exit 1 ;;
+            *) _test_pool_miss "could not type into the guest (exit $rc): $out" ;;
+        esac
+        return 0
+    fi
     printf '%b' "$1" >&"$TEST_STDIN_FD"
 }
 
@@ -2045,16 +2744,19 @@ test_send_stdin() {
 #                                 the assertion (rebind-storm's "FREE-DONE within
 #                                 8 s" is its "returns bounded" check), so it is
 #                                 used EXACTLY as given -- never widened.
-#   test_wait_boot PATTERN SECS   a wait that COVERS THE GUEST'S BOOT (the first
-#                                 wait after test_run_background, or a pattern
-#                                 only the whole run produces). SECS is scaled
-#                                 like the foreground run limit: aarch64 +60 s,
-#                                 then TEST_TIMEOUT_SCALE. aarch64 TCG startup
-#                                 stalls at the firmware banner under load, and
-#                                 a hard-coded 60 s there is a flake, not a test.
+#   test_wait_boot PATTERN SECS   the first wait after test_run_background (or a
+#                                 pattern only the whole run produces). On a
+#                                 booted guest whose image has the sentinel the
+#                                 BOOT is the boot bound's (TEST_BOOT_S, see
+#                                 "THE BOOT BOUND"), and SECS counts from the
+#                                 sentinel, scaled like the foreground run
+#                                 limit: aarch64 +60 s (TCG runs the script
+#                                 slower), then TEST_TIMEOUT_SCALE. Pooled, or
+#                                 with no sentinel: SECS, scaled, from now.
 #
-# Both set TEST_WAITED_S to the limit actually used, so a failure message can
-# say what was waited (a hard-coded "60s" is wrong the moment it is scaled).
+# Both set TEST_WAITED_S to the pattern wait's limit actually used, so a
+# failure message can say what was waited (a hard-coded "60s" is wrong the
+# moment it is scaled); a boot-bound failure says its own bound.
 TEST_WAITED_S=0
 _test_wait_poll() {
     local pattern="$1" timeout_sec="$2" i
@@ -2090,9 +2792,37 @@ test_wait_for() {
     _test_wait_poll "$1" "${2:-60}"
 }
 
+# test_wait_boot PATTERN [SECS]: wait for a booted (or pooled) guest's
+# PATTERN. On a booted guest with a sentinel staged (see "THE BOOT BOUND"),
+# the boot gets the boot bound, counted from the launch, and SECS (scaled)
+# counts from the sentinel -- so "covers the boot" no longer rests on SECS:
+# a boot past the bound fails the wait at once, said, and a slow one does
+# not eat SECS. Otherwise (pooled, no startup.nsh) SECS, scaled, from now.
 test_wait_boot() {
     test_scale_timeout "${2:-60}"
-    _test_wait_poll "$1" "$TEST_SCALED_S"
+    local t=$TEST_SCALED_S
+    if ! _test_pooled && [[ "$TEST_BG_SENTINEL" == 1 && -n "$TEST_BG_LAUNCH_US" ]]; then
+        _test_wait_sentinel || { _prof_boot_end "TIMEOUT:$1"; return 1; }
+    fi
+    _test_wait_poll "$1" "$t"
+}
+
+# _test_wait_sentinel: the booted background guest's boot, under the boot
+# bound from its launch. 0 once the sentinel is on its console (or the guest
+# is gone: the pattern's own wait then decides); 1, said, at the bound.
+_test_wait_sentinel() {
+    local now
+    _test_boot_bound
+    while :; do
+        axl_console_reached "$TEST_LOG" "$AXL_APP_OUTPUT_SENTINEL" | grep -q . && return 0
+        kill -0 "$TEST_QEMU_PID" 2>/dev/null || return 0
+        axl_timing_now now
+        if (( now - TEST_BG_LAUNCH_US >= TEST_BOOT_S * 1000000 )); then
+            axl_guest_boot_failure "$(basename "$0")" "$TEST_LOG" boot "$TEST_BOOT_S" "boot bound"
+            return 1
+        fi
+        sleep 0.2
+    done
 }
 
 # ---------------------------------------------------------------------------
@@ -2105,7 +2835,7 @@ test_wait_boot() {
 # timestamps for per-binary timing parsing.
 test_clean_log() {
     axl_strip_escapes "$TEST_LOG" | sed -E 's/^\[[0-9]+\.[0-9]+\] //' \
-        | tr -d '\r' > "$TEST_CLEAN_LOG"
+        | tr -d '\r' | axl_drop_sentinel > "$TEST_CLEAN_LOG"
 }
 
 # test_slice_log <start-marker> <end-marker> <outfile>
@@ -2639,6 +3369,16 @@ test_count_results() {
         # A leaking run is not a green run, so it does not get to raise the
         # bar either -- same reasoning as the $fail guard beside it.
         if [[ $fail -eq 0 && $pass -gt 0 && $leak_rc -eq 0 && $assert_rc -eq 0 ]]; then
+            # The per-binary floors beside it (.last-pass-counts) are the
+            # pooled ratchet's (lib/unit-ratchet.sh): this run names suites,
+            # not binaries, and cannot write them -- and cannot tell whether
+            # assertions MOVED between binaries at an unchanged total (A +10,
+            # B -10 leaves A's floor 10 too low). So they go, said, until the
+            # next pooled whole run writes them again.
+            if [[ -f "${baseline_file}s" ]]; then
+                rm -f "${baseline_file}s"
+                echo "unit ratchet: per-binary floors removed (${baseline_file}s): a one-boot run cannot write them; the next pooled whole run will"
+            fi
             echo "$ratchet_total" > "$baseline_file"
         fi
     fi
@@ -2653,8 +3393,9 @@ test_count_results() {
         [[ $fail -eq 0 && $pass -gt 0 && $leak_rc -eq 0 && $assert_rc -eq 0 ]] && _verdict=green
         mkdir -p "$(dirname "$TEST_COUNT_FILE")"
         # And the guest time, how the binary ran, and the host contention its
-        # run measured: unit-ratchet.sh judges the one-boot budget over the
-        # pooled per-binary guest times, each scaled as the one boot is (a
+        # run measured: unit-ratchet.sh judges the pooled budget
+        # (test-axl.sh --pooled-budget) over the pooled per-binary guest
+        # times, each scaled as the one boot is (a
         # booted run's includes its own boot, so it is not judged). The
         # BINARIES' own run time (lib/unit-times.awk, the per-binary timing
         # above) -- not the guest window, which on a lease also holds that

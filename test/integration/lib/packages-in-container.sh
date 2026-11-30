@@ -34,6 +34,26 @@ else
     owns()   { rpm -q "$1" > /dev/null 2>&1; }
     files()  { rpm -ql "$1" 2>/dev/null; }
     ALT=alternatives
+    # SIGNED (scripts/sign-rpm.sh on the host; /pkgs/RPM-GPG-KEY-axl-sdk is
+    # its public key): rpm refuses to vouch for it until the key is imported,
+    # as a user does once (README) -- and on rpm 6 (Fedora 45) refuses to
+    # INSTALL it, so this comes first and every install below depends on it.
+    # rpm's exact verdict, so an rpm that failed to run (or a missing file)
+    # cannot pass for one that read the signature and could not vouch for it.
+    rpm -K /pkgs/new.rpm > /tmp/nokey.log 2>&1
+    if grep -qx '/pkgs/new.rpm: digests SIGNATURES NOT OK' /tmp/nokey.log; then
+        ok "without the key, rpm reads the signature and does not vouch for it"
+    else
+        bad "before the key is imported, rpm -K did not say SIGNATURES NOT OK"; cat /tmp/nokey.log
+    fi
+    rpm --import /pkgs/RPM-GPG-KEY-axl-sdk > /tmp/key.log 2>&1 \
+        && ok "the public key imports" || { bad "the public key does not import"; cat /tmp/key.log; }
+    if rpm -K /pkgs/new.rpm /pkgs/newer.rpm /pkgs/old.rpm > /tmp/sig.log 2>&1 \
+            && [ "$(grep -c 'digests signatures OK' /tmp/sig.log)" = 3 ]; then
+        ok "with it, all three packages verify (digests signatures OK)"
+    else
+        bad "a package does not verify with the key imported"; cat /tmp/sig.log
+    fi
     # The base image ships alternatives (and binutils needs it), so the
     # package's Requires(post) would go unproven. Take it away: rpm's own
     # dependency check must then refuse the package, NAMING it -- the direct

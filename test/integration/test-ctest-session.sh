@@ -12,6 +12,8 @@
 #
 # Usage: ./test/integration/test-ctest-session.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -82,7 +84,7 @@ echo "=== cts_take_down: an interrupt cleans up only the runs this script owns =
 # must not remove that run's base, which sits at the same path. A FOREIGN
 # base -- the caller's own directory, as the registration's tmp-setup says
 # (--foreign) -- is never removed. Both front ends call this.
-W=$(mktemp -d -t axl-cts.XXXXXX); trap 'rm -rf "$W"' EXIT
+W=$(mktemp -d -t axl-cts.XXXXXX); axl_trap_exit 'rm -rf "$W"'
 mkdir -p "$W/bin" "$W/mine" "$W/theirs"
 # No exec: the process must stay NAMED ctest, which is how cts_start finds it.
 printf '#!/bin/bash\nsleep 30\n' > "$W/bin/ctest"; chmod +x "$W/bin/ctest"

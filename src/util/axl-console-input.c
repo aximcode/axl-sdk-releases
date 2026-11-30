@@ -14,6 +14,7 @@
 #include <axl/axl-console-ops.h>
 #include <axl/axl-macros.h>
 #include <axl/axl-mem.h>
+#include <axl/axl-runtime.h>
 #include <axl/axl-str.h>
 
 // UEFI scan codes (UEFI 2.11 §12.3.3) — the subset full-screen apps use.
@@ -31,6 +32,78 @@
 /* SCAN_ESC (0x17) comes from <uefi/axl-uefi-extra.h> via axl-uefi.h. */
 
 // ---------------------------------------------------------------------------
+// Registry critical sections
+// ---------------------------------------------------------------------------
+
+/* The registry is changed only at TPL_NOTIFY, and allocation and free are kept
+   out of those sections and out of the firing walk: the registry then never
+   depends on the allocator being safe to call at TPL_NOTIFY or from inside a
+   dispatch, and never holds the raise across allocator work. Every section
+   opens and closes through these two, which -- with the test-only check on --
+   compare the allocator's counters across it and count a section that moved
+   them. A notify CALLBACK is the registrant's code and is excluded
+   (fire_key_notifies re-takes the snapshot around each). */
+typedef struct {
+    unsigned    tpl;
+    bool        armed;   /* the check was on when `mem` was taken */
+    AxlMemStats mem;
+} NotifySection;
+
+static bool   g_notify_mem_check;        /* test seam: check sections */
+static size_t g_notify_mem_violations;   /* sections that allocated or freed */
+
+static void
+section_snap(NotifySection *sec)
+{
+    sec->armed = g_notify_mem_check;
+    if (sec->armed) {
+        axl_mem_get_stats(&sec->mem);
+    }
+}
+
+static void
+section_judge(const NotifySection *sec)
+{
+    if (sec->armed) {
+        AxlMemStats now;
+        axl_mem_get_stats(&now);
+        if (now.count != sec->mem.count || now.total_count != sec->mem.total_count) {
+            g_notify_mem_violations++;
+        }
+    }
+}
+
+static void
+section_enter(NotifySection *sec)
+{
+    sec->tpl = axl_tpl_raise(AXL_TPL_NOTIFY);
+    section_snap(sec);
+}
+
+static void
+section_leave(const NotifySection *sec)
+{
+    section_judge(sec);
+    axl_tpl_restore(sec->tpl);
+}
+
+/* Test seam (no public header): turn the check on, zeroing the count. */
+void
+_axl_console_input_test_mem_check(bool on)
+{
+    g_notify_mem_check      = on;
+    g_notify_mem_violations = 0;
+}
+
+/* Test seam: how many registry sections allocated or freed since the check
+   was turned on. */
+size_t
+_axl_console_input_test_mem_violations(void)
+{
+    return g_notify_mem_violations;
+}
+
+// ---------------------------------------------------------------------------
 // Ring + notify registry (TPL-safe against injection-vs-read preemption)
 // ---------------------------------------------------------------------------
 
@@ -38,6 +111,54 @@ void
 axl_console_input_init(AxlConsoleInput *e)
 {
     axl_memset(e, 0, sizeof(*e));
+}
+
+/* Free a chain of records linked through `next`. Outside any raise. */
+static void
+free_notify_chain(AxlConsoleKeyNotify *n)
+{
+    while (n != NULL) {
+        AxlConsoleKeyNotify *next = n->next;
+        axl_free(n);
+        n = next;
+    }
+}
+
+/* Free the records already unlinked onto the reap list -- outside the raise,
+   and only when the caller is at TPL_CALLBACK or below, so no free runs inside
+   a dispatch: a caller above that (a notify callback) leaves them for a later
+   call or fini. */
+static void
+reap_notifies(AxlConsoleInput *e)
+{
+    if (e->notify_reap == NULL || axl_tpl_current() > AXL_TPL_CALLBACK) {
+        return;
+    }
+    NotifySection sec;
+    section_enter(&sec);
+    AxlConsoleKeyNotify *chain = e->notify_reap;
+    e->notify_reap = NULL;
+    section_leave(&sec);
+    free_notify_chain(chain);
+}
+
+void
+axl_console_input_fini(AxlConsoleInput *e)
+{
+    if (e == NULL) {
+        return;
+    }
+    NotifySection sec;
+    section_enter(&sec);
+    AxlConsoleKeyNotify *live = e->notify_head;
+    AxlConsoleKeyNotify *reap = e->notify_reap;
+    e->notify_head = NULL;
+    e->notify_tail = NULL;
+    e->notify_reap = NULL;
+    e->notify_dead = false;
+    section_leave(&sec);
+    free_notify_chain(live);
+    free_notify_chain(reap);
 }
 
 void
@@ -107,39 +228,72 @@ key_registered(const EFI_KEY_DATA *reg, const EFI_KEY_DATA *in, bool key_only)
     return true;
 }
 
+/* Unlink the entries unregistered during a firing pass onto the reap list.
+   Runs inside the outermost pass's raise once that pass has ended, so no walk
+   is in progress -- and frees nothing: reap_notifies() does, later. */
+static void
+sweep_dead_notifies(AxlConsoleInput *e)
+{
+    AxlConsoleKeyNotify **link = &e->notify_head;
+    AxlConsoleKeyNotify  *prev = NULL;
+    while (*link != NULL) {
+        AxlConsoleKeyNotify *n = *link;
+        if (n->live) {
+            prev = n;
+            link = &n->next;
+        } else {
+            *link          = n->next;
+            n->next        = e->notify_reap;
+            e->notify_reap = n;
+        }
+    }
+    e->notify_tail = prev;
+    e->notify_dead = false;
+}
+
 /* Fire every registration matching `key`. UEFI semantics: notifies run when a key
    is INSERTED into the queue, not when it is read, and they do not consume it.
    Called after the push has dropped back to the caller's TPL -- a notify handler
    may signal events or touch protocols, neither safe at TPL_HIGH_LEVEL.
    TPL_NOTIFY matches where EDK2's keyboard drivers dispatch. A producer that is
-   NOT the queue owner leaves notify[] empty (it forwards registrations to the real
-   console), so this loop finds nothing and is a no-op there. */
+   NOT the queue owner leaves the registry empty (it forwards registrations to the
+   real console), so this finds nothing and is a no-op there.
+
+   A callback may register or unregister notifies (its own included) while this
+   runs. No record is unlinked while a pass walks -- an unregister then only
+   clears `live` -- so holding a record across a callback is safe, and the walk
+   stops at the tail it started with, so an entry a callback appends first fires
+   on the next key. The outermost pass sweeps the dead entries when it ends.
+   Registration and unregistration change the list at TPL_NOTIFY, so a
+   registrant at a lower TPL cannot be preempted mid-update by a pass. */
 static void
 fire_key_notifies(AxlConsoleInput *e, const EFI_KEY_DATA *key, bool key_only)
 {
-    /* Skip the TPL raise entirely when no notify is registered — the common case
-       for a pure-inject producer, and the case (empty notify[]) a non-owner tap is
-       always in. Injection runs at <= TPL_NOTIFY, so a registration (at
-       TPL_APPLICATION) cannot preempt this scan to add a slot mid-loop. */
-    bool any = false;
-    for (size_t i = 0; i < AXL_CONSOLE_KEY_NOTIFY_MAX; i++) {
-        if (e->notify[i].in_use) {
-            any = true;
+    /* Skip the TPL raise entirely when nothing is registered -- the common case
+       for a pure-inject producer, and the case a non-owner tap is always in. */
+    if (e->notify_head == NULL) {
+        return;
+    }
+    NotifySection sec;
+    section_enter(&sec);
+    AxlConsoleKeyNotify *last = e->notify_tail;
+    e->notify_firing++;
+    for (AxlConsoleKeyNotify *n = e->notify_head; n != NULL; n = n->next) {
+        if (n->live && key_registered(&n->key, key, key_only)) {
+            EFI_KEY_DATA copy = *key;   /* callee takes a mutable pointer */
+            section_judge(&sec);        /* the callback is the registrant's */
+            n->fn(&copy);
+            section_snap(&sec);
+        }
+        if (n == last) {
             break;
         }
     }
-    if (!any) {
-        return;
+    e->notify_firing--;
+    if (e->notify_firing == 0 && e->notify_dead) {
+        sweep_dead_notifies(e);
     }
-    EFI_TPL old = gBS->RaiseTPL(TPL_NOTIFY);
-    for (size_t i = 0; i < AXL_CONSOLE_KEY_NOTIFY_MAX; i++) {
-        AxlConsoleKeyNotify *n = &e->notify[i];
-        if (n->in_use && n->fn != NULL && key_registered(&n->key, key, key_only)) {
-            EFI_KEY_DATA copy = *key;   /* callee takes a mutable pointer */
-            n->fn(&copy);
-        }
-    }
-    gBS->RestoreTPL(old);
+    section_leave(&sec);
 }
 
 /* The notifies fire whether or not the key fits: a keyboard driver runs them on
@@ -262,6 +416,23 @@ axl_console_input_read_key_ex(AxlConsoleInput *e, EFI_KEY_DATA *out)
 // Notify registry
 // ---------------------------------------------------------------------------
 
+/* The live registration of exactly this key pattern and function, or NULL.
+   Called inside the registry's raise. */
+static AxlConsoleKeyNotify *
+find_live_notify(AxlConsoleInput *e, const EFI_KEY_DATA *kd, EFI_KEY_NOTIFY_FUNCTION fn)
+{
+    for (AxlConsoleKeyNotify *n = e->notify_head; n != NULL; n = n->next) {
+        if (n->live && n->fn == fn
+            && n->key.Key.ScanCode == kd->Key.ScanCode
+            && n->key.Key.UnicodeChar == kd->Key.UnicodeChar
+            && n->key.KeyState.KeyShiftState == kd->KeyState.KeyShiftState
+            && n->key.KeyState.KeyToggleState == kd->KeyState.KeyToggleState) {
+            return n;
+        }
+    }
+    return NULL;
+}
+
 EFI_STATUS
 axl_console_input_register_notify(AxlConsoleInput *e, EFI_KEY_DATA *kd,
                                   EFI_KEY_NOTIFY_FUNCTION fn, void **handle)
@@ -269,35 +440,120 @@ axl_console_input_register_notify(AxlConsoleInput *e, EFI_KEY_DATA *kd,
     if (kd == NULL || fn == NULL || handle == NULL) {
         return EFI_INVALID_PARAMETER;
     }
-    for (size_t i = 0; i < AXL_CONSOLE_KEY_NOTIFY_MAX; i++) {
-        AxlConsoleKeyNotify *n = &e->notify[i];
-        if (!n->in_use) {
-            n->key    = *kd;
-            n->fn     = fn;
-            n->in_use = true;
-            *handle = n;   /* slot address; the array never moves */
-            return EFI_SUCCESS;
-        }
+    reap_notifies(e);
+    /* Allocate at the caller's TPL; the raise below only links the record in. */
+    AxlConsoleKeyNotify *n = axl_malloc(sizeof(*n));
+    if (n == NULL) {
+        /* Deliberately silent: this runs inside the wrapped console path, and a
+           warning would write to a console the producer owns. The caller gets
+           the status, which is what EFI_SIMPLE_TEXT_INPUT_EX specifies. */
+        return EFI_OUT_OF_RESOURCES;
     }
-    /* Deliberately silent: this runs inside the wrapped console path, and a warning
-       would write to a console the producer owns. The caller gets the status, which
-       is what EFI_SIMPLE_TEXT_INPUT_EX specifies. */
-    return EFI_OUT_OF_RESOURCES;
+    n->next = NULL;
+    n->key  = *kd;
+    n->fn   = fn;
+    n->live = true;
+
+    NotifySection sec;
+    section_enter(&sec);
+    /* The same (key, function) pair already registered gets its existing handle
+       back, as EDK2's input drivers do: with no capacity bound, a registrant
+       re-registering its list would otherwise grow the registry without end and
+       fire each callback once per copy. */
+    AxlConsoleKeyNotify *same = find_live_notify(e, kd, fn);
+    if (same == NULL) {
+        if (e->notify_tail != NULL) {
+            e->notify_tail->next = n;
+        } else {
+            e->notify_head = n;
+        }
+        e->notify_tail = n;
+    }
+    section_leave(&sec);
+
+    if (same != NULL) {
+        axl_free(n);   /* after the raise: the unused record */
+        *handle = same;
+    } else {
+        *handle = n;
+    }
+    return EFI_SUCCESS;
 }
 
 EFI_STATUS
 axl_console_input_unregister_notify(AxlConsoleInput *e, void *handle)
 {
-    /* Only accept a handle we minted: it must point at one of our slots. */
-    for (size_t i = 0; i < AXL_CONSOLE_KEY_NOTIFY_MAX; i++) {
-        AxlConsoleKeyNotify *n = &e->notify[i];
-        if (handle == n && n->in_use) {
-            n->in_use = false;
-            n->fn     = NULL;
-            return EFI_SUCCESS;
+    EFI_STATUS    st = EFI_INVALID_PARAMETER;
+    NotifySection sec;
+    section_enter(&sec);
+    /* Matched by address and never dereferenced before the match: a handle
+       that is not one of our live records is refused. (A stale handle whose
+       memory a later record reused matches that record -- the EDK2 contract.) */
+    AxlConsoleKeyNotify *prev = NULL;
+    for (AxlConsoleKeyNotify *n = e->notify_head; n != NULL; prev = n, n = n->next) {
+        if (n != handle || !n->live) {
+            continue;
         }
+        n->live = false;
+        e->notify_gen++;   /* a removal: index-based readers start over */
+        if (e->notify_firing > 0) {
+            e->notify_dead = true;   /* a pass is walking: it sweeps this */
+        } else {
+            if (prev != NULL) {
+                prev->next = n->next;
+            } else {
+                e->notify_head = n->next;
+            }
+            if (e->notify_tail == n) {
+                e->notify_tail = prev;
+            }
+            n->next        = e->notify_reap;
+            e->notify_reap = n;
+        }
+        st = EFI_SUCCESS;
+        break;
     }
-    return EFI_INVALID_PARAMETER;
+    section_leave(&sec);
+    reap_notifies(e);   /* frees after the raise, at TPL_CALLBACK or below */
+    return st;
+}
+
+uint32_t
+axl_console_input_notify_gen(const AxlConsoleInput *e)
+{
+    return e->notify_gen;
+}
+
+bool
+axl_console_input_dispatching(const AxlConsoleInput *e)
+{
+    return e->notify_firing != 0;
+}
+
+bool
+axl_console_input_notify_copy(AxlConsoleInput *e, size_t i, EFI_KEY_DATA *key,
+                              EFI_KEY_NOTIFY_FUNCTION *fn)
+{
+    if (key == NULL || fn == NULL) {
+        return false;
+    }
+    bool          found = false;
+    NotifySection sec;
+    section_enter(&sec);
+    for (AxlConsoleKeyNotify *n = e->notify_head; n != NULL; n = n->next) {
+        if (!n->live) {
+            continue;
+        }
+        if (i == 0) {
+            *key  = n->key;
+            *fn   = n->fn;
+            found = true;
+            break;
+        }
+        i--;
+    }
+    section_leave(&sec);
+    return found;
 }
 
 // ---------------------------------------------------------------------------

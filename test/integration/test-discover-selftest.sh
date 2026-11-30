@@ -1,6 +1,8 @@
 #!/bin/bash
 # test-discover-selftest.sh — host-only checks for lib/discover.sh (no QEMU).
 # Not a QEMU integration test; excluded from discovery by name.
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 cd "$(dirname "$0")"
 source lib/discover.sh
@@ -19,7 +21,7 @@ check() {
 }
 
 # Fixture script with a full meta tag.
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); axl_trap_exit 'rm -rf "$tmp"'
 cat > "$tmp/test-fixture-qemu.sh" <<'EOF'
 #!/bin/bash
 # test-meta: arch=both needs=swtpm,openssl est=42 local-only=1
@@ -121,7 +123,7 @@ check "test_meta_arch_bad is silent on a good one" \
 # whole point of the field is that the runner builds what the test builds. A
 # test that grows a second fixture and forgets the header would put itself
 # straight back into the stale-key hole this closes, silently.
-lintdir=$(mktemp -d); trap 'rm -rf "$tmp" "$lintdir"' EXIT
+lintdir=$(mktemp -d); axl_trap_exit 'rm -rf "$tmp" "$lintdir"'
 mkdir -p "$lintdir/lib"
 lint_out() {   # $1 = script body; echoes the lint output plus rc=N
     printf '%s\n' "$1" > "$lintdir/test-probe-qemu.sh"
@@ -181,7 +183,11 @@ bbret=$(lint_out '#!/bin/bash
 grep -q '^rc=1$' <<<"$bbret" && grep -qxF 'test-probe-qemu.sh: build-backend= is retired with the Makefile (5.0.0); remove it' <<<"$bbret" \
     && echo "  PASS: a build-backend= is refused by name" \
     || { echo "  FAIL: a build-backend= was not refused by name: $bbret"; fail=1; }
+# The four-prefix-word case is the one ONLY the `make -C "$PROJECT_DIR"`
+# shape sees (the command-position shape allows three): without it, that
+# shape could be deleted and every case here would still be refused.
 for _spec in 'make -C:make -C "$PROJECT_DIR" ARCH=x64 probe-fixture' \
+             'make -C behind four prefix words:env A=1 B=2 nice make -C "$PROJECT_DIR" probe-fixture' \
              'a bare make:make probe-fixture ARCH=x64' \
              'a make behind timeout:timeout 300 make probe-fixture' \
              'a make after then:if true; then make probe-fixture; fi' \
@@ -208,6 +214,29 @@ grep -q '^rc=1$' <<<"$mklib" && grep -qxF 'test-probe-qemu.sh runs make, which n
     && echo "  PASS: a make in a sourced lib is refused" \
     || { echo "  FAIL: a make in a sourced lib was not refused: $mklib"; fail=1; }
 rm -f "$lintdir/lib/probe-mk.sh"
+# The scanner reads every file in ONE stream, each opened by a header line.
+# A header holding the PATH went through the quote- and `$(...)`-blanking
+# stages with the code, so a checkout under a directory with two quotes or a
+# `$(` in its name filed every make under a key nobody read: clean. And an
+# EMPTY file opened no header at all, so a scan whose greps then matched
+# nothing failed its pipeline -- killing a `set -e` caller, silently.
+for _odd in "it's the 'repo'" 'do$(lr)x' 'q"u"o'; do
+    _qd="$lintdir/$_odd/integration"; mkdir -p "$_qd/lib"
+    printf '#!/bin/bash\n# test-meta: arch=x64 est=1\nmake probe-fixture ARCH=x64\n' > "$_qd/test-probe-qemu.sh"
+    rc=0; _o=$(TEST_LINT_DIR="$_qd" bash lib/discover.sh --lint 2>&1) || rc=$?
+    [[ $rc -eq 1 ]] && grep -qxF 'test-probe-qemu.sh runs make, which no longer builds this tree (5.0.0) -- build through scripts/axl-build.sh:' <<<"$_o" \
+        && echo "  PASS: a make is refused under a directory named $_odd" \
+        || { echo "  FAIL: a make under a directory named $_odd was not refused (rc=$rc): $_o"; fail=1; }
+    rm -rf "${lintdir:?}/${_odd%%/*}"
+done
+: > "$lintdir/lib/probe-empty.sh"
+printf '#!/bin/bash\nsource "$(dirname "$0")/lib/probe-empty.sh"\n' > "$lintdir/test-probe-empty.sh"
+rc=0
+_o=$(bash -c 'set -euo pipefail; source lib/discover.sh; test_sourced_files "$1"; echo END' _ "$lintdir/test-probe-empty.sh" 2>&1) || rc=$?
+[[ $rc -eq 0 && "$(tail -1 <<<"$_o")" == END && "$(grep -c 'probe-empty.sh$' <<<"$_o")" == 2 ]] \
+    && echo "  PASS: an empty sourced lib does not kill a set -e caller" \
+    || { echo "  FAIL: an empty sourced lib killed a set -e caller (rc=$rc): $_o"; fail=1; }
+rm -f "$lintdir/lib/probe-empty.sh" "$lintdir/test-probe-empty.sh"
 # CONTROLS: `make` that is not a make -- a word in a comment or in a quoted
 # message, a cmake call -- is no refusal.
 # (A heredoc, not a '...' literal: the body has single quotes of its own.)
@@ -568,7 +597,7 @@ grep -q '^rc=0$' <<<"$toolpath" \
 # --- guest=: a test that runs on a pooled guest ------------------------------
 #
 # guest=<class> means `run-integration.sh --pool` runs it under `axlpool
-# run`. That only works for a test whose commands are a checked-in
+# lease`. That only works for a test whose commands are a checked-in
 # <TestName>.nsh it runs through test_use_nsh, on a class that exists; each
 # way of getting that wrong fails the lint by name rather than at run time.
 printf '[class.standard]\n' > "$lintdir/classes.toml"
@@ -588,6 +617,19 @@ g=$(guest_lint '#!/bin/bash
 # test-meta: arch=x64 est=1 guest=nope
 test_use_nsh' 1)
 check "guest=: an unknown class fails, named" "$(grep -c 'guest=nope is not a class in' <<<"$g") $(tail -1 <<<"$g")" "1 rc=1"
+# A class only axlvmpool.toml defines (the off-network sshd boots: P6 slice
+# 5) is a class too -- axlpool, which cannot serve it, boots the test and the
+# run says so -- but one in NEITHER file still fails.
+printf '[class.vmonly]\nextends = "plain"\n' > "$lintdir/axlvmpool.toml"
+g=$(TEST_LINT_VMCLASSES="$lintdir/axlvmpool.toml" guest_lint '#!/bin/bash
+# test-meta: arch=x64 est=1 guest=vmonly
+test_use_nsh' 1)
+check "guest=: a class only axlvmpool.toml defines passes the lint" "$(tail -1 <<<"$g")" "rc=0"
+g=$(TEST_LINT_VMCLASSES="$lintdir/axlvmpool.toml" guest_lint '#!/bin/bash
+# test-meta: arch=x64 est=1 guest=nope
+test_use_nsh' 1)
+check "...and a class in neither file still fails, naming both" \
+    "$(grep -cxF "test-probe-qemu.sh: guest=nope is not a class in $lintdir/classes.toml or $lintdir/axlvmpool.toml" <<<"$g") $(tail -1 <<<"$g")" "1 rc=1"
 g=$(guest_lint '#!/bin/bash
 # test-meta: arch=x64 est=1 guest=standard
 test_use_nsh' 0)
@@ -618,6 +660,22 @@ g=$(guest_lint '#!/bin/bash
 # test-meta: arch=x64 est=1 guest=standard
 "$RUN_QEMU" --nsh x.nsh app.efi' 0)
 check "guest=: a call through a RUN_QEMU variable counts" "$(tail -1 <<<"$g")" "rc=0"
+# ...in the test, or in a lib/*.sh it sources (a scenario runner's calls).
+mkdir -p "$lintdir/lib"
+printf '%s\n' 'RUN_QEMU="$PROJECT_DIR/scripts/run-qemu.sh"' 'run_shot() { "$RUN_QEMU" --screenshot x.png app.efi; }' \
+    > "$lintdir/lib/rq-lib.sh"
+printf '%s\n' '# scripts/run-qemu.sh named only in a comment' 'other() { :; }' > "$lintdir/lib/rq-quiet-lib.sh"
+g=$(guest_lint '#!/bin/bash
+# test-meta: arch=x64 est=1 guest=standard
+source "$(dirname "$0")/lib/rq-lib.sh"
+run_shot' 0)
+check "guest=: run-qemu.sh called from a lib/*.sh the test sources counts" "$(tail -1 <<<"$g")" "rc=0"
+g=$(guest_lint '#!/bin/bash
+# test-meta: arch=x64 est=1 guest=standard
+source "$(dirname "$0")/lib/rq-quiet-lib.sh"
+echo hi | test_set_startup' 0)
+check "guest=: ...a sourced lib naming run-qemu.sh only in a comment does not" \
+    "$(grep -c 'guest=standard but runs no guest the pool can take' <<<"$g") $(tail -1 <<<"$g")" "1 rc=1"
 # A GENERATED script (test_use_nsh_text) is the third way: in a function of
 # a lib/*.sh the test sources -- transitively -- and that the test or its libs
 # CALL (lib/ssh-hostile-lib.sh's hostile_boot). Sourcing the lib for its other
@@ -666,6 +724,24 @@ g=$(guest_lint '#!/bin/bash
 source "$(dirname "$0")/lib/heredoc-lib.sh"
 heredoc_boot' 0)
 check "guest=: ... and the same lib passes when the generator IS called" "$(tail -1 <<<"$g")" "rc=0"
+# The generator called behind environment assignments -- a value with a
+# space quoted, as test-sshd-start-linkdown-qemu.sh's
+# `SSHD_DHCP_WAIT="sleep.efi 3" sshd_boot ""` -- is still the call. The
+# control: the name only as an assignment's VALUE is no call.
+g=$(guest_lint '#!/bin/bash
+# test-meta: arch=x64 est=1 guest=standard
+source "$(dirname "$0")/lib/gen-lib.sh"
+if true; then
+    A_WAIT="sleep.efi 3" B=x gen_boot ""
+fi' 0)
+check "guest=: the generating call behind VAR=value prefixes (one quoted) passes" "$(tail -1 <<<"$g")" "rc=0"
+g=$(guest_lint '#!/bin/bash
+# test-meta: arch=x64 est=1 guest=standard
+source "$(dirname "$0")/lib/gen-lib.sh"
+X=gen_boot
+echo hi | test_set_startup' 0)
+check "guest=: the generator named only as an assignment's value does not count" \
+    "$(grep -c 'guest=standard but runs no guest the pool can take' <<<"$g") $(tail -1 <<<"$g")" "1 rc=1"
 
 # --- every guest is accounted for: a class, or guest=none with its reason ----
 #
@@ -678,7 +754,6 @@ noguest='launches a guest but declares no guest= (a pool class, or guest=none wi
 for _l in 'test_run_foreground' 'test_run_background' 'test_timing_begin fg' \
           '"$PROJECT_DIR/scripts/run-qemu.sh" app.efi' '"$RUN_QEMU" app.efi' \
           'qemu-system-x86_64 -M none' '"${TEST_QEMU_CMD[@]}"' \
-          'python3 "$PROJECT_DIR/test/pool/pool-cases.py" X64' \
           '"$TEST_QEMU_BIN" -M q35' '"$QEMU_BIN" -M q35' \
           'DEMO="$PROJECT_DIR/scripts/ssh-demo.sh"' '"$PROJECT_DIR/scripts/axl-emulate" app.efi'; do
     g=$(guest_lint "#!/bin/bash
@@ -748,6 +823,38 @@ g=$(guest_lint '#!/bin/bash
 # guest=none: the boot path is the subject
 test_run_foreground' 0)
 check "guest=none is not looked up as a class" "$(grep -c 'is not a class' <<<"$g")" "0"
+# leases=<class>[,<class>]: a guest=none test that leases guests ITSELF
+# (test-observed-images.sh) names the classes, so a pooled run gives it their
+# slots and keys its cache by the pool. Only beside guest=none (a guest=
+# test's one lease is the runner's), and every class must exist.
+printf '[class.standard]\n[class.plain]\n' > "$lintdir/classes.toml"
+g=$(guest_lint '#!/bin/bash
+# test-meta: arch=x64 est=1 guest=none leases=standard,plain
+# guest=none: it leases for itself
+test_run_foreground' 0)
+check "leases=: guest=none naming two classes passes" "$(tail -1 <<<"$g")" "rc=0"
+g=$(guest_lint '#!/bin/bash
+# test-meta: arch=x64 est=1 guest=none leases=standard,nope
+# guest=none: it leases for itself
+test_run_foreground' 0)
+check "leases=: an unknown class fails, named" \
+    "$(grep -cxF "test-probe-qemu.sh: leases=nope is not a class in $lintdir/classes.toml" <<<"$g") $(tail -1 <<<"$g")" "1 rc=1"
+g=$(guest_lint '#!/bin/bash
+# test-meta: arch=x64 est=1 guest=standard leases=plain
+test_use_nsh' 1)
+check "leases=: beside guest=<class> fails, named (the runner holds that lease)" \
+    "$(grep -cxF 'test-probe-qemu.sh: leases= is for a guest=none test that leases for itself, not beside guest=standard' <<<"$g") $(tail -1 <<<"$g")" "1 rc=1"
+g=$(guest_lint '#!/bin/bash
+# test-meta: arch=x64 est=1 leases=standard
+true' 0)
+check "leases=: with no guest= at all fails, named (it says guest=none and why)" \
+    "$(grep -cxF 'test-probe-qemu.sh: leases= is for a guest=none test that leases for itself, not beside no guest=' <<<"$g") $(tail -1 <<<"$g")" "1 rc=1"
+g=$(guest_lint '#!/bin/bash
+# test-meta: arch=x64 est=1 guest=none leases=standard,standard
+# guest=none: it leases for itself
+test_run_foreground' 0)
+check "leases=: a class named twice fails, named" \
+    "$(grep -cxF 'test-probe-qemu.sh: leases=standard is named twice' <<<"$g") $(tail -1 <<<"$g")" "1 rc=1"
 rm -rf "$lintdir/lib"
 rm -f "$lintdir/test-probe-qemu.nsh" "$lintdir/classes.toml"
 
@@ -818,7 +925,28 @@ check "control: guest=plain is labelled and registered with its class" \
     "$(main_line test-gplain-qemu | grep -o 'guest:plain') $(grep -c 'AXL_IT_GUEST \[==\[integration.test-gplain-qemu=plain\]==\]' <<<"$em")" "guest:plain 1"
 check "test_meta_pool_class: none is no class, a class is itself" \
     "[$(test_meta_pool_class "$cpud/test-gnone-qemu.sh")] [$(test_meta_pool_class "$cpud/test-gplain-qemu.sh")]" "[] [plain]"
-rm -f "$cpud/test-gnone-qemu.sh" "$cpud/test-gplain-qemu.sh"
+# leases=: registered with its classes (AXL_IT_LEASES), which pool mode turns
+# into guest slots; a test without it is not listed (control).
+printf '#!/bin/bash\n# test-meta: arch=x64 est=1 guest=none leases=standard,plain\n# guest=none: x\nexit 0\n' > "$cpud/test-glease-qemu.sh"
+em=$(AXL_DISCOVER_DIR="$cpud" bash lib/discover.sh --emit-ctest X64 /r /p)
+check "leases=: registered with its classes, and only it" \
+    "$(grep -c 'AXL_IT_LEASES \[==\[integration.test-glease-qemu=standard,plain\]==\]' <<<"$em") $(grep -c 'AXL_IT_LEASES' <<<"$em")" "1 1"
+# test_runs_pooled: whether THIS run puts the test on the pool -- what keys
+# its skip cache as pooled (lib/run-one.sh). A guest= test when the runner
+# leases for it (AXL_ONE_POOL_SOCK); a leases= test when the run is pooled
+# (AXL_IT_POOL_SOCK set and not empty: empty means the run is not).
+rp() { (unset AXL_ONE_POOL_SOCK AXL_IT_POOL_SOCK; [[ $# -eq 0 ]] || export "$@"
+        test_runs_pooled "$cpud/$T" && echo y || echo n); }
+T=test-gplain-qemu.sh
+check "test_runs_pooled: guest= with the runner's socket / without" \
+    "$(rp AXL_ONE_POOL_SOCK=/s) $(rp AXL_IT_POOL_SOCK=/s)" "y n"
+T=test-glease-qemu.sh
+check "test_runs_pooled: leases= in a pooled run / a run not pooled / outside ctest" \
+    "$(rp AXL_IT_POOL_SOCK=/s) $(rp AXL_IT_POOL_SOCK=) $(rp)" "y n n"
+T=test-gnone-qemu.sh
+check "test_runs_pooled: guest=none without leases= never" \
+    "$(rp AXL_IT_POOL_SOCK=/s AXL_ONE_POOL_SOCK=/s)" "n"
+rm -f "$cpud/test-gnone-qemu.sh" "$cpud/test-gplain-qemu.sh" "$cpud/test-glease-qemu.sh"
 # est= is the COST only for a test the tree's cost data does not know: ctest
 # ignores its own measured averages for any test with a COST property, so an
 # unconditional COST would throw the measurement away on every run.

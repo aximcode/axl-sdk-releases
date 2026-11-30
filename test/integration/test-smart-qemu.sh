@@ -19,6 +19,8 @@
 #
 # Usage: ./test/integration/test-smart-qemu.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,7 +34,7 @@ WORK="$(mktemp -d)"
 LOG="$WORK/serial.log"
 NVME="$WORK/nvme.img"; SATA="$WORK/sata.img"; SCSI="$WORK/scsi.img"
 cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 truncate -s 32M "$NVME"; truncate -s 32M "$SATA"; truncate -s 32M "$SCSI"
 

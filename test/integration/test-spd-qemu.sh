@@ -1,9 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=11 local-only=1 builds=smbus-hc-shim guest=none
-# guest=none: not converted yet (pool design §6.7 step 8 item 9): its SMBus
-#   EEPROM is backed by test/data/spd-ddr4-micron-8gb.bin, named by absolute
-#   path (memory-backend-file mem-path=$PROJECT_DIR/...); classes.toml has no
-#   tree-relative path form, and the pool keys no class on a mem-path file.
+# test-meta: arch=x64 needs= est=11 local-only=1 builds=smbus-hc-shim guest=spd_eeprom
 # test-spd-qemu.sh — exercise AxlSpd's wire path against a custom SPD
 # blob attached at QEMU's SMBus 0x50.
 #
@@ -56,15 +52,9 @@ test_add_efi "$NATIVE_DIR/SmbusHcShim.efi"
 # (LoadedImage->FilePath dirname + jedec.json5) finds it without a flag.
 cp "$JEDEC_FILE" "$TEST_STAGING/jedec.json5"
 
-{
-    echo "@echo -off"
-    echo "fs0:"
-    echo "cd \\"
-    echo "load SmbusHcShim.efi"
-    echo "memspd.efi list"
-    echo "memspd.efi show 0x50"
-    echo "reset -s"
-} | test_set_startup
+# Its commands are in test-spd-qemu.nsh (booted, test_use_nsh
+# appends the reset -s that powers the guest off).
+test_use_nsh
 
 test_build_image
 test_build_qemu_cmd

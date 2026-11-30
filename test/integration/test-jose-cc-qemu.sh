@@ -17,6 +17,8 @@
 #
 # Usage: ./test/integration/test-jose-cc-qemu.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,14 +55,14 @@ AXL_CC="$SDK_PREFIX/bin/axl-cc"
 
 EFI="$(mktemp -d)/jose-demo.efi"
 cleanup() { rm -rf "$(dirname "$EFI")"; }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 echo "+ axl-cc jose-demo.c -o jose-demo.efi"
 "$AXL_CC" --arch x64 "$PROJECT_DIR/sdk/examples/jose-demo.c" -o "$EFI"
 [[ -f "$EFI" ]] || { echo "FAIL: axl-cc did not produce $EFI"; exit 1; }
 
 LOG="$(mktemp)"
-trap 'rm -rf "$(dirname "$EFI")"; rm -f "$LOG"' EXIT
+axl_trap_exit 'rm -rf "$(dirname "$EFI")"; rm -f "$LOG"'
 
 # Generous timeout: the demo runs a live RSA-3072 keygen (slow under TCG).
 timeout 200s "$PROJECT_DIR/scripts/run-qemu.sh" --timeout 170 \

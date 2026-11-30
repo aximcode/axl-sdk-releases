@@ -5,21 +5,26 @@
 # boot gives the guest a different network; sshd brings the network up
 # ITSELF in all but the first (no `ifconfig` in the startup).
 #
-# THREE TESTS, SIX BOOTS. This was test-sshd-start-qemu.sh, six boots run
+# SIX TESTS, SIX BOOTS. This was test-sshd-start-qemu.sh, six boots run
 # one after another in ~140 s; one test is the unit the runner's pool
-# parallelises, so the boots were split into three parts that source this
-# file and run their boots exactly as before:
+# parallelises, so the boots were split into parts that source this file
+# and run their boots exactly as before -- then into one part per boot
+# (P6 slice 5), as a lease is one machine and each boot's NIC set is a
+# class of its own in axlvmpool.toml (lib/sshd-pool-nics.sh):
 #
-#   test-sshd-start-qemu.sh          two, race
-#   test-sshd-start-nolease-qemu.sh  nolease
-#   test-sshd-start-nonet-qemu.sh    linkdown, alldown, nonic
+#   test-sshd-start-two-qemu.sh       two       sshd_start_two
+#   test-sshd-start-race-qemu.sh      race      sshd_start_race
+#   test-sshd-start-nolease-qemu.sh   nolease   sshd_nolease
+#   test-sshd-start-linkdown-qemu.sh  linkdown  sshd_nonet_linkdown
+#   test-sshd-start-alldown-qemu.sh   alldown   sshd_nonet_alldown
+#   test-sshd-start-nonic-qemu.sh     nonic     sshd_nonet_nonic
 #
 # Every check is in exactly one part; each part ends with
 # sshd_start_finish and its own expected count.
 #
 # Every boot ends with a clean leak verdict for every image that unloaded.
 # The driver sweep itself (drivers\<arch> beside sshd.efi) is
-# test-sshd-sweep-qemu.sh.
+# lib/sshd-sweep-lib.sh's three parts.
 
 export TEST_SKIP_RATCHET=1
 

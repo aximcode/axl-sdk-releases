@@ -209,6 +209,13 @@ typedef struct {
                                          ///< of truth for both
                                          ///< axl_service_attach_driver and
                                          ///< the AXL_SERVICE_DRIVER macro.
+    bool                  log_to_console;///< true: log to the console while
+                                         ///< running, as before this field
+                                         ///< existed. false (the default):
+                                         ///< see "A running service's log"
+                                         ///< at axl_service_log_text().
+    /* Maintainers: new fields go after this one, and zero must mean the
+       default -- a descriptor built before a field existed reads it as 0. */
 } AxlService;
 
 /**
@@ -1248,14 +1255,145 @@ axl_service_set_degraded(
                             ///< Ignored when clearing.
 );
 
+/** Bytes of whole lines a running service's own log keeps; the oldest
+    lines are dropped first to make room. */
+#define AXL_SERVICE_LOG_KEEP_BYTES  8192
+/** The widest line the log keeps, its line ending and a NUL included:
+    longer records are cut to fit. */
+#define AXL_SERVICE_LOG_LINE_SIZE   320
+/** Log lines `status` shows under the state line unless `-n` says (the
+    number systemctl status shows). */
+#define AXL_SERVICE_STATUS_LINES    10
+
+/**
+ * @brief A snapshot of a running service's own log.
+ *
+ * **A running service's log.** While an AXL_SERVICE_DRIVER image runs, every
+ * record it logs -- from setup's first line to teardown's last -- is kept in
+ * a log of its own, the newest #AXL_SERVICE_LOG_KEEP_BYTES of whole lines.
+ * From the end of setup to the start of teardown, a line it logs ABOVE
+ * `TPL_APPLICATION` -- from its loop, a timer, an event notify -- goes only
+ * to that log: such a line can interrupt the Shell's console write
+ * part-way and land in the middle of it. A line it logs AT
+ * `TPL_APPLICATION` -- a foreground command calling into it, as the Shell's
+ * `ls` calls a filesystem driver -- is that command's own output and prints
+ * as well, unless it was logged inside a call into the image's own console
+ * tap or device (a console share or renderer behind it, serving the Shell's
+ * own write): that interrupts the write the same way, and goes only to the
+ * log. setup's and teardown's lines print, as do its leak verdict and a
+ * failed teardown's report; after that report the raised-TPL lines go only
+ * to the log again, as after a setup that held: the half-stopped service may
+ * still hold callbacks that log. (A loop the driver runs itself at
+ * `TPL_APPLICATION`, inside such a foreground call -- a synchronous wait --
+ * counts as that call: its lines print.) Exceptions, which keep the console
+ * as it was:
+ *   - the descriptor sets `log_to_console`;
+ *   - the image's console output already goes to a serial port
+ *     (axl_log_set_console_serial()): it is left there, and still kept;
+ *   - the log could not be started (it takes one of the image's 8
+ *     log-handler slots, and none was free) or published: the service runs
+ *     as before, with one warning;
+ *   - axl_service_attach_driver(), whose caller owns the image's logging.
+ *
+ * Each line is the transcript format AxlLog's file and serial sinks write --
+ * the record's date and time, level tag, domain and message -- ended with
+ * `\n`, e.g. `2026-11-18T16:20:01.123456 [INFO ] sshd: listening\n`.
+ *
+ * The log is read whole, in one copy the driver cannot change halfway, so
+ * consecutive lines of one snapshot are always consecutive in the log. It
+ * stays readable while the service is stopping (a held setup, a failed
+ * teardown), which is when `status` most needs it, and goes when the image
+ * unloads. With several images publishing the service (a reload's window),
+ * one of them answers.
+ *
+ * Read across SDK versions: an image built before this existed, or one
+ * whose log layout is older than this reader's, reads as no log.
+ *
+ * **Lines since a mark.** @p gen counts the lines the image has kept since
+ * it started. Save it from one call, and a later call's text ends with the
+ * (*gen - saved) lines kept since -- or, when that is more than the text
+ * holds, every line in it is newer and some were dropped. A mark compares
+ * only with a later read of the SAME image: after a reload, or when another
+ * image answered, *gen can be lower than the mark; treat the whole text as
+ * new then. `sshd stop` reads its failure reason this way.
+ *
+ * Callable at any TPL up to `TPL_NOTIFY`.
+ *
+ * @return the log's text -- @p len bytes of whole lines, then a NUL -- which
+ *     the caller frees with axl_free(); NULL when no image publishes the service's log
+ *     (stopped, built before this SDK, `log_to_console`, or its log could
+ *     not be started), when @p svc is NULL, or when the copy cannot be
+ *     allocated; then @p len and @p gen,
+ *     when given, are set to 0.
+ */
+char *
+axl_service_log_text(
+    const AxlService *svc,   ///< the service (its name finds it)
+    size_t           *len,   ///< [out] bytes of text, excluding the NUL; may be NULL
+    uint64_t         *gen    ///< [out] lines ever kept, read with the text. May
+                             ///< be NULL. See "Lines since a mark"
+);
+
+/**
+ * @brief Print a running service's last log lines.
+ *
+ * Prints the newest @p lines lines of one axl_service_log_text() snapshot
+ * with axl_printf, oldest first, each indented two spaces -- the block
+ * `status` prints under its state line. Prints nothing when there is no log.
+ * Same TPL rule as axl_service_log_text().
+ *
+ * @return the number of lines printed.
+ */
+size_t
+axl_service_log_print(
+    const AxlService *svc,    ///< the service (its name finds it)
+    size_t            lines   ///< at most this many, the newest ones
+);
+
+/**
+ * @brief Print a service's state and its newest log lines -- `status`.
+ *
+ * What `status` prints and exits with, for a launcher that has its own
+ * verbs (or reports several services): one state line -- `<label>: running`,
+ * `<label>: degraded (<reason>)`, `<label>: stopping (<the framework's
+ * reason>)` or `<label>: stopped` -- then axl_service_log_print()'s block of
+ * the newest @p lines. Callable below `TPL_CALLBACK`.
+ *
+ * @return the exit code `status` uses: 0 running or degraded (up, as
+ *     systemd counts degraded), #AXL_SERVICE_EXIT_STOPPING for a stopping
+ *     service, 1 stopped (or a NULL / unnamed @p svc, which prints nothing).
+ */
+int
+axl_service_status_print(
+    const AxlService *svc,     ///< the service (its name finds it)
+    const char       *label,   ///< printed before the colon; NULL for svc->name
+    size_t            lines    ///< log lines under the state (0 = none)
+);
+
 /**
  * @brief Block on the default loop, then stop the service.
  *
  * The standard supervise-and-stop body: blocks on @c axl_loop_default
- * until @c axl_loop_run returns (Ctrl-C, @c axl_loop_quit, or any
- * source removing itself with no others left), then calls
+ * until @c axl_loop_run returns (Ctrl-C or @c axl_loop_quit), then calls
  * axl_service_stop. Returns process-exit-shaped @c int (0 on
  * clean shutdown, 1 on stop failure or unexpected loop error).
+ *
+ * While it blocks it FOLLOWS the service's own log onto the console, as
+ * `journalctl -f` follows a unit: every 100 ms, the lines kept since the
+ * last look, whole and in order, in the log's transcript format (see "A
+ * running service's log" at axl_service_log_text()). What the running
+ * service logs from its loop never reaches the console itself, so its lines
+ * cannot split one another or this program's own output. When more arrived than the log holds, one
+ * line says how many were dropped. It follows from the moment the service's
+ * console went quiet -- setup's lines printed during the start; everything
+ * after, including what the service logged while the caller was still
+ * busy between the start and this call, is followed -- and the stop's
+ * teardown prints as ever. A service whose console never went off
+ * (`log_to_console`, a console redirected to a serial port) prints its own
+ * lines, and nothing is followed. Followed lines go to standard error, as
+ * a service's console lines always did. A line the service logs while the
+ * caller itself calls into it (at `TPL_APPLICATION`) prints at once and is
+ * followed again -- the only case that shows a line twice.
  *
  * Intended for consumers that want the standard supervise body but
  * still need to register their own loop sources (ESC key handler,

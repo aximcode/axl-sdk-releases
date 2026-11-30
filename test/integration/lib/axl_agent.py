@@ -125,6 +125,21 @@ class AgentClient:
         parsed = cast("dict[str, object]", json.loads(body))
         return parsed
 
+    def park(self, tick_ms: int | None = None) -> str:
+        """POST /park: let the guest's tick slow while it is idle; the next
+        request of any kind ends it. Returns the answer (`parked
+        tick_us=<n>`, the tick in force); a refusal raises."""
+        path = "/park" if tick_ms is None else f"/park?tick_ms={tick_ms}"
+        status, body = self._request("POST", path, b"", retry=False)
+        if status != 200:
+            raise RuntimeError(f"/park answered {status}: {body!r}")
+        return body.decode()
+
+    def park_raw(self, query: str) -> tuple[int, str]:
+        """POST /park?@query, its status and answer as they came."""
+        status, body = self._request("POST", f"/park?{query}", b"", retry=False)
+        return status, body.decode()
+
     def raw(self, method: str, path: str, body: bytes | None = None) -> tuple[int, bytes]:
         """Any request, for tests of the protocol's own refusals. A POST is
         never retried (see exec)."""

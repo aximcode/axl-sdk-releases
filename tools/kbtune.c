@@ -581,6 +581,8 @@ run_kbtune(AxlArgs *a)
 
 AXL_TOOL_MAIN(kbtune)
 {
+    /* Packed images load: kbtune-drv.efi ships through the release's pack wrap. */
+    axl_driver_support_packed();
     return axl_args_run(argc, argv, &(AxlArgsNode){
         .name    = "kbtune",
         .help    = "Interactive keyboard debounce tuner (needs a GOP console)",

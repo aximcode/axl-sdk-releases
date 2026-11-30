@@ -1,8 +1,12 @@
 #!/bin/bash
 # test-meta: arch=x64 needs= est=110 local-only=1 guest=none
 # test-meta: builds=ARCH=x64,console-device-smoke,console-device-restore-smoke,console-device-wide-smoke,console-device-passthrough-smoke,console-device-input-smoke,console-device-input-restore-smoke,console-device-wide-restore-smoke,console-device-cycle-smoke,fbcon
-# guest=none: not converted yet (pool design §6.7 step 8 item 10):
-#   --debugcon, --screenshot and --sendkey, a machine no class gives.
+# guest=none: run_scenario (lib/console-device-lib.sh) loads the driver, then
+#   types `ver` at the Shell's interactive prompt -- the spew its discriminator
+#   needs; a leased guest's Shell is the agent's, with no prompt reading the
+#   keys (review, 2026-11-11).
+#   For the Rust pool (Mike, 2026-11-11): it is to give a lease serial input and
+#   an interactive serial Shell, and this test converts after the switch.
 # test-console-device-takeover-qemu.sh — output take-over and restore: eviction, uninstall-restore, passthrough co-paint,
 #
 # Output take-over and restore: eviction, uninstall-restore, passthrough co-paint,

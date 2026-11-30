@@ -50,6 +50,8 @@
 #   ...and again with -Dformat-default=double into <PREFIX-dbl>.
 #
 # thread-local-storage=false is not optional: UEFI provides no TLS.
+source "$(dirname "${BASH_SOURCE[0]}")/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -94,7 +96,7 @@ done
 GCCINC="$("$CC" -print-file-name=include)"
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # The freestanding floor. Both spellings of each syscall: newlib's stdio
 # reaches for the bare names through its *r wrappers, and needing `sbrk` AT ALL
@@ -282,7 +284,7 @@ print(total)
     local member_list
     member_list=$(grep -oE 'libc\.a\(([^)]+)\)' "$out/map.txt" | sort -u || true)
     members=$(printf '%s' "$member_list" | grep -c . || true)
-    if printf '%s' "$member_list" | grep -qiE 'malloc|calloc|realloc|free|sbrk|reent|impure'; then
+    if grep -qiE 'malloc|calloc|realloc|free|sbrk|reent|impure' <<< "$member_list"; then
         alloc="YES"
     else
         alloc="no"

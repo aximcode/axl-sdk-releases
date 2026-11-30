@@ -22,6 +22,7 @@
 #include "axl-console-device-internal.h"   /* _axl_console_device_test_point */
 #include "axl-console-emit.h"
 #include "axl-console-input.h"
+#include "../log/axl-log-line.h"   /* _axl_log_console_call_enter/_leave */
 
 AXL_LOG_DOMAIN("condev");
 
@@ -174,7 +175,13 @@ static AxlConsoleDevice *g_dev;   /* the one active instance */
    counter BEFORE it reads g_dev, so that late call either is counted in time
    (and the uninstall refuses) or reads g_dev == NULL and touches nothing. A
    preemption between the load and the store of the increment is harmless: the
-   preempting code's own calls are balanced before it returns. */
+   preempting code's own calls are balanced before it returns.
+
+   The same bracket tells AxlLog a console call is live, so a line an op logs
+   (a share or renderer behind the device) is held rather than re-entering the
+   device mid-write, and written at the next console line outside a call --
+   never from here, which is inside ConSplitter's loop over its devices
+   (_axl_log_console_call_leave). */
 static volatile uint32_t g_in_call;
 
 /* Enter a counted call. true when a device is installed to serve it. */
@@ -182,6 +189,7 @@ static inline bool
 dev_call_enter(void)
 {
     g_in_call++;
+    _axl_log_console_call_enter();
     __asm__ volatile("" ::: "memory");   /* read g_dev only after the count */
     return g_dev != NULL;
 }
@@ -191,6 +199,7 @@ dev_call_leave(void)
 {
     __asm__ volatile("" ::: "memory");
     g_in_call--;
+    _axl_log_console_call_leave(false);   /* never flush inside ConSplitter */
 }
 
 /* The console-out marker tag ConSplitter binds on lives in the UEFI headers
@@ -1099,8 +1108,13 @@ publish_console_in(AxlConsoleDevice *d)
    take-over (the Shell's Ctrl-C/Ctrl-S among them) for as long as it lives,
    while the registrants' own UnregisterKeyNotify, routed through ConSplitter,
    reaches only the members left. Once the Shell's image is freed (`exit`), the
-   keyboard's next matching key calls freed code; TerminalDxe's IsKeyRegistered
-   ignores the shift state, so a plain 'c' is enough. Nothing is lost by
+   keyboard's next matching key calls freed code: a plain 'c' on firmware whose
+   TerminalDxe IsKeyRegistered ignores the shift state (before
+   edk2-stable202608), a serial 0x03 on one that matches it to a Ctrl-only
+   registration (axl-firmware's patch 0004 to upstream 184fb6b1). This removal
+   is REQUIRED on every firmware: with it sabotaged, plain typing alone still
+   faults on edk2-stable202611-r2 (both arches, test-sshd-remote-exit-qemu.sh),
+   so no firmware's key matching is protection against the stale notifies. Nothing is lost by
    removing them: while evicted, the keyboard's keys reach the guest through
    our ring, whose push fires our own copies of the same notifies, and on
    restore ConSplitter re-registers its current list on it.
@@ -1122,17 +1136,31 @@ forget_split_notifies(AxlConsoleDevice *d, EFI_HANDLE h)
         || ex == NULL || ex->RegisterKeyNotify == NULL || ex->UnregisterKeyNotify == NULL) {
         return;
     }
-    for (size_t i = 0; i < AXL_CONSOLE_KEY_NOTIFY_MAX; i++) {
-        const AxlConsoleKeyNotify *n = &d->in.notify[i];
-        if (!n->in_use) {
-            continue;
+    /* Copies, by index: nothing here holds one of our records across the
+       keyboard's calls, which a preempting unregister could free. That same
+       unregister shifts the indices, so an entry could be skipped: a pass that
+       saw the registry change runs again (re-forgetting an entry is harmless:
+       register-then-unregister on the keyboard is idempotent). Bounded, since
+       a registrant could in principle churn forever. */
+    bool settled = false;
+    for (int pass = 0; pass < 4 && !settled; pass++) {
+        uint32_t                gen = axl_console_input_notify_gen(&d->in);
+        EFI_KEY_DATA            key;
+        EFI_KEY_NOTIFY_FUNCTION fn  = NULL;
+        for (size_t i = 0; axl_console_input_notify_copy(&d->in, i, &key, &fn); i++) {
+            void *nh = NULL;
+            if (axl_efi_call(ex->RegisterKeyNotify, 4, ex, &key, fn, &nh) == EFI_SUCCESS
+                && nh != NULL) {
+                axl_efi_call(ex->UnregisterKeyNotify, 2, ex, nh);
+            }
         }
-        EFI_KEY_DATA key = n->key;
-        void        *nh  = NULL;
-        if (axl_efi_call(ex->RegisterKeyNotify, 4, ex, &key, n->fn, &nh) == EFI_SUCCESS
-            && nh != NULL) {
-            axl_efi_call(ex->UnregisterKeyNotify, 2, ex, nh);
-        }
+        settled = axl_console_input_notify_gen(&d->in) == gen;
+    }
+    if (!settled) {
+        /* Not silent: an entry skipped on every pass stays registered on the
+           keyboard -- the freed-callback hazard this function removes. */
+        axl_warning("condev: the key-notify registry kept changing; a notify may "
+                    "still be registered on the keyboard");
     }
 }
 
@@ -1627,6 +1655,7 @@ axl_console_device_install(const AxlConsoleOps *ops, void *user,
                         "to avoid a UAF", !in_ok ? "console input" : "console");
             return AXL_ERR;
         }
+        axl_console_input_fini(&d->in);
         axl_free(d);
         return AXL_ERR;
     }
@@ -1733,6 +1762,14 @@ axl_console_device_uninstall(AxlConsoleDevice *d)
     if (g_in_call != 0) {
         return AXL_BUSY;
     }
+    /* Inside a key-notify callback the input engine is walking registrations
+       this would free -- and the instance they live in. */
+    if (axl_console_input_dispatching(&d->in)) {
+        return AXL_BUSY;
+    }
+    /* Lines an op logged inside a call, while we are still a console device
+       to write them to: no call is live here (g_in_call is 0). */
+    _axl_log_console_flush_held();
     /* Stop the read loop FIRST so its TPL_CALLBACK timer can't preempt teardown and
        poll a keyboard we are about to re-admit / free. NULL-safe when read_physical
        was off. The disconnect below is the only step that can refuse BEFORE the
@@ -1822,6 +1859,9 @@ axl_console_device_uninstall(AxlConsoleDevice *d)
         d->installed = false;
     }
     g_dev = NULL;
+    /* Registrations ConSplitter made on us and did not take back when it was
+       disconnected: our protocols are gone, so nothing can unregister them now. */
+    axl_console_input_fini(&d->in);
     axl_free(d);
     axl_debug("console device uninstalled");
     return AXL_OK;
@@ -2037,6 +2077,9 @@ void
 _axl_console_device_test_end(AxlConsoleDevice *d)
 {
     g_dev = NULL;
+    if (d != NULL) {
+        axl_console_input_fini(&d->in);
+    }
     axl_free(d);
 }
 

@@ -211,7 +211,11 @@ typedef struct {
  * Every callback receives the `user` pointer passed at bind time. **All are optional
  * (NULL = ignore that op)**, with one exception documented on @c scrollrect below.
  * They are called from inside the producer's write path, so keep them cheap and
- * non-blocking, and do not re-enter the producer from them.
+ * non-blocking, and do not re-enter the producer from them. A log line from one
+ * (`axl_warning`) is the exception the library handles: it is held and written
+ * after the write in progress, never into it -- as the tap's call returns, or
+ * before the image's next console line for the device -- or, in a running
+ * service, kept only in its log. Printing (`axl_printf`) is not held.
  *
  * Coordinates are **0-based**; rects are **half-open** (end-exclusive).
  *

@@ -1,7 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs=gpu est=21 local-only=1 guest=none
-# guest=none: not converted yet (pool design §6.7 step 8 item 10):
-#   --screenshot and --sendkey, a machine no class gives yet.
+# test-meta: arch=x64 needs=gpu est=21 local-only=1 guest=gpu_input
 # test-sendkey-render-qemu.sh — the CAPTURE must reflect every injected key.
 #
 # The sibling test (test-sendkey-load-qemu.sh) asks "did the key arrive". This
@@ -63,7 +61,7 @@ cleanup() {
     if [[ "${AXL_KEEP_WORK:-0}" == "1" ]]; then echo "[kept] $WORK" >&2
     else rm -rf "$WORK"; fi
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 EFI="$WORK/rr.efi"; SHOT="$WORK/shot.ppm"; SERIAL="$WORK/serial.log"; NSH="$WORK/rr.nsh"
 

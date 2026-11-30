@@ -13,6 +13,8 @@
 #
 # Usage: ./test/integration/test-net-config-qemu.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,7 +26,7 @@ EFI="$("$PROJECT_DIR/scripts/build-prefix.sh" --abs x64)/tools/netinfo.efi"
 
 WORK="$(mktemp -d)"
 cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 run_config() {  # $1 = log file, rest = netinfo config args
     local log="$1"; shift

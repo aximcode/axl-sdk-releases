@@ -1,0 +1,59 @@
+From: AximCode <noreply@aximcode.com>
+Subject: [PATCH] hw/net/virtio-net: add x-link-down to realize the NIC link-down
+
+virtio-net realizes with VIRTIO_NET_S_LINK_UP set unconditionally, so a
+guest can never see a NIC whose link is down at boot. Add a test-aid
+property `x-link-down` (bool, default off): when set, the device realizes
+with config.status LINK_UP clear and its net client's link_down set.
+
+Additive and backward compatible. Pair it with `romfile=` on the device:
+QEMU's iPXE option ROM for virtio-net produces an SNP whose MediaPresent
+does not follow the virtio link status, so without it the guest still
+reads the link as up. OVMF's native VirtioNetDxe (bound once the ROM is
+disabled) does read it.
+
+Used by the link-down tests (test/integration/lib/linkdown-lib.sh), which
+probe for the property and fall back to QMP `set_link off` on stock QEMU.
+Not submitted upstream.
+
+Apply from the qemu-10.0.0 source root:  patch -p1 < THIS_FILE
+---
+--- a/include/hw/virtio/virtio-net.h	2026-07-17 18:37:56.176819032 -0500
++++ b/include/hw/virtio/virtio-net.h	2026-07-17 18:37:56.169819000 -0500
+@@ -218,6 +218,7 @@
+     /* primary failover device is hidden*/
+     bool failover_primary_hidden;
+     bool failover;
++    bool link_down;   /* x-link-down: realize the NIC with the link down (test aid) */
+     DeviceListener primary_listener;
+     QDict *primary_opts;
+     bool primary_opts_from_json;
+--- a/hw/net/virtio-net.c	2026-07-17 18:37:56.176819032 -0500
++++ b/hw/net/virtio-net.c	2026-07-17 18:37:56.168818996 -0500
+@@ -3859,7 +3859,7 @@
+     n->ctrl_vq = virtio_add_queue(vdev, 64, virtio_net_handle_ctrl);
+     qemu_macaddr_default_if_unset(&n->nic_conf.macaddr);
+     memcpy(&n->mac[0], &n->nic_conf.macaddr, sizeof(n->mac));
+-    n->status = VIRTIO_NET_S_LINK_UP;
++    n->status = n->link_down ? 0 : VIRTIO_NET_S_LINK_UP;
+     qemu_announce_timer_reset(&n->announce_timer, migrate_announce_params(),
+                               QEMU_CLOCK_VIRTUAL,
+                               virtio_net_announce_timer, n);
+@@ -3890,6 +3890,9 @@
+     }
+ 
+     qemu_format_nic_info_str(qemu_get_queue(n->nic), n->nic_conf.macaddr.a);
++    if (n->link_down) {
++        qemu_get_queue(n->nic)->link_down = true;
++    }
+ 
+     n->vqs[0].tx_waiting = 0;
+     n->tx_burst = n->net_conf.txburst;
+@@ -4126,6 +4129,7 @@
+     DEFINE_PROP_INT32("speed", VirtIONet, net_conf.speed, SPEED_UNKNOWN),
+     DEFINE_PROP_STRING("duplex", VirtIONet, net_conf.duplex_str),
+     DEFINE_PROP_BOOL("failover", VirtIONet, failover, false),
++    DEFINE_PROP_BOOL("x-link-down", VirtIONet, link_down, false),
+     DEFINE_PROP_BIT64("guest_uso4", VirtIONet, host_features,
+                       VIRTIO_NET_F_GUEST_USO4, true),
+     DEFINE_PROP_BIT64("guest_uso6", VirtIONet, host_features,

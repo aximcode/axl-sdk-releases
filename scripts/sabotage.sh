@@ -70,6 +70,8 @@
 #       --expect-fail -- ./test/integration/test-axl.sh
 #
 #   scripts/sabotage.sh -p /tmp/break-it.diff --expect-fail -- python3 scripts/check-nul.py
+source "$(dirname "${BASH_SOURCE[0]}")/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -100,6 +102,14 @@ if [[ ${#SEDS[@]} -eq 0 && ${#PATCHES[@]} -eq 0 ]]; then
     echo "sabotage.sh: no sabotage given (expected -s or -p)" >&2; exit 2
 fi
 
+# A relative PYTHONPYCACHEPREFIX resolves against the cwd of each Python
+# that imports -- the command's, which may cd anywhere -- so where its
+# bytecode lands cannot be known here, and drop_bytecode could not clear it.
+if [[ -n "${PYTHONPYCACHEPREFIX:-}" && "$PYTHONPYCACHEPREFIX" != /* ]]; then
+    echo "sabotage.sh: PYTHONPYCACHEPREFIX='$PYTHONPYCACHEPREFIX' is relative: make it absolute" >&2
+    exit 2
+fi
+
 # ---- collect the files this sabotage will touch ---------------------------
 FILES=()
 for spec in ${SEDS[@]+"${SEDS[@]}"}; do
@@ -122,8 +132,37 @@ for f in "${FILES[@]}"; do
 done
 
 # ---- restore is unconditional: normal exit, failure, or Ctrl-C -------------
+# drop_bytecode: remove the cached bytecode of every sabotaged .py. Python
+# trusts a .pyc whose recorded source size and mtime (WHOLE seconds) match, and
+# a same-size edit whose mtime falls in the same second as the one the cache
+# recorded matches both (back-to-back runs, a command under a second):
+# the run then executes the PRISTINE bytecode (the sabotage is invisible, and
+# reads as "no test covers this"), or the next run after the restore executes
+# the SABOTAGED one. Called after applying and after restoring.
+# Both places Python can keep it: __pycache__ beside the source, or the tree
+# PYTHONPYCACHEPREFIX mirrors (<prefix>/<the source's absolute dir>/).
+drop_bytecode() {
+    local f stem dir
+    for f in "${FILES[@]}"; do
+        [[ "$f" == *.py ]] || continue
+        stem=$(basename -- "$f" .py)
+        dir=$(cd -- "$(dirname -- "$f")" && pwd)
+        rm -f -- "$dir/__pycache__/$stem".*.pyc
+        if [[ -n "${PYTHONPYCACHEPREFIX:-}" ]]; then
+            # The mirror follows the path Python imported by: logical or
+            # physical (a symlinked checkout), so clear both.
+            rm -f -- "$PYTHONPYCACHEPREFIX/${dir#/}/$stem".*.pyc
+            rm -f -- "$PYTHONPYCACHEPREFIX/$(cd -- "$dir" && pwd -P | sed 's|^/||')/$stem".*.pyc
+        fi
+    done
+    return 0
+}
 restore() {
-    [[ $KEEP -eq 1 ]] && { echo "sabotage.sh: --keep given; sabotage LEFT IN PLACE"; return; }
+    if [[ $KEEP -eq 1 ]]; then
+        echo "sabotage.sh: --keep given; sabotage LEFT IN PLACE"
+        echo "sabotage.sh: restoring a .py by hand? delete its __pycache__/<name>.*.pyc too"
+        return
+    fi
     local bad=0
     for f in "${FILES[@]}"; do
         cp -- "$SNAP/$f" "$f"
@@ -140,12 +179,13 @@ restore() {
             bad=1
         fi
     done
+    drop_bytecode
     if [[ $bad -eq 0 ]]; then
         rm -rf "$SNAP"
         echo "sabotage.sh: restored ${#FILES[@]} file(s), byte-identical, mtime bumped"
     fi
 }
-trap restore EXIT
+axl_trap_exit restore
 trap 'echo "sabotage.sh: interrupted"; exit 130' INT TERM
 
 # ---- apply ----------------------------------------------------------------
@@ -176,6 +216,7 @@ fi
 # Also bump mtime forward now, so the sabotaged source is unambiguously newer
 # than any object already built from the pristine one.
 touch -- "${FILES[@]}"
+drop_bytecode
 
 echo "sabotage.sh: sabotaged ${#FILES[@]} file(s); running: ${CMD[*]}"
 echo "---------------------------------------------------------------"

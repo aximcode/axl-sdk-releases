@@ -203,8 +203,20 @@ _lock_tree() {   # _lock_tree CALL-ARGS...
     mkdir -p "$(dirname "$lock")"
     exec {_axl_lock_fd}>"$lock"
     if ! flock -n "$_axl_lock_fd"; then
+        local t0 t1 us
         echo "axl-build.sh: waiting for another build in ${tree#"$REPO/"}..." >&2
+        t0=${EPOCHREALTIME//[!0-9]/}
         flock "$_axl_lock_fd"
+        t1=${EPOCHREALTIME//[!0-9]/}
+        # The wait goes to the test's log too, whatever its caller did with
+        # stderr: a test that sends its build to /dev/null hid minutes
+        # queued here behind it (lib/run-one.sh sets AXL_TEST_TIMING_LOG).
+        if [[ -n "${AXL_TEST_TIMING_LOG:-}" ]]; then
+            us=$(( t1 - t0 ))
+            printf 'axl-build.sh: waited %d.%03d s for another build in %s\n' \
+                $(( us / 1000000 )) $(( us / 1000 % 1000 )) "${tree#"$REPO/"}" \
+                >> "$AXL_TEST_TIMING_LOG" 2>/dev/null || true
+        fi
     fi
 }
 
@@ -285,4 +297,33 @@ for g in "${goals[@]}"; do
     g="${g#"$dir/"}"
     targets+=(--target "$g")
 done
-exec cmake --build "$dir" "${targets[@]}"
+if (( ${#targets[@]} )) || [[ -n "$rtk" ]]; then
+    exec cmake --build "$dir" "${targets[@]}"
+fi
+# A FULL build (`all`, or no goal) built every declared image, so it may
+# record the tree's image manifest for test selection, filed under the
+# source content it was built from (docs/AXL-Test-Selection-Design.md §4.2). A partial goal leaves other
+# images stale and never records. A record that fails is said loudly and does
+# not fail the build that succeeded: selection refuses by name when it finds
+# no base, so nothing reads the gap as "nothing changed".
+# The source content (image-manifest.py tree-id) and the start time are
+# taken BEFORE the build: record files the snapshot under that content, and
+# declines when it changed or a tracked file was rewritten under the build
+# (a stash, an edit reverted).
+if [[ -n "${AXL_IMAGE_MANIFEST:-}" ]]; then
+    rec=("$AXL_IMAGE_MANIFEST")
+else
+    rec=(python3 "$REPO/scripts/image-manifest.py")
+fi
+rec_content=$("${rec[@]}" tree-id --repo "$REPO") || rec_content=""
+rec_since=$(date +%s.%N)
+cmake --build "$dir" || exit
+# No content taken before the build: no record -- one without the content
+# check would rest on the weaker mtime guard alone.
+if [[ -z "$rec_content" ]]; then
+    echo "axl-build.sh: the image manifest was NOT recorded: the source content could not be taken before the build" >&2
+else
+    "${rec[@]}" record --tree "$REPO/$dir" --repo "$REPO" --content "$rec_content" --since "$rec_since" \
+        || echo "axl-build.sh: the image manifest was NOT recorded (above); test selection has no base for this content" >&2
+fi
+exit 0

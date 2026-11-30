@@ -53,13 +53,22 @@ typedef enum {
                                  ///< Loader* / BootServices*; GCD SystemMemory).
     AXL_MEM_REGION_RESERVED = 1, ///< Reserved / runtime / GCD Reserved /
                                  ///< Persistent — mapped but not general-use RAM.
+                                 ///< On x64 also the legacy BIOS window
+                                 ///< [0xE0000, 0x100000) wherever the maps
+                                 ///< would make it UNMAPPED (absent, or GCD
+                                 ///< NonExistent): the chipset always decodes
+                                 ///< it, and $RCI / SMBIOS 2.x / RSDP live
+                                 ///< there. Readable AND writable under the
+                                 ///< default policy, like any RESERVED span.
     AXL_MEM_REGION_ACPI     = 2, ///< ACPI reclaim memory or ACPI NVS.
     AXL_MEM_REGION_MMIO     = 3, ///< Memory-mapped I/O (EfiMemoryMappedIO[PortSpace]
                                  ///< + GCD MemoryMappedIo). Access may have
                                  ///< side effects; byte width is often wrong.
     AXL_MEM_REGION_UNMAPPED  = 4, ///< Not described by any map (GCD NonExistent /
                                  ///< a gap). Touching it would fault — never
-                                 ///< accessible regardless of policy.
+                                 ///< accessible regardless of policy. Never
+                                 ///< reported for the x64 BIOS window (see
+                                 ///< RESERVED).
     AXL_MEM_REGION_TYPE_COUNT = 5 ///< Number of region types (for mask sizing).
 } AxlMemRegionType;
 

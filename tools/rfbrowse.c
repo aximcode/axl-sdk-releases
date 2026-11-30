@@ -578,6 +578,8 @@ run_rfbrowse(AxlArgs *a)
 
 AXL_TOOL_MAIN(rfbrowse)
 {
+    /* Packed images load: its network bring-up loads drivers from disk. */
+    axl_driver_support_packed();
     return axl_args_run(argc, argv, &(AxlArgsNode){
         .name         = "rfbrowse",
         .help         = "Redfish REST API browser",

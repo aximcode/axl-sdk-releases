@@ -18,6 +18,8 @@
 #
 # Host-only. Usage: ./test/integration/test-cut-release-version-check.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,10 +38,10 @@ check() {   # check NAME GOT WANT
 # The caller's release-gate seams must not reach the fixture's run.
 unset AXL_GH AXL_STAMP_FILE AXL_MAX_BRANCH_COMMITS
 WORK="$(mktemp -d -t axl-cutver.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 R="$WORK/repo"
 mkdir -p "$R/scripts" "$R/test/integration/lib" "$R/include/axl" "$WORK/bin"
-for f in cut-release.sh axl-common.sh check-release-semver.sh check-version.sh; do
+for f in cut-release.sh axl-common.sh axl-trap.sh check-release-semver.sh check-version.sh; do
     cp "$PROJECT_DIR/scripts/$f" "$R/scripts/"
 done
 cp "$PROJECT_DIR/test/integration/lib/release-gate.sh" "$R/test/integration/lib/"

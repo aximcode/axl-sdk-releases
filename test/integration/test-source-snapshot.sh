@@ -38,7 +38,7 @@ set -uo pipefail
 
 MAKE="$PROJECT_DIR/scripts/make-source-snapshot.sh"
 CHECK="$PROJECT_DIR/scripts/check-snapshot-clean.py"
-WORK="$(mktemp -d -t axl-snap.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-snap.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 check() {
     if [[ "$1" -eq 0 ]]; then test_host_pass "$2"; else test_host_fail "$2"; fi

@@ -7,8 +7,9 @@
     Seal chains TPM2_CreatePrimary (a deterministic ECC SRK in the owner
     hierarchy) -> TPM2_PCR_Read (compute the PolicyPCR digest in software)
     -> TPM2_Create (a keyedhash sealed-data object whose authPolicy is
-    that digest). The opaque blob the caller persists is the sealed
-    object's {public, private} plus the PCR selection.
+    that digest). The blob the caller persists is the sealed object's
+    {public, private} plus the PCR selection -- its one readable part
+    (axl_tpm_sealed_pcr_mask).
 
     Unseal chains the same CreatePrimary -> TPM2_Load -> TPM2_StartAuthSession
     (policy) -> TPM2_PolicyPCR (the TPM recomputes the digest from the LIVE
@@ -53,7 +54,16 @@
    it can be used only by satisfying its authPolicy. */
 #define SEAL_ATTRIBUTES            0x00000012u
 
-#define MAX_PCRS  8
+/* A sealed blob's parts, as seal_parse reads them: the PCR indices its
+   header lists and the two TPM2Bs (each with its 2-byte size). */
+typedef struct {
+    uint32_t       pcrs[AXL_TPM_SEAL_MAX_PCRS];
+    uint8_t        pcr_count;
+    const uint8_t *pub;
+    size_t         pub_len;
+    const uint8_t *priv;
+    size_t         priv_len;
+} SealedBlob;
 
 // ===================================================================
 // TCG2 protocol + command submission
@@ -256,7 +266,7 @@ pcr_policy_digest(EFI_TCG2_PROTOCOL *p, const uint32_t *pcrs, size_t n,
         rd_skip(&r, rd8(&r));     /* pcrSelect */
     }
     uint32_t dcount = rd32(&r);   /* pcrValues.count */
-    uint8_t concat[32 * MAX_PCRS];
+    uint8_t concat[32 * AXL_TPM_SEAL_MAX_PCRS];
     size_t cl = 0;
     for (uint32_t i = 0; i < dcount; i++) {
         uint16_t ds = rd16(&r);
@@ -522,7 +532,7 @@ axl_tpm_seal(
         return AXL_INVALID;
     }
     if (secret_len == 0 || secret_len > AXL_TPM_SEAL_MAX_SECRET ||
-        pcr_count == 0 || pcr_count > MAX_PCRS) {
+        pcr_count == 0 || pcr_count > AXL_TPM_SEAL_MAX_PCRS) {
         return AXL_INVALID;
     }
     for (size_t i = 0; i < pcr_count; i++) {
@@ -584,6 +594,51 @@ axl_tpm_seal(
     return rc;
 }
 
+/* Read a sealed blob (axl_tpm_seal's 'ATS1' v1 format) into @p sb: false
+   when it is not one -- the ONE parser axl_tpm_unseal and
+   axl_tpm_sealed_pcr_mask share, so what one reads the other reads. The
+   blob is untrusted: every index is range-checked (it becomes a bitmap bit)
+   and every length bounded by @p blob_len. Bytes past the private area are
+   ignored. */
+static bool
+seal_parse(
+    const uint8_t *blob,
+    size_t         blob_len,
+    SealedBlob    *sb
+    )
+{
+    TpmRd b = { blob, blob_len, 0, true };
+    if (rd8(&b) != 'A' || rd8(&b) != 'T' || rd8(&b) != 'S' || rd8(&b) != '1' ||
+        rd8(&b) != 1) {
+        return false;
+    }
+    sb->pcr_count = rd8(&b);
+    if (!b.ok || sb->pcr_count == 0 || sb->pcr_count > AXL_TPM_SEAL_MAX_PCRS) {
+        return false;
+    }
+    for (uint8_t i = 0; i < sb->pcr_count; i++) {
+        uint32_t v = rd8(&b);
+        if (v > 23) {        /* untrusted blob: keep the bitmap index in range */
+            return false;
+        }
+        sb->pcrs[i] = v;
+    }
+    size_t pub_off = b.off;
+    uint16_t pub_sz = rd16(&b);
+    rd_skip(&b, pub_sz);
+    size_t priv_off = b.off;
+    uint16_t priv_sz = rd16(&b);
+    rd_skip(&b, priv_sz);
+    if (!b.ok) {
+        return false;
+    }
+    sb->pub = blob + pub_off;
+    sb->pub_len = (size_t)pub_sz + 2;
+    sb->priv = blob + priv_off;
+    sb->priv_len = (size_t)priv_sz + 2;
+    return true;
+}
+
 AxlStatus
 axl_tpm_unseal(
     const uint8_t *blob,
@@ -601,36 +656,16 @@ axl_tpm_unseal(
         return AXL_INVALID;
     }
 
-    TpmRd b = { blob, blob_len, 0, true };
-    if (rd8(&b) != 'A' || rd8(&b) != 'T' || rd8(&b) != 'S' || rd8(&b) != '1' ||
-        rd8(&b) != 1) {
+    SealedBlob sb;
+    if (!seal_parse(blob, blob_len, &sb)) {
         return AXL_INVALID;
     }
-    uint8_t pcr_count = rd8(&b);
-    if (pcr_count == 0 || pcr_count > MAX_PCRS) {
-        return AXL_INVALID;
-    }
-    uint32_t pcrs[MAX_PCRS];
-    for (uint8_t i = 0; i < pcr_count; i++) {
-        uint32_t v = rd8(&b);
-        if (v > 23) {        /* untrusted blob: keep the bitmap index in range */
-            return AXL_INVALID;
-        }
-        pcrs[i] = v;
-    }
-    size_t pub_off = b.off;
-    uint16_t pub_sz = rd16(&b);
-    rd_skip(&b, pub_sz);
-    size_t priv_off = b.off;
-    uint16_t priv_sz = rd16(&b);
-    rd_skip(&b, priv_sz);
-    if (!b.ok) {
-        return AXL_INVALID;
-    }
-    const uint8_t *pub = blob + pub_off;
-    size_t pub_len = (size_t)pub_sz + 2;
-    const uint8_t *priv = blob + priv_off;
-    size_t priv_len = (size_t)priv_sz + 2;
+    const uint32_t *pcrs = sb.pcrs;
+    uint8_t pcr_count = sb.pcr_count;
+    const uint8_t *pub = sb.pub;
+    size_t pub_len = sb.pub_len;
+    const uint8_t *priv = sb.priv;
+    size_t priv_len = sb.priv_len;
 
     EFI_TCG2_PROTOCOL *p = seal_tcg2();
     if (p == NULL || p->SubmitCommand == NULL) {
@@ -675,4 +710,26 @@ axl_tpm_unseal(
     axl_memset(cmd, 0, sizeof cmd);
     axl_memset(resp, 0, sizeof resp);
     return rc;
+}
+
+AxlStatus
+axl_tpm_sealed_pcr_mask(
+    const uint8_t *blob,
+    size_t         blob_len,
+    uint32_t      *out_mask
+    )
+{
+    if (blob == NULL || out_mask == NULL) {
+        return AXL_INVALID;
+    }
+    SealedBlob sb;
+    if (!seal_parse(blob, blob_len, &sb)) {
+        return AXL_INVALID;
+    }
+    uint32_t mask = 0;
+    for (uint8_t i = 0; i < sb.pcr_count; i++) {
+        mask |= 1u << sb.pcrs[i];          /* each 0..23: seal_parse checked */
+    }
+    *out_mask = mask;
+    return AXL_OK;
 }

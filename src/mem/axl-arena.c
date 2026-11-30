@@ -106,7 +106,9 @@ axl_arena_alloc(AxlArena *arena, size_t size)
     do {
         old = arena->offset;
         aligned = (old + ARENA_ALIGN - 1) & ~((uint64_t)ARENA_ALIGN - 1);
-        if (aligned + size > arena->capacity) {
+        /* Compared without adding: `aligned + size` wraps for a huge size,
+           passes, and moves the offset backwards over live allocations. */
+        if (aligned > arena->capacity || size > arena->capacity - aligned) {
             return NULL;
         }
         prev = __sync_val_compare_and_swap(

@@ -265,13 +265,19 @@ directory.
 
 ```bash
 sudo apt install ./axl-sdk-<v>_<v>-1_amd64.deb      # Debian, Ubuntu
+sudo rpm --import RPM-GPG-KEY-axl-sdk               # Fedora, RHEL: once
 sudo dnf install ./axl-sdk-<v>-<v>-1.x86_64.rpm     # Fedora, RHEL
 axl-install-toolchain x64                           # the cross toolchain, as above
 ```
 
-Log in again (or `. /etc/profile.d/axl-sdk.sh`) for `axl` and `axl-cc` to be
-on `PATH`. The packages are x86-64 only (the SDK's host tools are x86-64
-binaries) and unsigned; check them against `SHA256SUMS`.
+The `.rpm` is signed with the key in `RPM-GPG-KEY-axl-sdk`, on the same
+releases page (fingerprint `E131 E748 9C91 3F66 E734  C20B C0A8 0A50 C8E0 B09E`).
+Check the fingerprint before importing it (`gpg --show-keys
+RPM-GPG-KEY-axl-sdk`), then import it once; rpm 6 (Fedora 45 and later)
+refuses an unsigned or unverified package. Log in again (or
+`. /etc/profile.d/axl-sdk.sh`) for `axl` and `axl-cc` to be on `PATH`. The packages are x86-64 only (the SDK's
+host tools are x86-64 binaries); the `.deb` is unsigned, so check it against
+`SHA256SUMS`.
 
 **Windows:** use WSL. The installer is distribution-agnostic, so
 there is nothing different to do inside Ubuntu / Debian / Fedora
@@ -431,7 +437,10 @@ so nothing needs a hardcoded path into the install.
 
 Discovery falls through `$QEMU_DIR` → `$PATH` → legacy custom
 build, so it Just Works against the system QEMU/OVMF package on
-Debian, Ubuntu, Fedora, RHEL, Alma, and Arch. Missing dependencies
+Debian, Ubuntu, Fedora, RHEL, Alma, and Arch. Which firmware and which UEFI
+Shell a guest boots -- QEMU's firmware descriptors judged by feature, an
+installed [axl-firmware](https://github.com/aximcode/axl-firmware) release
+first -- is [docs/AXL-Firmware.md](docs/AXL-Firmware.md). Missing dependencies
 print actionable `apt`/`dnf`/`pacman`/`brew` install commands.
 
 ### Pre-built UEFI tools (USB-stick use)
@@ -463,6 +472,7 @@ option list. The tarball ships these `.efi` binaries:
 | `tr`       | Translate, squeeze (`-s`), or delete (`-d`) bytes from stdin, with `-c` complement and `-t` truncate. SET syntax: ranges `a-z`, C escapes (`\n \t \\ \ooo`…), and POSIX `[:classes:]`. Byte-oriented like GNU `tr`. Port of POSIX `tr(1)`. |
 | `md5sum`   | Print or check MD5 checksums, as GNU `md5sum(1)`: `<hex>  <name>` per file (`-` or none = stdin), streamed so a file of any size costs one buffer, with `-b`, `-t`, `--tag` and `-z`; `-c LIST` checks a list (`<name>: OK` / `FAILED` / `FAILED open or read`, then GNU's `WARNING:` lines) in untagged, `--tag` or escaped form, with `--quiet`, `--status`, `-w`, `--strict` and `--ignore-missing`. UEFI paths are not escaped on output; a list written through a Shell `>` checks as written. |
 | `sha256sum`| The same for SHA-256, as GNU `sha256sum(1)` — verify a download or an image on read-only media before you flash or boot it. |
+| `sleep`    | Pause for a time with the CPU idle -- the Shell's `stall` without the spin (`stall` is `gBS->Stall`, a busy-wait). GNU `sleep(1)` operands: `sleep 3`, `sleep 250ms`, `sleep 0.5`, `sleep 1m 30s` (operands add up; suffixes `s` (default), `ms`, `m`, `h`, `d`; no exponent or `inf` forms). Exits 130 when Ctrl-C ends the wait early. |
 | `clip`     | Copy stdin to the AXL clipboard (`pbcopy`-style) — `some-tool \| clip`, `-m` MIME tag, `--clear`. Cross-app within a boot (AxlShm-backed). |
 | `dmidecode`| SMBIOS / DMI table decoder (UEFI `dmidecode(8)` equivalent) — dumps every record or filter by `-t <type>`; single-value query via `-s <keyword>` (`bios-vendor`, `system-uuid`, etc.). |
 | `fetch`    | HTTP/HTTPS client (curl-like) — `GET`/`POST`/`PUT`/`DELETE`/`HEAD` with custom headers, file upload (`-T`), and response-to-file (`-o`, `-O`). |
@@ -476,7 +486,7 @@ option list. The tarball ships these `.efi` binaries:
 | `lsproto`  | UEFI protocol lister — names live protocols by their **canonical spec identifier** (`EFI_RAM_DISK_PROTOCOL`, not the Shell's short `RamDisk`), from a table generated with AXL's UEFI headers. Default lists every protocol present with its GUID + handle count; `<pattern>` filters the name; `-p <name\|guid>` shows a protocol's handles; `-H` groups by handle; `-u` shows only unnamed (vendor/OEM) GUIDs; `-a` dumps the full known dictionary; `-v` names handles; `-j` JSON; `--sort name\|guid\|count`. Answers "what's actually on this box, by spec name" — which `dh decode` (short labels, curated subset) can't. |
 | `memspd`   | DDR4/DDR5 SPD reader over the platform SMBus — `list` populated slots, `show <slot>` decoded fields, `decode <slot>` raw hex + decoded. JEDEC manufacturer codes resolved via `jedec.json5`. |
 | `mkrd`     | Create / list / destroy FAT16/FAT32 RAM disks in the UEFI Shell (`mkrd <label> [-s size]`, `-l`, `-d <label>`). Handy for staging files without writing to flash. |
-| `netinfo`  | Network interface diagnostics and ping — lists NICs with IP/MAC/link state, pings with `-c <count>`. UEFI `ifconfig`/`ping` equivalent. |
+| `netinfo`  | Network interface diagnostics and ping — lists NICs with IP/MAC/link state, pings with `-c <count>`; `netinfo wait [-t SECONDS]` returns once a NIC has its address (after `ifconfig -s eth0 dhcp`), the CPU idle, in place of a guessed `stall`. UEFI `ifconfig`/`ping` equivalent. |
 | `paste`    | Print the AXL clipboard to stdout (`pbpaste`-style) — `paste > file`, `--mime` prints the MIME type. Reads what a separate `clip` stored in the same boot. |
 | `rfbrowse` | Redfish browser — connects to a BMC over HTTPS and walks resources interactively (shortcut verbs for `/Systems`, `/Managers`, etc., plus arbitrary paths). |
 | `sysinfo`  | System inventory summary — compact `cpu`, `mem`, `fw`, `smbios`, `arch` subsections. Use `dmidecode` for the full per-record dump. |
@@ -489,7 +499,7 @@ option list. The tarball ships these `.efi` binaries:
 | `i2c`      | I2C/SMBus explorer — the `i2c-tools` surface (`detect`, `get`, `set`, `dump`) over AxlSmbus, for FRU EEPROMs, fan and voltage controllers, temperature sensors, TCPCs and retimers. |
 | `netload`  | Load a NIC driver, bring the link up and try DHCP, reporting each step — the breadcrumb tool for "which stage does networking die at" on unfamiliar firmware. Static addressing, ping, DNS resolve and `--json` too. Once a NIC is up, the EFI 1.x shell's `ifconfig -l` shows its address as well (AXL publishes the pre-UEFI-2.4 protocols that shell reads). |
 | `agent`    | Runs whole Shell command lines sent over HTTP and answers JSON: whether each ran (in a Shell started `-nonest`), its status, and its stdout and stderr captured separately — `curl -d 'ls fs0:' host:8080/exec` drives a UEFI machine with nothing typed. The test-guest pool's transport, and a lab machine's; the protocol is `tools/agent.c`'s header. |
-| `sshd`     | The live UEFI Shell over SSH. `sshd` deploys a resident driver that takes over the console — the local display keeps painting — and returns to the prompt; `ssh -t` then lands at that same Shell, every session seeing and typing into one console, and a late joiner is repainted with the current screen. Logins by `authorized_keys` (`-k`, default `authorized_keys` beside `sshd.efi`) or a demo password (`-P`); `-R` read-only, `-x CIDR` exempts a range from login penalties. Settings also come from `sshd.conf` beside `sshd.efi` (OpenSSH `sshd_config` keywords; flags win) and `sshd -T` prints them; the tools tarball ships one listing every supported keyword, commented out at its default (`tools/sshd.conf`). `sshd stop` / `sshd status` (after the served Shell exits, status says `stopped`, or `running` if fbcon has taken the console since; `sshd stop` unloads it either way). To try it without hardware: `scripts/ssh-demo.sh` boots QEMU with `sshd` running and prints the `ssh -tt` line to connect with (disconnect: Enter, then `~.`); `exit` ends the Shell for every session, and a command (`ssh host cmd`) is refused. |
+| `sshd`     | The live UEFI Shell over SSH. `sshd` deploys a resident driver that takes over the console — the local display keeps painting — and returns to the prompt; `ssh -t` then lands at that same Shell, every session seeing and typing into one console, and a late joiner is repainted with the current screen. Logins by `authorized_keys` (`-k`, default `authorized_keys` beside `sshd.efi`) or a demo password (`-P`); `-R` read-only, `-x CIDR` exempts a range from login penalties. Settings also come from `sshd.conf` beside `sshd.efi` (OpenSSH `sshd_config` keywords; flags win) and `sshd -T` prints them; the tools tarball ships one listing every supported keyword, commented out at its default (`tools/sshd.conf`). `sshd stop` / `sshd status` (after the served Shell exits, status says `stopped`, or `running` if fbcon has taken the console since; `sshd stop` unloads it either way); `status` also prints the server's newest log lines (`-n N`, `-n 0` for none) and `sshd log` all it kept -- a running server never logs to the screen. To try it without hardware: `scripts/ssh-demo.sh` boots QEMU with `sshd` running and prints the `ssh -tt` line to connect with (disconnect: Enter, then `~.`); `exit` ends the Shell for every session, and a command (`ssh host cmd`) is refused. |
 | `rndisfix` | Sends the `REMOTE_NDIS_SET_MSG` packet filter that EDK2's `UsbRndis` driver stubs out — without it an RNDIS USB NIC shows link UP and delivers no inbound frames. |
 | `tar`      | Create, list and extract ustar archives with gzip (`-c`/`-t`/`-x`, `-z`, `-f`, `-C`, `-v`). |
 | `mkfixture`| Captures a running platform's ACPI, SMBIOS and configuration tables into a fixture directory that `axl emulate` replays under QEMU — how real-hardware behaviour gets a reproducible test. |
@@ -524,7 +534,23 @@ axl-cc --arch aa64 hello.c -o hello-aa64.efi
 find_package(axl REQUIRED)
 axl_add_app(hello hello.c)
 axl_add_app(big-tool big-tool.c COMPRESS)   # packed when it pays
+
+# A static library, linked by any number of images (drivers too):
+axl_add_library(mylib a.c b.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/include)
+axl_add_app(tool tool.c LIBRARIES mylib LINK_OPTIONS -Wl,-Map=tool.map)
+axl_add_driver(mydrv drv.c LIBRARIES mylib)
 ```
+
+An image links a library's archive after its own objects, so it pulls only
+the members it uses, and compiles with the library's `INCLUDES` without
+repeating them; the library may be declared before or after it. Several
+libraries link in the order listed, so list one before the libraries it
+uses. `LIBRARIES` also takes a path to an archive ending in `.a` (relative to
+the build directory; `add_dependencies()` the image on whatever builds it).
+Flags go to one step or both: `COMPILE_OPTIONS` and `INCLUDES` reach only the
+compile, `LINK_OPTIONS` only the link, and `OPTIONS` both. `ALLOW_UEFI` on
+`axl_add_library` grants its sources the raw UEFI headers, as on
+`axl_add_app`.
 
 CMake 3.20 or newer (tested under 3.20.6 as well as the current release);
 on an older CMake `find_package(axl)` reports the package not found,
@@ -541,8 +567,10 @@ axl-cc --compress big-tool.c -o big-tool.efi
 `--compress` (CMake: `COMPRESS` on `axl_add_app` / `axl_add_driver`) writes
 a self-extracting image that runs exactly like the raw one, when that saves
 at least 16 KB and 20%; otherwise the output is the raw image unchanged.
-The linked image is kept as `big-tool.raw.efi`. Off by default. See
-`docs/AXL-SDK-Design.md`, "Packed images".
+The linked image is kept as `big-tool.raw.efi`. Off by default. An AXL
+image that LOADS packed drivers or apps itself (`axl_driver_load*`,
+`axl_image_run`) calls `axl_driver_support_packed()` once at start-up;
+without it they are refused. See `docs/AXL-SDK-Design.md`, "Packed images".
 
 ### Build a driver
 
@@ -552,8 +580,34 @@ axl-cc --type driver mydriver.c -o mydriver.efi
 
 ### Run tests
 
+The everyday loop runs only what your change reaches. Each image is
+compared, byte for byte, against the one built at the base (default `HEAD`,
+i.e. what you have not committed yet; `--affected=@{upstream}` for
+everything not pushed):
+
 ```bash
-# Unit tests (3000+ assertions, both X64 and AARCH64)
+# THE ONE COMMAND: the unit binaries, integration and pytest tests and gates
+# your change reached, on both arches. Each unit binary is held to its own
+# floor (test/integration/.last-pass-counts); the total ratchet needs a
+# whole run.
+./scripts/verify.sh --affected
+
+# The integration and pytest half alone, one arch
+./test/integration/run-integration.sh --affected
+```
+
+Each builds the tree(s) it judges first, and refuses rather than guesses when
+the base has no recorded image manifest (a build of that content on each
+arch records one).
+A binary is held to its floor once a whole pooled run has written the floors;
+until then a scoped run says it judged none. See
+`docs/AXL-Test-Selection-Design.md`.
+
+```bash
+# Unit tests (3000+ assertions, both X64 and AARCH64). A green run booted
+# this way cannot attribute counts to binaries, so it REMOVES
+# .last-pass-counts (said); a pooled whole run (verify.sh --only=x64)
+# writes them back -- restore the file or rerun before committing.
 ./test/integration/test-axl.sh
 
 # Tool tests (hexdump, grep, find, sysinfo, etc.)
@@ -568,8 +622,9 @@ axl-cc --type driver mydriver.c -o mydriver.efi
 # HTTPS integration tests
 ./test/integration/test-https.sh
 
-# All architectures (x64 + aa64)
-./test/integration/test-all.sh
+# The whole suite, per arch (each one ctest run, pooled when axlvmpool serves it)
+./test/integration/run-integration.sh
+./test/integration/run-integration.sh --arch AARCH64
 ```
 
 ## Documentation
@@ -606,7 +661,8 @@ axl-cc --type driver mydriver.c -o mydriver.efi
   with the right flags, includes, and libraries.
 - **`axl-crt0`** — UEFI entry point stub. Bridges `EFI_HANDLE` +
   `EFI_SYSTEM_TABLE` to `int main(int argc, char **argv)`.
-- **`axl.cmake`** — CMake integration via `axl_add_app()`.
+- **`axl.cmake`** — CMake integration via `axl_add_app()`,
+  `axl_add_driver()` and `axl_add_library()`.
 - **`include/uefi/`** — auto-generated UEFI type definitions from
   the UEFI spec HTML. No dependency on EDK2 headers. **Not available to
   applications**: these headers require `AXL_ALLOW_UEFI`, which `axl-cc`

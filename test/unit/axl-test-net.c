@@ -97,6 +97,21 @@ _Static_assert(
     "EFI_DHCP4_BUILD.DeleteList must be UINT8 *, not UINT8 "
     "(UEFI spec: 'Ignored if DeleteCount is zero', NULL-checked)");
 
+/* The UEFI spec HTML for EFI_TCP4_CONFIG_DATA omits the `*` on
+   ControlOption, though its own prose says "If set to NULL" and its
+   TCP6 struct, EDK2's Tcp4.h and every TcpDxe dereference it as a
+   pointer. The manifest's "pointer_members" restores it; these pin the
+   type and the EDK2 layout (both arches are LP64) so a regeneration
+   that drops the fixup fails the build. */
+_Static_assert(
+    __builtin_types_compatible_p(
+        __typeof__(((EFI_TCP4_CONFIG_DATA *)0)->ControlOption), EFI_TCP4_OPTION *),
+    "EFI_TCP4_CONFIG_DATA.ControlOption must be EFI_TCP4_OPTION * (EDK2 Tcp4.h)");
+_Static_assert(__builtin_offsetof(EFI_TCP4_CONFIG_DATA, ControlOption) == 24,
+    "EFI_TCP4_CONFIG_DATA.ControlOption offset must match EDK2 (24)");
+_Static_assert(sizeof(EFI_TCP4_CONFIG_DATA) == 32,
+    "sizeof(EFI_TCP4_CONFIG_DATA) must match EDK2 (32)");
+
 // ---------------------------------------------------------------------------
 // URL Parsing Tests (no network needed)
 // ---------------------------------------------------------------------------
@@ -2612,6 +2627,258 @@ test_tcp_recv_rearm_failed_outside(void)
     axl_cancellable_free(cancel);
 }
 
+/* A cancel that lands while the receive's own callback is still running --
+   the callback cancels, then waits in a nested loop, where the cancellable's
+   source fires -- ends the receive: AXL_CANCELLED reaches the callback once,
+   and the callback's `return true` for the data it was handling does not
+   re-arm it. It used to: the cancel found no receive on the socket (the
+   running callback held its sources), reported AXL_CANCELLED anyway, and the
+   completion then re-armed, so the callback took the next data after being
+   told the receive was over. Against the echo peer: "one" is the data being
+   handled; "two" is sent after the callback returns, and must still be in the
+   stream for a plain axl_tcp_recv afterwards (which also proves it was
+   echoed). */
+typedef struct {
+    AxlTcp         *sock;
+    AxlLoop        *loop;
+    AxlCancellable *cancel;
+    int             data_calls;
+    int             cancelled_calls;
+    int             data_after_cancel;   ///< data callbacks after AXL_CANCELLED
+    char            buf[64];
+} RecvCancelInCb;
+
+static bool
+on_recv_cancel_in_cb(
+    AxlTcp    *sock,
+    AxlStatus  status,
+    void      *data)
+{
+    RecvCancelInCb *c = data;
+
+    (void)sock;
+    if (status == AXL_CANCELLED) {
+        c->cancelled_calls++;
+        return false;
+    }
+    if (status != AXL_OK) {
+        return false;
+    }
+    if (c->cancelled_calls > 0) {
+        c->data_after_cancel++;
+    }
+    c->data_calls++;
+    if (c->data_calls == 1) {
+        axl_cancellable_cancel(c->cancel);
+        axl_loop_iterate_until(c->loop, NULL, 200000);
+    }
+    return true;
+}
+
+static bool
+on_recv_cancel_in_cb_send(
+    void *data)
+{
+    RecvCancelInCb *c = data;
+
+    axl_tcp_send(c->sock, "two", 3, 0);
+    return AXL_SOURCE_REMOVE;
+}
+
+static void
+test_tcp_recv_cancel_in_callback(void)
+{
+    RecvCancelInCb c = { 0 };
+    char           tail[16] = { 0 };
+    size_t         tail_len = sizeof(tail) - 1;
+    int            tail_rc  = AXL_ERR;
+
+    if (!axl_net_is_available()) {
+        test_skip_n(3, "TCP recv cancelled inside its callback (no network)");
+        return;
+    }
+    c.loop   = axl_loop_new();
+    c.cancel = axl_cancellable_new();
+    if (c.loop != NULL && c.cancel != NULL
+        && axl_tcp_connect(AXL_TEST_ECHO_HOST, 9999, &c.sock) == AXL_OK
+        && axl_tcp_recv_async(c.sock, c.buf, sizeof(c.buf), c.loop, c.cancel,
+                              on_recv_cancel_in_cb, &c) == AXL_OK) {
+        axl_tcp_send(c.sock, "one", 3, 0);
+        axl_loop_add_timeout(c.loop, 600, on_recv_cancel_in_cb_send, &c);
+        axl_loop_add_timeout(c.loop, 1500, on_rearm_other_timeout, c.loop);
+        axl_loop_run(c.loop);
+        tail_rc = axl_tcp_recv(c.sock, tail, &tail_len, 2000);
+    }
+    test_check(c.data_calls == 1 && c.cancelled_calls == 1,
+               "recv cancelled inside its callback: one data callback, then AXL_CANCELLED once");
+    test_check(c.data_calls == 1 && c.data_after_cancel == 0 && c.sock != NULL
+                   && c.sock->recv_source == 0 && c.sock->recv_cancel_source == 0,
+               "recv cancelled inside its callback: the callback's return true does not re-arm "
+               "it -- no data after AXL_CANCELLED, no source left on the socket");
+    test_check(tail_rc == AXL_OK && tail_len == 3 && axl_memcmp(tail, "two", 3) == 0,
+               "recv cancelled inside its callback: the next echo stays in the stream for the "
+               "next reader");
+    if (c.sock != NULL) {
+        axl_tcp_close(c.sock, AXL_TEARDOWN_RESET);
+    }
+    axl_loop_free(c.loop);
+    axl_cancellable_free(c.cancel);
+}
+
+/* The other half: a receive the callback arms ITSELF, on a cancellable of
+   its own, is not ended by the old receive's cancellable firing while the
+   callback still runs. The old receive's cancel source stayed registered
+   until the callback returned, so the old cancellable cancelled the NEW
+   receive -- AXL_CANCELLED to its callback -- and the completion then
+   re-armed the new receive's buffer anyway. Against the echo peer: on "one"
+   the callback arms R2 on C2, cancels C1 and waits; "two", sent after, must
+   reach R2 as data. */
+typedef struct {
+    AxlTcp         *sock;
+    AxlLoop        *loop;
+    AxlCancellable *c1;
+    AxlCancellable *c2;
+    int             r1_calls;
+    int             r2_data;
+    int             r2_cancelled;
+    int             rearm_rc;
+    bool            cancel_new;     ///< cancel C2 (the new receive's) instead of C1
+    char            buf1[64];
+    char            buf2[64];
+} RecvRearmCancel;
+
+static bool
+on_rearm_cancel_r2(
+    AxlTcp    *sock,
+    AxlStatus  status,
+    void      *data)
+{
+    RecvRearmCancel *c = data;
+
+    (void)sock;
+    if (status == AXL_CANCELLED) {
+        c->r2_cancelled++;
+    } else if (status == AXL_OK && axl_tcp_recv_get_size(sock) == 3
+               && axl_memcmp(c->buf2, "two", 3) == 0) {
+        c->r2_data++;
+    }
+    return false;
+}
+
+static bool
+on_rearm_cancel_r1(
+    AxlTcp    *sock,
+    AxlStatus  status,
+    void      *data)
+{
+    RecvRearmCancel *c = data;
+
+    c->r1_calls++;
+    if (status != AXL_OK) {
+        return false;
+    }
+    c->rearm_rc = axl_tcp_recv_async(sock, c->buf2, sizeof(c->buf2), c->loop, c->c2,
+                                     on_rearm_cancel_r2, c);
+    axl_cancellable_cancel(c->cancel_new ? c->c2 : c->c1);
+    axl_loop_iterate_until(c->loop, NULL, 200000);
+    return true;
+}
+
+static bool
+on_rearm_cancel_send(
+    void *data)
+{
+    RecvRearmCancel *c = data;
+
+    axl_tcp_send(c->sock, "two", 3, 0);
+    return AXL_SOURCE_REMOVE;
+}
+
+static void
+rearm_cancel_run(
+    RecvRearmCancel *c,
+    char            *tail,
+    size_t          *tail_len,
+    int             *tail_rc)
+{
+    c->loop = axl_loop_new();
+    c->c1   = axl_cancellable_new();
+    c->c2   = axl_cancellable_new();
+    if (c->loop != NULL && c->c1 != NULL && c->c2 != NULL
+        && axl_tcp_connect(AXL_TEST_ECHO_HOST, 9999, &c->sock) == AXL_OK
+        && axl_tcp_recv_async(c->sock, c->buf1, sizeof(c->buf1), c->loop, c->c1,
+                              on_rearm_cancel_r1, c) == AXL_OK) {
+        axl_tcp_send(c->sock, "one", 3, 0);
+        axl_loop_add_timeout(c->loop, 600, on_rearm_cancel_send, c);
+        axl_loop_add_timeout(c->loop, 1500, on_rearm_other_timeout, c->loop);
+        axl_loop_run(c->loop);
+        if (tail != NULL) {
+            *tail_rc = axl_tcp_recv(c->sock, tail, tail_len, 2000);
+        }
+    }
+}
+
+static void
+rearm_cancel_free(
+    RecvRearmCancel *c)
+{
+    if (c->sock != NULL) {
+        axl_tcp_close(c->sock, AXL_TEARDOWN_RESET);
+    }
+    axl_loop_free(c->loop);
+    axl_cancellable_free(c->c1);
+    axl_cancellable_free(c->c2);
+}
+
+static void
+test_tcp_recv_rearm_in_callback_old_cancel(void)
+{
+    RecvRearmCancel c = { 0 };
+
+    c.rearm_rc = AXL_ERR;
+    if (!axl_net_is_available()) {
+        test_skip_n(2, "TCP recv re-armed in its callback, old cancel fires (no network)");
+        return;
+    }
+    rearm_cancel_run(&c, NULL, NULL, NULL);
+    test_check(c.r1_calls == 1 && c.rearm_rc == AXL_OK && c.r2_cancelled == 0,
+               "recv re-armed in its callback: the old receive's cancellable does not "
+               "cancel the new one");
+    test_check(c.r2_data == 1,
+               "recv re-armed in its callback: the new receive gets the next data");
+    rearm_cancel_free(&c);
+}
+
+/* And when the receive the callback armed ENDS while the callback still
+   waits -- its own cancellable fires -- the old receive's `return true`
+   must not bring it back: it re-issued Receive into the new receive's
+   buffer, under its callback, after AXL_CANCELLED, and with no cancellable
+   left. "two" must stay in the stream for the next reader. */
+static void
+test_tcp_recv_rearm_in_callback_new_cancel(void)
+{
+    RecvRearmCancel c = { 0 };
+    char            tail[16] = { 0 };
+    size_t          tail_len = sizeof(tail) - 1;
+    int             tail_rc  = AXL_ERR;
+
+    c.rearm_rc   = AXL_ERR;
+    c.cancel_new = true;
+    if (!axl_net_is_available()) {
+        test_skip_n(2, "TCP recv re-armed in its callback, then cancelled (no network)");
+        return;
+    }
+    rearm_cancel_run(&c, tail, &tail_len, &tail_rc);
+    test_check(c.r1_calls == 1 && c.rearm_rc == AXL_OK && c.r2_cancelled == 1
+                   && c.r2_data == 0,
+               "recv re-armed in its callback, then cancelled: AXL_CANCELLED once, and the "
+               "callback's return true does not bring it back");
+    test_check(tail_rc == AXL_OK && tail_len == 3 && axl_memcmp(tail, "two", 3) == 0,
+               "recv re-armed in its callback, then cancelled: the next echo stays in the "
+               "stream for the next reader");
+    rearm_cancel_free(&c);
+}
+
 /* axl_tcp_recv interrupted: the shell's break (Ctrl-C) quits its ephemeral
    loop while the receive is still armed. It returns AXL_ERR, and must leave
    nothing queued in the firmware: a Receive token still pointing into the
@@ -3223,17 +3490,26 @@ on_get_plain(
 static uint8_t g_big_body[TEST_BIG_BODY_SIZE];
 static bool    g_big_body_ready;
 
+/* Fill @p buf with /big's pattern: byte i is the top byte of
+   (i * 2654435761) mod 2^32. Knuth's multiplicative hash: NOT periodic at any
+   power of two a piece size could be, so a send that skipped or repeated
+   whole pieces cannot produce the same bytes (a period-256 pattern once hid
+   exactly that). */
+static void
+big_pattern(
+    uint8_t *buf,
+    uint32_t len)
+{
+    for (uint32_t i = 0; i < len; i++) {
+        buf[i] = (uint8_t)((i * 2654435761u) >> 24);
+    }
+}
+
 static const uint8_t *
 big_body(void)
 {
     if (!g_big_body_ready) {
-        for (uint32_t i = 0; i < TEST_BIG_BODY_SIZE; i++) {
-            /* Knuth's multiplicative hash: NOT periodic at any power of
-               two a piece size could be, so a send that skipped or
-               repeated whole pieces cannot produce the same bytes (a
-               period-256 pattern once hid exactly that). */
-            g_big_body[i] = (uint8_t)((i * 2654435761u) >> 24);
-        }
+        big_pattern(g_big_body, TEST_BIG_BODY_SIZE);
         g_big_body_ready = true;
     }
     return g_big_body;
@@ -3252,15 +3528,43 @@ on_get_big(
     return 0;
 }
 
-/* GET /pacing?chunk=N&backoff=M[&latency=firmware|window|always] --
-   axl_tcp_set_pacing from a request handler, i.e. from a loop callback while
-   another connection's send may be on the wire. That is the mid-send change
-   the contract promises is safe. Either pacing key may be omitted (keeps the
-   value in force); `latency` sets axl_net_set_latency too -- a test that
-   needs the firmware's pace (back-off 0 crawling at 10 ms a frame) must ask
-   for it rather than rely on the library's default, since a latency policy
-   polls on its own. No query restores both defaults. Replies "rc=<OK|INVALID|ERR> chunk=<c> backoff=<b>"
-   with the pacing in force afterwards. */
+/* GET /big8 -- 8 MiB, byte i = the top byte of (i * 2654435761) mod 2^32
+   (the same hash as /big, over the whole range, so no megabyte repeats), for
+   test-http-throughput-qemu.sh's mid-send pacing change. Like /big it is ONE
+   axl_tcp_send_async, so it is cut into hundreds of pieces; unlike /big it
+   is larger than everything between AxlTcp and a reader that stops reading
+   can absorb (EDK2's 2 MiB TCP4 send buffer, the host's autotuned socket
+   buffer, slirp's), so the send is still being armed piece by piece when
+   the test changes the pacing. Filled on first use, like /big; the response
+   copies it into a buffer of its own, so it costs 8 MiB of image memory on
+   every load of this binary and as much again while it is being sent. */
+#define TEST_BIG8_BODY_SIZE  (8u * 1024u * 1024u)
+static uint8_t g_big8_body[TEST_BIG8_BODY_SIZE];
+static bool    g_big8_body_ready;
+
+static int
+on_get_big8(
+    AxlHttpRequest *req,
+    AxlHttpResponse *resp,
+    void *data)
+{
+    (void)req;
+    (void)data;
+    if (!g_big8_body_ready) {
+        big_pattern(g_big8_body, TEST_BIG8_BODY_SIZE);
+        g_big8_body_ready = true;
+    }
+    axl_http_response_set_static(resp, g_big8_body, TEST_BIG8_BODY_SIZE,
+                                 "application/octet-stream");
+    return 0;
+}
+
+/* GET /pacing?chunk=N&backoff=M -- axl_tcp_set_pacing from a request
+   handler, i.e. from a loop callback while another connection's send may be
+   on the wire. That is the mid-send change the contract promises is safe.
+   Either key may be omitted (keeps the value in force). No query restores the
+   defaults. Replies "rc=<OK|INVALID|ERR> chunk=<c> backoff=<b>" with the
+   pacing in force afterwards. */
 /* Update *out from "key=<u32>" in @p query; leave it alone if the key is
    absent or unparseable. */
 static void
@@ -3300,27 +3604,11 @@ on_get_pacing(
     (void)data;
     if (req->query == NULL || req->query[0] == '\0') {
         rc = axl_tcp_set_pacing(NULL);
-        if (rc == AXL_OK) {
-            rc = axl_net_set_latency(NULL);
-        }
     } else {
         axl_tcp_get_pacing(&cfg);
         pacing_query_u32(req->query, "chunk", &cfg.chunk_bytes);
         pacing_query_u32(req->query, "backoff", &cfg.idle_backoff_ms);
         rc = axl_tcp_set_pacing(&cfg);
-        const char *lat = axl_strstr(req->query, "latency=");
-        if (rc == AXL_OK && lat != NULL) {
-            AxlNetLatency l = { 0 };
-            lat += 8;
-            if (axl_strncmp(lat, "window", 6) == 0) {
-                l.mode = AXL_NET_LATENCY_WINDOW;
-            } else if (axl_strncmp(lat, "always", 6) == 0) {
-                l.mode = AXL_NET_LATENCY_ALWAYS;
-            } else if (axl_strncmp(lat, "firmware", 8) != 0) {
-                l.mode = (AxlNetLatencyMode)99;   /* refused below: INVALID */
-            }
-            rc = axl_net_set_latency(&l);
-        }
     }
     axl_tcp_get_pacing(&cfg);
     axl_snprintf(text, sizeof(text), "rc=%s chunk=%u backoff=%u",
@@ -5645,6 +5933,7 @@ run_serve_mode(void)
     axl_http_server_add_route(s, "GET",  "/static-asset", on_get_static_asset, NULL);
     axl_http_server_add_route(s, "GET",  "/big",          on_get_big,      NULL);
     axl_http_server_add_route(s, "GET",  "/big-stream",   on_get_big_stream, NULL);
+    axl_http_server_add_route(s, "GET",  "/big8",         on_get_big8,     NULL);
     axl_http_server_add_route(s, "GET",  "/pacing",       on_get_pacing,   NULL);
 
     /*
@@ -6833,11 +7122,19 @@ run_mirror_selftest_mode(void)
 // exits, axl_shell_launch returns; we uninstall, READ THE FILE BACK, and assert
 // it contains the typed line. The mirror sink corroborates the full-screen VT
 // framing (ClearScreen + cursor positioning). Needs a real Shell.efi staged.
+//
+// The file is EDIT_FILE_NAME beside this image, named by its full path (the
+// child Shell's current directory is its own): the run's directory, which is
+// fs0:\ when booted and the lease's directory on a pooled guest (whose fs0:
+// is the pool's disk) -- where the harness reads it back too.
 // ---------------------------------------------------------------------------
 
-#define EDIT_FILE_PATH  "fs0:\\mtxt.txt"
+#define EDIT_FILE_NAME  "mtxt.txt"
 #define EDIT_LINE       "hello mirror"
 
+static char              g_edit_path[512];   /* EDIT_FILE_NAME's full path */
+static char              g_edit_cmd[600];    /* "edit <g_edit_path>\r" */
+static volatile bool     g_edit_cmd_ok;      /* g_edit_cmd went in whole */
 static AxlConsoleMirror *g_edit_mirror;
 static EFI_EVENT         g_edit_timer;
 static volatile UINTN    g_edit_phase;
@@ -6918,8 +7215,10 @@ edit_inject_cb(EFI_EVENT ev, void *ctx)
     switch (g_edit_phase) {
         case 0:  /* wait for the Shell prompt, then open the editor */
             if (g_ms_prompt) {
-                axl_console_mirror_inject_text(m, "edit " EDIT_FILE_PATH "\r",
-                                               5 + (sizeof(EDIT_FILE_PATH) - 1) + 1);
+                /* A line longer than the key ring is pushed only in part
+                   (AXL_BUSY): said, rather than an editor on a cut name. */
+                g_edit_cmd_ok = axl_console_mirror_inject_text(
+                    m, g_edit_cmd, axl_strlen(g_edit_cmd)) == AXL_OK;
                 g_ms_editor  = false;
                 g_edit_phase = 1;
             }
@@ -6968,7 +7267,7 @@ edit_inject_cb(EFI_EVENT ev, void *ctx)
 static bool
 edit_file_has_line(void)
 {
-    AxlFileView *v = axl_file_view_open(EDIT_FILE_PATH, 0, 4);
+    AxlFileView *v = axl_file_view_open(g_edit_path, 0, 4);
     if (v == NULL) {
         return false;
     }
@@ -7004,12 +7303,21 @@ run_mirror_edit_mode(void)
     };
 
     g_edit_phase      = 0;
+    g_edit_cmd_ok     = false;
     g_edit_phase_tick = 0;
     g_edit_saw_clear  = false;
     g_edit_saw_cursor = false;
     g_edit_csi        = 0;
     g_ms_prompt = g_ms_editor = g_ms_savep = false;
     g_mp_prompt = g_mp_editor = g_mp_savep = 0;
+
+    if (axl_app_image_dir_path(EDIT_FILE_NAME, g_edit_path, sizeof(g_edit_path)) != AXL_OK
+        || (size_t)axl_snprintf(g_edit_cmd, sizeof(g_edit_cmd), "edit %s\r", g_edit_path)
+               >= sizeof(g_edit_cmd)) {
+        axl_printf("MIRROR_EDIT: path=0\n");
+        axl_printf("MIRROR_EDIT_DONE FAIL\n");
+        for (;;) { axl_msleep(1000); }
+    }
 
     if (axl_console_mirror_install(&cfg, &g_edit_mirror) != AXL_OK) {
         axl_printf("MIRROR_EDIT: install=0\n");
@@ -7046,11 +7354,12 @@ run_mirror_edit_mode(void)
 
     axl_printf("MIRROR_EDIT: install=1\n");
     axl_printf("MIRROR_EDIT: shell_launched=%d\n", launched == AXL_OK);
+    axl_printf("MIRROR_EDIT: edit_cmd_injected=%d\n", g_edit_cmd_ok);
     axl_printf("MIRROR_EDIT: saw_clear=%d\n", saw_clear);
     axl_printf("MIRROR_EDIT: saw_cursor=%d\n", saw_cursor);
     axl_printf("MIRROR_EDIT: file_saved=%d\n", file_ok);
 
-    bool all = (launched == AXL_OK) && saw_clear && saw_cursor && file_ok;
+    bool all = (launched == AXL_OK) && g_edit_cmd_ok && saw_clear && saw_cursor && file_ok;
     axl_printf("MIRROR_EDIT_DONE %s\n", all ? "PASS" : "FAIL");
 
     for (;;) { axl_msleep(1000); }
@@ -7255,8 +7564,37 @@ run_serve_multi_mode(void)
     return axl_loop_run(loop);
 }
 
+/* serve-davfs's volume: the one its argument names -- the tests' own FAT
+   image (lib/webdav-disk.sh), which the host reads back -- else FS0:, the
+   boot volume (serve-davfs-tls, which takes none). */
+static char g_davfs_vol[16]  = "FS0:";
+static char g_davfs_root[32] = "FS0:\\davroot";
+
+/* Take @vol ("FS1:") as serve-davfs's volume; false (nothing changed) for
+   anything but letters and digits ending in one colon, or too long. */
+static bool
+davfs_set_volume(
+    const char  *vol
+    )
+{
+    size_t  n = axl_strlen(vol);
+
+    if (n < 2 || n >= sizeof(g_davfs_vol) || vol[n - 1] != ':') {
+        return false;
+    }
+    for (size_t i = 0; i + 1 < n; i++) {
+        char  c = vol[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+            return false;
+        }
+    }
+    axl_snprintf(g_davfs_vol, sizeof(g_davfs_vol), "%s", vol);
+    axl_snprintf(g_davfs_root, sizeof(g_davfs_root), "%s\\davroot", vol);
+    return true;
+}
+
 /* GET /fs-ls[?small | ?d=<dir>] -- the served directory as the FILESYSTEM
-   lists it, one name per line: FS0:\\davroot, a directory below it, or
+   lists it, one name per line: the served davroot, a directory below it, or
    with "small" the RAM disk the 8081 server's /small mount serves. A WebDAV listing hides a PUT's live
    temp, so only this can show the host its name. */
 #define DAVFS_SMALL_ROOT "AXLPUTRD:"
@@ -7277,7 +7615,7 @@ on_fs_ls(
     char        dir[256];
     axl_snprintf(dir, sizeof(dir), "%s%s%s",
                  small ? DAVFS_SMALL_ROOT : full ? "AXLFULRD:"
-                 : near ? "AXLNEARD:" : ip ? "AXLIPRD:" : "FS0:\\davroot",
+                 : near ? "AXLNEARD:" : ip ? "AXLIPRD:" : g_davfs_root,
                  (small || full || near || ip || sub) ? "\\" : "", sub ? req->query + 2 : "");
     AxlDir     *d     = axl_dir_open(dir);
     AxlString  *out   = axl_string_new(NULL);
@@ -7511,7 +7849,7 @@ run_serve_davfs_common(bool tls)
 
     /* Fresh served subtree (disk image is rebuilt per run, so this
        starts empty). */
-    axl_dir_mkdir("FS0:\\davroot");
+    axl_dir_mkdir(g_davfs_root);
 
     void   *cert = NULL, *key = NULL;
     size_t  cert_len = 0, key_len = 0;
@@ -7546,12 +7884,12 @@ run_serve_davfs_common(bool tls)
         axl_free(cert);
         axl_free(key);
     }
-    if (axl_http_server_serve_fs(s, "/dav", "FS0:\\davroot", 0,
+    if (axl_http_server_serve_fs(s, "/dav", g_davfs_root, 0,
                                  AXL_ROUTE_NO_AUTH) != AXL_OK) {
         axl_printf("ERROR: serve_fs (rw) failed\n");
         return -1;
     }
-    if (axl_http_server_serve_fs(s, "/ro", "FS0:\\davroot",
+    if (axl_http_server_serve_fs(s, "/ro", g_davfs_root,
                                  AXL_SERVE_FS_READONLY,
                                  AXL_ROUTE_NO_AUTH) != AXL_OK) {
         axl_printf("ERROR: serve_fs (readonly) failed\n");
@@ -7559,7 +7897,7 @@ run_serve_davfs_common(bool tls)
     }
     /* The same subtree with DELETE refused: an overwrite by MOVE or COPY
        must not remove a collection there either. */
-    if (axl_http_server_serve_fs(s, "/nodel", "FS0:\\davroot",
+    if (axl_http_server_serve_fs(s, "/nodel", g_davfs_root,
                                  AXL_SERVE_FS_NO_DELETE,
                                  AXL_ROUTE_NO_AUTH) != AXL_OK) {
         axl_printf("ERROR: serve_fs (no-delete) failed\n");
@@ -7571,7 +7909,7 @@ run_serve_davfs_common(bool tls)
        serve_fs auth_flags gate the whole mount, including the upload
        path that bypasses dispatch_request. */
     axl_http_server_use_auth(s, test_auth_callback, NULL);
-    if (axl_http_server_serve_fs(s, "/auth", "FS0:\\davroot", 0,
+    if (axl_http_server_serve_fs(s, "/auth", g_davfs_root, 0,
                                  AXL_ROUTE_AUTH) != AXL_OK) {
         axl_printf("ERROR: serve_fs (auth) failed\n");
         return -1;
@@ -7606,7 +7944,7 @@ run_serve_davfs_common(bool tls)
        mounts, and the four above are taken. Both run on one loop. */
     AxlHttpServer *s2 = axl_http_server_new(8081);
     if (s2 == NULL
-        || axl_http_server_serve_fs(s2, "/dav", "FS0:\\davroot",
+        || axl_http_server_serve_fs(s2, "/dav", g_davfs_root,
                                     AXL_SERVE_FS_NO_OVERWRITE,
                                     AXL_ROUTE_NO_AUTH) != AXL_OK) {
         axl_printf("ERROR: serve_fs (no-overwrite, 8081) failed\n");
@@ -7654,9 +7992,9 @@ run_serve_davfs_common(bool tls)
         || axl_http_server_serve_fs(s3, "/csnd", FF_MAP ":",
                                     AXL_SERVE_FS_NO_DELETE,
                                     AXL_ROUTE_NO_AUTH) != AXL_OK
-        /* The boot volume itself, given as the bare "FS0:" the
-           serve_fs docs show. */
-        || axl_http_server_serve_fs(s3, "/vol", "FS0:", AXL_SERVE_FS_READONLY,
+        /* The served volume itself, given bare ("FS1:"), as the serve_fs
+           docs show for "FS0:". */
+        || axl_http_server_serve_fs(s3, "/vol", g_davfs_vol, AXL_SERVE_FS_READONLY,
                                     AXL_ROUTE_NO_AUTH) != AXL_OK) {
         axl_printf("ERROR: the case-sensitive volume's mounts (8082) failed\n");
         return -1;
@@ -7664,7 +8002,7 @@ run_serve_davfs_common(bool tls)
     /* 8083: PUT in place. /ipat (atomic, the default) and /ips
        (IN_PLACE_IF_SHORT) over the AXLIPRD volume, which cannot hold a
        second copy of a body near big.bin's size; /ipa (IN_PLACE) and /ipno
-       (IN_PLACE with NO_OVERWRITE) over FS0:\davroot, beside the other
+       (IN_PLACE with NO_OVERWRITE) over the served davroot, beside the other
        mounts' files. */
     AxlHttpServer *s4 = axl_http_server_new(8083);
     if (s4 == NULL || davfs_in_place_volume() != AXL_OK
@@ -7673,10 +8011,10 @@ run_serve_davfs_common(bool tls)
         || axl_http_server_serve_fs(s4, "/ips", DAVFS_IP_ROOT,
                                     AXL_SERVE_FS_PUT_IN_PLACE_IF_SHORT,
                                     AXL_ROUTE_NO_AUTH) != AXL_OK
-        || axl_http_server_serve_fs(s4, "/ipa", "FS0:\\davroot",
+        || axl_http_server_serve_fs(s4, "/ipa", g_davfs_root,
                                     AXL_SERVE_FS_PUT_IN_PLACE,
                                     AXL_ROUTE_NO_AUTH) != AXL_OK
-        || axl_http_server_serve_fs(s4, "/ipno", "FS0:\\davroot",
+        || axl_http_server_serve_fs(s4, "/ipno", g_davfs_root,
                                     AXL_SERVE_FS_PUT_IN_PLACE | AXL_SERVE_FS_NO_OVERWRITE,
                                     AXL_ROUTE_NO_AUTH) != AXL_OK) {
         axl_printf("ERROR: the in-place PUT mounts (8083) failed\n");
@@ -7693,9 +8031,9 @@ run_serve_davfs_common(bool tls)
     }
 
     axl_printf("WebDAV file server (%s): /dav (rw) + /ro (readonly) + "
-               "/auth (gated) + POST /echo over FS0:\\davroot; "
+               "/auth (gated) + POST /echo over %s; "
                "8081 /dav (no-overwrite)\n",
-               tls ? "https" : "http");
+               tls ? "https" : "http", g_davfs_root);
     axl_printf("READY\n");
     return axl_loop_run(loop);
 }
@@ -8402,6 +8740,8 @@ test_ws_conn_api_validation(void)
                "ws_ex: NULL server -> AXL_ERR");
     test_check(axl_ws_send(NULL, AXL_WS_TEXT, payload, 1) == AXL_ERR,
                "ws_send: NULL conn -> AXL_ERR");
+    test_check(axl_ws_try_send(NULL, AXL_WS_TEXT, payload, 1) == AXL_ERR,
+               "ws_try_send: NULL conn -> AXL_ERR");
     test_check(axl_ws_conn_auth(NULL, &info) == AXL_ERR,
                "ws_conn_auth: NULL conn -> AXL_ERR");
     test_check(axl_ws_conn_peer(NULL, peer) == AXL_ERR,
@@ -12088,6 +12428,826 @@ run_serve_ws_close_in_connect_mode(void)
 }
 
 // ---------------------------------------------------------------------------
+// "serve-ws-try-send" -- axl_ws_try_send refuses instead of shedding, and
+// AXL_WS_WRITABLE resumes a refused connection.
+//
+// A client upgrades on /ws-try and sends "go". The handler then try_sends
+// numbered WT_FRAME_BYTES binary frames (seq in the first four bytes, the
+// rest filled with seq & 0xff) until one is refused, and resumes on each
+// WRITABLE, until WT_TARGET are accepted; then a TEXT "END". On the first
+// refusal it also axl_ws_send's WT_LOSSY lossy TEXT frames "L<i>": the lossy
+// queue may shed those among themselves but never a try_sent frame.
+//
+// The fixture mirrors the library's arming: a refusal arms it (one streak),
+// a WRITABLE disarms it; a WRITABLE while disarmed is spurious.
+//
+// A second route, /ws-try-close, try_sends 1-byte frames until refused (the
+// frame limit, not the byte limit, is what refuses them), then closes the
+// connection while it is armed: it must get its DISCONNECT and no WRITABLE.
+//
+// Serial protocol (test-ws-try-send-qemu.sh):
+//   READY
+//   WS-TRY: first-run=N               -- frames accepted before the first refusal
+//   WS-TRY: lossy ok=N                -- axl_ws_send results on the first refusal
+//   WS-TRY: oversize rc=N             -- a frame larger than the whole budget
+//   WS-TRY: counts accepted=A streaks=S writable=W spurious=P min-resume-run=R
+//           max-resume-run=X end=E
+//   WS-TRY-CLOSE: first-run=N rc=R    -- 1-byte frames: the 1024-frame limit
+//   WS-TRY-CLOSE: counts disconnect=D writable=W  -- closed while armed
+//   WS-TRY: MEM-CORRUPTION N
+//   WS-TRY: DONE
+// ---------------------------------------------------------------------------
+
+#define WT_FRAME_BYTES  16384u
+#define WT_TARGET       640u
+#define WT_LOSSY        50u
+
+typedef struct {
+    AxlLoop  *loop;
+    uint32_t  accepted;     /* try_sent binary frames queued */
+    uint32_t  streaks;      /* refusals that armed the connection */
+    uint32_t  writable;     /* AXL_WS_WRITABLE calls */
+    uint32_t  spurious;     /* ...that came while not armed */
+    uint32_t  first_run;    /* accepted before the first refusal */
+    uint32_t  run;          /* accepted since the last WRITABLE */
+    uint32_t  min_resume;   /* shortest run after a WRITABLE that ended in a refusal */
+    uint32_t  max_resume;   /* ...and the longest */
+    uint32_t  close_first;  /* /ws-try-close: frames accepted before its refusal */
+    uint32_t  close_disc;   /* /ws-try-close: DISCONNECTs */
+    uint32_t  close_wr;     /* /ws-try-close: WRITABLEs (must stay 0) */
+    uint32_t  lossy_ok;
+    bool      armed;
+    bool      started;
+    bool      ended;        /* "END" queued */
+    bool      resumed;      /* the current run began at a WRITABLE */
+    bool      room_done;    /* /ws-try-room: its WRITABLE was handled */
+    uint8_t   buf[WT_FRAME_BYTES];
+} WsTry;
+
+static WsTry g_wt;
+
+/* A refusal: arm, record the run it ended, and on the very first one queue
+   the lossy frames behind the full queue. */
+static void
+ws_try_refused(AxlWsConn *conn)
+{
+    if (g_wt.resumed && g_wt.run < g_wt.min_resume) {
+        g_wt.min_resume = g_wt.run;
+    }
+    if (g_wt.resumed && g_wt.run > g_wt.max_resume) {
+        g_wt.max_resume = g_wt.run;
+    }
+    if (!g_wt.armed) {
+        g_wt.armed = true;
+        g_wt.streaks++;
+    }
+    if (g_wt.streaks == 1 && g_wt.first_run == 0) {
+        g_wt.first_run = g_wt.accepted;
+        axl_printf("WS-TRY: first-run=%u\n", g_wt.first_run);
+        for (uint32_t i = 0; i < WT_LOSSY; i++) {
+            static char lossy[WT_FRAME_BYTES];
+            int  n = (int)axl_snprintf(lossy, sizeof(lossy), "L%u", i);
+            axl_memset(lossy + n, '.', sizeof(lossy) - (size_t)n);
+            if (axl_ws_send(conn, AXL_WS_TEXT, lossy, sizeof(lossy)) == AXL_OK) {
+                g_wt.lossy_ok++;
+            }
+        }
+        axl_printf("WS-TRY: lossy ok=%u\n", g_wt.lossy_ok);
+    }
+}
+
+static void
+ws_try_pump(AxlWsConn *conn)
+{
+    while (g_wt.accepted < WT_TARGET) {
+        uint32_t seq = g_wt.accepted;
+        axl_memset(g_wt.buf, (int)(seq & 0xffu), sizeof(g_wt.buf));
+        axl_memcpy(g_wt.buf, &seq, sizeof(seq));
+        int rc = axl_ws_try_send(conn, AXL_WS_BINARY, g_wt.buf, sizeof(g_wt.buf));
+        if (rc == AXL_BUSY) {
+            ws_try_refused(conn);
+            return;
+        }
+        if (rc != AXL_OK) {
+            axl_printf("WS-TRY: try_send seq=%u rc=%d\n", seq, rc);
+            axl_ws_conn_close(conn);
+            return;
+        }
+        g_wt.accepted++;
+        g_wt.run++;
+    }
+    if (!g_wt.ended) {
+        int rc = axl_ws_try_send(conn, AXL_WS_TEXT, "END", 3);
+        if (rc == AXL_BUSY) {
+            ws_try_refused(conn);
+        } else if (rc == AXL_OK) {
+            g_wt.ended = true;
+        } else {
+            axl_printf("WS-TRY: END rc=%d\n", rc);
+        }
+    }
+}
+
+static int
+on_ws_try(
+    AxlWsConn  *conn,
+    AxlWsEvent  event,
+    const void *frame,
+    size_t      frame_size,
+    void       *data)
+{
+    (void)data;
+    if (event == AXL_WS_TEXT && !g_wt.started && frame_size == 2
+        && axl_memcmp(frame, "go", 2) == 0) {
+        g_wt.started = true;
+        /* Larger than the whole budget: refused for good, never armed. */
+        static uint8_t big[WT_FRAME_BYTES * 33u];
+        axl_printf("WS-TRY: oversize rc=%d\n",
+                   axl_ws_try_send(conn, AXL_WS_BINARY, big, sizeof(big)));
+        ws_try_pump(conn);
+    } else if (event == AXL_WS_WRITABLE) {
+        g_wt.writable++;
+        if (!g_wt.armed) {
+            g_wt.spurious++;
+        }
+        g_wt.armed   = false;
+        g_wt.run     = 0;
+        g_wt.resumed = true;
+        ws_try_pump(conn);
+    }
+    return AXL_OK;
+}
+
+static int
+on_ws_try_close(
+    AxlWsConn  *conn,
+    AxlWsEvent  event,
+    const void *frame,
+    size_t      frame_size,
+    void       *data)
+{
+    (void)frame;
+    (void)frame_size;
+    (void)data;
+    if (event == AXL_WS_CONNECT) {
+        uint8_t one = 'x';
+        int     rc;
+        while ((rc = axl_ws_try_send(conn, AXL_WS_BINARY, &one, 1)) == AXL_OK) {
+            g_wt.close_first++;
+        }
+        axl_printf("WS-TRY-CLOSE: first-run=%u rc=%d\n", g_wt.close_first, rc);
+        axl_ws_conn_close(conn);
+    } else if (event == AXL_WS_DISCONNECT) {
+        g_wt.close_disc++;
+    } else if (event == AXL_WS_WRITABLE) {
+        g_wt.close_wr++;
+    }
+    return AXL_OK;
+}
+
+/* /ws-try-room: the published budget is the one enforced. Frames of
+   AXL_WS_WRITABLE_ROOM payload frame to exactly half the byte budget, so two
+   fill it and a third is refused. When the first drains, the queue holds
+   exactly half and the WRITABLE comes: a frame one byte over the room is
+   refused then, and one of exactly the room fits -- the promise, with no
+   slack on either side. */
+static uint8_t g_room_buf[AXL_WS_WRITABLE_ROOM + 1u];
+
+static int
+on_ws_try_room(
+    AxlWsConn  *conn,
+    AxlWsEvent  event,
+    const void *frame,
+    size_t      frame_size,
+    void       *data)
+{
+    (void)frame;
+    (void)frame_size;
+    (void)data;
+    if (event == AXL_WS_CONNECT) {
+        uint32_t n = 0;
+        int      rc;
+        while ((rc = axl_ws_try_send(conn, AXL_WS_BINARY, g_room_buf,
+                                     AXL_WS_WRITABLE_ROOM)) == AXL_OK && n < 8u) {
+            n++;
+        }
+        axl_printf("WS-TRY-ROOM: first-run=%u rc=%d\n", n, rc);
+    } else if (event == AXL_WS_WRITABLE && !g_wt.room_done) {
+        g_wt.room_done = true;
+        int over = axl_ws_try_send(conn, AXL_WS_BINARY, g_room_buf,
+                                   AXL_WS_WRITABLE_ROOM + 1u);
+        int fits = axl_ws_try_send(conn, AXL_WS_BINARY, g_room_buf, AXL_WS_WRITABLE_ROOM);
+        axl_printf("WS-TRY-ROOM: writable over rc=%d room rc=%d\n", over, fits);
+        axl_ws_conn_close(conn);
+    }
+    return AXL_OK;
+}
+
+static bool
+ws_try_quit_cb(void *data)
+{
+    axl_loop_quit((AxlLoop *)data);
+    return AXL_SOURCE_REMOVE;
+}
+
+static int
+on_ws_try_stop(
+    AxlHttpRequest  *req,
+    AxlHttpResponse *resp,
+    void            *data)
+{
+    (void)req;
+    (void)data;
+    axl_printf("WS-TRY: counts accepted=%u streaks=%u writable=%u spurious=%u "
+               "min-resume-run=%u max-resume-run=%u end=%d\n",
+               g_wt.accepted, g_wt.streaks, g_wt.writable, g_wt.spurious,
+               g_wt.min_resume, g_wt.max_resume, g_wt.ended ? 1 : 0);
+    axl_printf("WS-TRY-CLOSE: counts disconnect=%u writable=%u\n",
+               g_wt.close_disc, g_wt.close_wr);
+    axl_http_response_set_text(resp, "stopping");
+    axl_loop_add_timeout(g_wt.loop, 500, ws_try_quit_cb, g_wt.loop);
+    return 0;
+}
+
+static int
+run_serve_ws_try_send_mode(void)
+{
+    AxlHttpServer *s;
+
+    axl_memset(&g_wt, 0, sizeof(g_wt));
+    g_wt.min_resume = UINT32_MAX;
+    axl_net_auto_init(SIZE_MAX, 10);
+
+    g_wt.loop = axl_loop_new();
+    s = axl_http_server_new(8080);
+    if (g_wt.loop == NULL || s == NULL) {
+        axl_printf("ERROR: ws-try setup failed\n");
+        return -1;
+    }
+    axl_http_server_add_websocket_ex(s, "/ws-try", on_ws_try, NULL,
+                                     AXL_ROUTE_NO_AUTH);
+    axl_http_server_add_websocket_ex(s, "/ws-try-room", on_ws_try_room, NULL,
+                                     AXL_ROUTE_NO_AUTH);
+    axl_http_server_add_websocket_ex(s, "/ws-try-close", on_ws_try_close, NULL,
+                                     AXL_ROUTE_NO_AUTH);
+    axl_http_server_add_route(s, "GET", "/stop", on_ws_try_stop, NULL);
+
+    if (axl_http_server_start(s, g_wt.loop) != 0) {
+        axl_printf("ERROR: ws-try start failed\n");
+        return -1;
+    }
+    axl_printf("READY\n");
+    axl_loop_run(g_wt.loop);
+
+    axl_http_server_free(s, AXL_TEARDOWN_RESET);
+    axl_loop_free(g_wt.loop);
+    axl_mem_set_quarantine(0);
+    axl_printf("WS-TRY: MEM-CORRUPTION %zu\n", axl_mem_corruption_count());
+    axl_printf("WS-TRY: DONE\n");
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// "serve-request-auth" -- axl_http_request_auth: a handler reads the identity
+// the route's auth callback resolved, and the callback runs once.
+//
+// The callback admits a request carrying `X-User` (role 2 with
+// `X-Role: admin`, else 1) and counts its calls. Middleware records what the
+// accessor says before the check; every handler answers one line:
+//   rc=R user=U role=N cb=C mw=M
+// where C is how many times the callback ran for this request (the counter
+// is reset by each answer) and M the middleware's rc. The upload route
+// answers `upload calls=N ok=K cb=C`: K of its N handler calls read the
+// uploader's identity.
+//
+// Serial protocol (test-http-request-auth-qemu.sh): READY, then
+// REQ-AUTH: MEM-CORRUPTION N, REQ-AUTH: DONE after GET /stop.
+// ---------------------------------------------------------------------------
+
+typedef struct {
+    AxlLoop  *loop;
+    uint32_t  calls;     /* auth callback calls since the last answer */
+    int       mw_rc;     /* the accessor's rc in middleware */
+    uint32_t  up_calls;  /* upload handler calls */
+    uint32_t  up_ok;     /* ...that read "bob" */
+} ReqAuth;
+
+static ReqAuth g_ra;
+
+static int
+ra_auth_cb(AxlHttpRequest *req, AxlAuthInfo *out, void *data)
+{
+    (void)data;
+    g_ra.calls++;
+    const char *user = axl_hash_table_lookup(req->headers, "x-user");
+    const char *role = axl_hash_table_lookup(req->headers, "x-role");
+    if (user == NULL) {
+        return AXL_ERR;
+    }
+    out->username = user;
+    out->role     = (role != NULL && axl_strcmp(role, "admin") == 0) ? 2u : 1u;
+    return AXL_OK;
+}
+
+static int
+ra_middleware(AxlHttpRequest *req, AxlHttpResponse *resp, void *data)
+{
+    AxlAuthInfo info;
+
+    (void)resp;
+    (void)data;
+    g_ra.mw_rc = axl_http_request_auth(req, &info);
+    return 0;
+}
+
+static int
+ra_handler(AxlHttpRequest *req, AxlHttpResponse *resp, void *data)
+{
+    AxlAuthInfo info = { "-", 0 };
+    char        line[160];
+
+    (void)data;
+    int rc = axl_http_request_auth(req, &info);
+    axl_snprintf(line, sizeof(line), "rc=%d user=%s role=%zu cb=%u mw=%d",
+                 rc, info.username, info.role, g_ra.calls, g_ra.mw_rc);
+    g_ra.calls = 0;
+    axl_http_response_set_text(resp, line);
+    return 0;
+}
+
+static int
+ra_upload(AxlHttpRequest *req, AxlHttpResponse *resp, const void *chunk,
+          size_t chunk_size, void *data, bool aborted)
+{
+    AxlAuthInfo info = { "-", 0 };
+    char        line[96];
+
+    (void)chunk_size;
+    (void)data;
+    g_ra.up_calls++;
+    if (axl_http_request_auth(req, &info) == AXL_OK
+        && axl_strcmp(info.username, "bob") == 0) {
+        g_ra.up_ok++;
+    }
+    if (chunk == NULL && !aborted) {
+        axl_snprintf(line, sizeof(line), "upload calls=%u ok=%u cb=%u",
+                     g_ra.up_calls, g_ra.up_ok, g_ra.calls);
+        g_ra.calls    = 0;
+        g_ra.up_calls = 0;
+        g_ra.up_ok    = 0;
+        axl_http_response_set_text(resp, line);
+    }
+    return AXL_OK;
+}
+
+static bool
+ra_quit_cb(void *data)
+{
+    axl_loop_quit((AxlLoop *)data);
+    return AXL_SOURCE_REMOVE;
+}
+
+static int
+ra_stop(AxlHttpRequest *req, AxlHttpResponse *resp, void *data)
+{
+    AxlAuthInfo info;
+
+    (void)data;
+    /* NULL arguments, from a live request. */
+    axl_printf("REQ-AUTH: null rc=%d/%d\n", axl_http_request_auth(NULL, &info),
+               axl_http_request_auth(req, NULL));
+    axl_http_response_set_text(resp, "stopping");
+    axl_loop_add_timeout(g_ra.loop, 500, ra_quit_cb, g_ra.loop);
+    return 0;
+}
+
+static int
+run_serve_request_auth_mode(void)
+{
+    AxlHttpServer *s;
+
+    axl_memset(&g_ra, 0, sizeof(g_ra));
+    axl_net_auto_init(SIZE_MAX, 10);
+
+    g_ra.loop = axl_loop_new();
+    s = axl_http_server_new(8080);
+    if (g_ra.loop == NULL || s == NULL) {
+        axl_printf("ERROR: req-auth setup failed\n");
+        return -1;
+    }
+    axl_http_server_use_auth(s, ra_auth_cb, NULL);
+    axl_http_server_use(s, ra_middleware, NULL);
+    axl_http_server_add_route_auth(s, NULL, "/ra/auth", ra_handler, NULL,
+                                   AXL_ROUTE_AUTH);
+    axl_http_server_add_route_auth(s, "GET", "/ra/admin", ra_handler, NULL,
+                                   AXL_ROUTE_ADMIN);
+    axl_http_server_add_route(s, "GET", "/ra/open", ra_handler, NULL);
+    axl_http_server_add_upload_route_auth(s, "PUT", "/ra/up", ra_upload, NULL,
+                                          AXL_ROUTE_AUTH);
+    axl_http_server_add_route(s, "GET", "/stop", ra_stop, NULL);
+
+    if (axl_http_server_start(s, g_ra.loop) != 0) {
+        axl_printf("ERROR: req-auth start failed\n");
+        return -1;
+    }
+    axl_printf("READY\n");
+    axl_loop_run(g_ra.loop);
+
+    axl_http_server_free(s, AXL_TEARDOWN_RESET);
+    axl_loop_free(g_ra.loop);
+    axl_mem_set_quarantine(0);
+    axl_printf("REQ-AUTH: MEM-CORRUPTION %zu\n", axl_mem_corruption_count());
+    axl_printf("REQ-AUTH: DONE\n");
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// "serve-ws-edges" -- two WebSocket teardown edges.
+//
+// /ws-disc: a send from inside DISCONNECT. Two clients upgrade: a watcher,
+// then a target that sends "bye". The handler closes the target
+// (axl_ws_conn_close), and the target's DISCONNECT tries axl_ws_send,
+// axl_ws_try_send and a broadcast to /ws-disc. The connection is being torn
+// down: both sends must return AXL_ERR and queue nothing, and the broadcast
+// must reach the watcher only.
+//
+// /ws-nest: a handler's nested wait outlives its connection. A client sends
+// "nest" and "after" in one segment. The handler for "nest" arms a 200 ms
+// timer that closes the connection, then waits 1.5 s in a nested
+// axl_loop_iterate_until on the server's loop -- so the close runs inside
+// AxlTcp's receive callback for that connection. A second client connects
+// during the wait and sends a request only after it. The wait must come
+// back, the parser must stop when the handler returns ("after" is never
+// delivered), and the newcomer must be answered normally.
+//
+// A third client upgrades on /ws-nest during the wait -- first, so it takes
+// the slot the closed connection freed -- and sends one binary frame whose
+// payload, unmasked in that slot's buffer, holds a masked TEXT "GHOST" frame
+// exactly where the closed connection's parse would resume. A parser that
+// carries on into the slot's new occupant delivers "GHOST" to it, a frame no
+// client sent.
+//
+// Serial protocol (test-ws-teardown-edges-qemu.sh):
+//   READY
+//   WS-EDGE: disc send=S try=T bcast=B
+//   WS-EDGE: nest connect          (each /ws-nest connection, on CONNECT)
+//   WS-EDGE: nest closed           (the timer closed the "nest" connection)
+//   WS-EDGE: nest echo T           (a /ws-nest text frame T echoed)
+//   WS-EDGE: nest binary N         (a /ws-nest binary frame of N bytes)
+//   WS-EDGE: nest wait=W           (the nested wait returned)
+//   WS-EDGE: counts nest-texts=N nest-disconnects=D ghosts=G
+//   WS-EDGE: MEM-CORRUPTION N
+//   WS-EDGE: DONE
+//
+// Every line is printed from the server's one loop, in program order, so
+// their order in the serial log IS the guest's order: a newcomer whose
+// "nest connect" and "nest binary" fall between "nest closed" and "nest
+// wait=" connected, and had its frame delivered, during the wait, however
+// late the host saw any of the lines.
+//
+// "serve-ws-edges-tls" is the same server over TLS on 8443; the "nest"
+// handler's wait is 3 s, and it then works 1 s without running the loop
+// (test-ws-teardown-edges-tls-qemu.sh). /ws-nest echoes every text frame but
+// "nest".
+// ---------------------------------------------------------------------------
+
+typedef struct {
+    AxlLoop       *loop;
+    AxlHttpServer *srv;
+    AxlWsConn     *disc_target;    /* the /ws-disc connection "bye" closed */
+    uint32_t       nest_texts;     /* frames /ws-nest delivered */
+    uint32_t       nest_disc;      /* /ws-nest DISCONNECTs */
+    uint32_t       ghosts;         /* "GHOST" frames /ws-nest delivered */
+    uint64_t       wait_us;        /* the nested wait */
+    uint32_t       work_after_ms;  /* blocking work after the nested wait (TLS mode) */
+} WsEdge;
+
+static WsEdge g_we;
+
+static int
+on_ws_disc(
+    AxlWsConn  *conn,
+    AxlWsEvent  event,
+    const void *frame,
+    size_t      frame_size,
+    void       *data)
+{
+    (void)data;
+    if (event == AXL_WS_TEXT && frame_size == 3 && axl_memcmp(frame, "bye", 3) == 0) {
+        g_we.disc_target = conn;
+        axl_ws_conn_close(conn);
+    } else if (event == AXL_WS_DISCONNECT && conn == g_we.disc_target) {
+        g_we.disc_target = NULL;
+        int send = axl_ws_send(conn, AXL_WS_TEXT, "late-send", 9);
+        int try_ = axl_ws_try_send(conn, AXL_WS_TEXT, "late-try", 8);
+        int bc   = axl_http_server_ws_broadcast(g_we.srv, "/ws-disc", "late-bcast", 10);
+        axl_printf("WS-EDGE: disc send=%d try=%d bcast=%d\n", send, try_, bc);
+    }
+    return AXL_OK;
+}
+
+static bool
+ws_edge_close_cb(void *data)
+{
+    axl_ws_conn_close((AxlWsConn *)data);
+    axl_printf("WS-EDGE: nest closed\n");
+    return AXL_SOURCE_REMOVE;
+}
+
+static int
+on_ws_nest(
+    AxlWsConn  *conn,
+    AxlWsEvent  event,
+    const void *frame,
+    size_t      frame_size,
+    void       *data)
+{
+    (void)data;
+    if (event == AXL_WS_CONNECT) {
+        axl_printf("WS-EDGE: nest connect\n");
+    } else if (event == AXL_WS_TEXT) {
+        g_we.nest_texts++;
+        if (frame_size == 5 && axl_memcmp(frame, "GHOST", 5) == 0) {
+            g_we.ghosts++;
+        }
+        if (frame_size == 4 && axl_memcmp(frame, "nest", 4) == 0) {
+            axl_loop_add_timeout(g_we.loop, 200, ws_edge_close_cb, conn);
+            AxlStatus w = axl_loop_iterate_until(g_we.loop, NULL, g_we.wait_us);
+            axl_printf("WS-EDGE: nest wait=%d\n", (int)w);
+            /* Work the handler does after its wait, without the loop: what a
+               newcomer sends now completes its armed receive, undispatched. */
+            if (g_we.work_after_ms != 0) {
+                axl_usleep((uint64_t)g_we.work_after_ms * 1000u);
+            }
+        } else {
+            /* Echo, so a client can see which of its frames arrived -- and
+               say so on the console, where its place among the other lines
+               is the guest's own order. */
+            axl_printf("WS-EDGE: nest echo %.*s\n",
+                       (int)(frame_size < 32 ? frame_size : 32), (const char *)frame);
+            axl_ws_send(conn, AXL_WS_TEXT, frame, frame_size);
+        }
+    } else if (event == AXL_WS_BINARY) {
+        axl_printf("WS-EDGE: nest binary %zu\n", frame_size);
+    } else if (event == AXL_WS_DISCONNECT) {
+        g_we.nest_disc++;
+    }
+    return AXL_OK;
+}
+
+static int
+on_ws_edge_ping(
+    AxlHttpRequest  *req,
+    AxlHttpResponse *resp,
+    void            *data)
+{
+    (void)req;
+    (void)data;
+    axl_http_response_set_text(resp, "pong");
+    return 0;
+}
+
+static bool
+ws_edge_quit_cb(void *data)
+{
+    axl_loop_quit((AxlLoop *)data);
+    return AXL_SOURCE_REMOVE;
+}
+
+static int
+on_ws_edge_stop(
+    AxlHttpRequest  *req,
+    AxlHttpResponse *resp,
+    void            *data)
+{
+    (void)req;
+    (void)data;
+    axl_printf("WS-EDGE: counts nest-texts=%u nest-disconnects=%u ghosts=%u\n",
+               g_we.nest_texts, g_we.nest_disc, g_we.ghosts);
+    axl_http_response_set_text(resp, "stopping");
+    axl_loop_add_timeout(g_we.loop, 500, ws_edge_quit_cb, g_we.loop);
+    return 0;
+}
+
+static int
+run_serve_ws_edges_mode(
+    bool tls)
+{
+    AxlHttpServer *s;
+
+    axl_memset(&g_we, 0, sizeof(g_we));
+    axl_net_auto_init(SIZE_MAX, 10);
+
+    g_we.loop = axl_loop_new();
+    s = axl_http_server_new(tls ? 8443 : 8080);
+    if (g_we.loop == NULL || s == NULL) {
+        axl_printf("ERROR: ws-edges setup failed\n");
+        return -1;
+    }
+    g_we.srv     = s;
+    g_we.wait_us = 1500000;
+    if (tls) {
+        void  *cert = NULL;
+        void  *key  = NULL;
+        size_t cert_len = 0;
+        size_t key_len  = 0;
+        int    rc       = AXL_ERR;
+
+        if (axl_tls_init() == AXL_OK
+            && axl_tls_generate_self_signed("AXL-Test", NULL, 0, &cert, &cert_len, &key,
+                                            &key_len) == 0) {
+            rc = axl_http_server_use_tls(s, cert, cert_len, key, key_len);
+        }
+        axl_free(cert);
+        axl_free(key);
+        if (rc != AXL_OK) {
+            axl_printf("ERROR: ws-edges TLS setup failed\n");
+            axl_http_server_free(s, AXL_TEARDOWN_RESET);
+            axl_loop_free(g_we.loop);
+            return -1;
+        }
+        g_we.wait_us       = 3000000;
+        g_we.work_after_ms = 1000;
+    }
+    axl_http_server_add_websocket_ex(s, "/ws-disc", on_ws_disc, NULL, AXL_ROUTE_NO_AUTH);
+    axl_http_server_add_websocket_ex(s, "/ws-nest", on_ws_nest, NULL, AXL_ROUTE_NO_AUTH);
+    axl_http_server_add_route(s, "GET", "/ping", on_ws_edge_ping, NULL);
+    axl_http_server_add_route(s, "GET", "/stop", on_ws_edge_stop, NULL);
+
+    if (axl_http_server_start(s, g_we.loop) != 0) {
+        axl_printf("ERROR: ws-edges start failed\n");
+        return -1;
+    }
+    axl_printf("READY\n");
+    axl_loop_run(g_we.loop);
+
+    axl_http_server_free(s, AXL_TEARDOWN_RESET);
+    axl_loop_free(g_we.loop);
+    axl_mem_set_quarantine(0);
+    axl_printf("WS-EDGE: MEM-CORRUPTION %zu\n", axl_mem_corruption_count());
+    axl_printf("WS-EDGE: DONE\n");
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// "serve-ws-send-fail" -- a WebSocket send whose transport fails must not tear
+// the connection down (DISCONNECT included) inside the send's caller; it
+// returns AXL_ERR, and the teardown follows from the loop.
+//
+// A client upgrades on /ws-sf and sends "fail N" (send from the TEXT handler),
+// "tfail N" (from a 1 ms timer), "bfail N" (a broadcast from the handler) or
+// "cfail N" (a send from the handler, then the app closes the connection
+// itself if the send failed). The fixture arms
+// axl_mem_fail_next_alloc(N), so as N grows the Nth allocation of the send
+// fails: first the frame copies (the send refuses, the connection lives),
+// then the transport's own (the connection dies). It then try_sends one byte,
+// noting whether DISCONNECT fired while that call was on the stack, and tries
+// a normal reply, whose rc says whether the connection survived; a survivor
+// is then closed by the server, so EVERY connection ends from the server's
+// side and the client can demand it. Lines:
+//   WS-SF: kind=K n=N rc=R inside=I reply=P close=C   (C: the app's close rc, or -99)
+//   WS-SF: kind=K n=N disconnect inside=I
+// and READY, WS-SF: MEM-CORRUPTION n, WS-SF: DONE (test-ws-send-fail-qemu.sh).
+// ---------------------------------------------------------------------------
+
+typedef struct {
+    AxlLoop       *loop;
+    AxlHttpServer *srv;   /* for the broadcast */
+    AxlWsConn *conn;      /* the connection the pending timer sends on */
+    char       kind[8];   /* "fail", "tfail", "bfail" or "cfail" */
+    int        n;         /* the N under test */
+    bool       in_send;   /* the try_send is on the stack */
+    bool       inside;    /* DISCONNECT fired while it was */
+    bool       alive;     /* no DISCONNECT yet for this connection */
+} WsSendFail;
+
+static WsSendFail g_sf;
+
+static void
+ws_sf_send(AxlWsConn *conn)
+{
+    g_sf.inside  = false;
+    g_sf.in_send = true;
+    axl_mem_fail_next_alloc((size_t)g_sf.n);
+    int rc = axl_strcmp(g_sf.kind, "bfail") == 0
+                 ? axl_http_server_ws_broadcast(g_sf.srv, "/ws-sf", "x", 1)
+                 : axl_ws_try_send(conn, AXL_WS_TEXT, "x", 1);
+    axl_mem_fail_next_alloc(0);
+    g_sf.in_send = false;
+    /* The reply says whether the connection survived the failed send. Only
+       on a connection the app has not been told is gone. */
+    int reply = g_sf.alive ? axl_ws_send(conn, AXL_WS_TEXT, "alive", 5) : -99;
+    /* cfail: the app closes a connection whose send failed -- a close the
+       server deferred must still be the app's to complete. Every other
+       survivor is closed too, so each connection ends from this side. */
+    int crc = -99;
+    if (g_sf.alive && (reply == AXL_OK || axl_strcmp(g_sf.kind, "cfail") == 0)) {
+        crc = axl_ws_conn_close(conn);
+    }
+    axl_printf("WS-SF: kind=%s n=%d rc=%d inside=%d reply=%d close=%d\n", g_sf.kind, g_sf.n,
+               rc, g_sf.inside ? 1 : 0, reply, crc);
+}
+
+static bool
+ws_sf_timer(void *data)
+{
+    (void)data;
+    if (g_sf.alive && g_sf.conn != NULL) {
+        ws_sf_send(g_sf.conn);
+    }
+    return AXL_SOURCE_REMOVE;
+}
+
+static int
+on_ws_sf(
+    AxlWsConn  *conn,
+    AxlWsEvent  event,
+    const void *frame,
+    size_t      frame_size,
+    void       *data)
+{
+    (void)data;
+    if (event == AXL_WS_CONNECT) {
+        g_sf.alive = true;
+        g_sf.conn  = conn;
+    } else if (event == AXL_WS_DISCONNECT) {
+        if (g_sf.in_send) {
+            g_sf.inside = true;
+        }
+        g_sf.alive = false;
+        g_sf.conn  = NULL;
+        axl_printf("WS-SF: kind=%s n=%d disconnect inside=%d\n", g_sf.kind, g_sf.n,
+                   g_sf.in_send ? 1 : 0);
+    } else if (event == AXL_WS_TEXT && frame_size < 32) {
+        char cmd[32];
+        axl_memcpy(cmd, frame, frame_size);
+        cmd[frame_size] = '\0';
+        const char *sp = axl_strchr(cmd, ' ');
+        if (sp == NULL || (size_t)(sp - cmd) >= sizeof(g_sf.kind)) {
+            return AXL_OK;
+        }
+        axl_memcpy(g_sf.kind, cmd, (size_t)(sp - cmd));
+        g_sf.kind[sp - cmd] = '\0';
+        bool timer = axl_strcmp(g_sf.kind, "tfail") == 0;
+        g_sf.n = (int)axl_strtou64(sp + 1);
+        if (timer) {
+            axl_loop_add_timeout(g_sf.loop, 1, ws_sf_timer, NULL);
+        } else {
+            ws_sf_send(conn);
+        }
+    }
+    return AXL_OK;
+}
+
+static bool
+ws_sf_quit_cb(void *data)
+{
+    axl_loop_quit((AxlLoop *)data);
+    return AXL_SOURCE_REMOVE;
+}
+
+static int
+on_ws_sf_stop(AxlHttpRequest *req, AxlHttpResponse *resp, void *data)
+{
+    (void)req;
+    (void)data;
+    axl_http_response_set_text(resp, "stopping");
+    axl_loop_add_timeout(g_sf.loop, 500, ws_sf_quit_cb, g_sf.loop);
+    return 0;
+}
+
+static int
+run_serve_ws_send_fail_mode(void)
+{
+    AxlHttpServer *s;
+
+    axl_memset(&g_sf, 0, sizeof(g_sf));
+    axl_net_auto_init(SIZE_MAX, 10);
+    g_sf.loop = axl_loop_new();
+    s = axl_http_server_new(8080);
+    if (g_sf.loop == NULL || s == NULL) {
+        axl_printf("ERROR: ws-sf setup failed\n");
+        return -1;
+    }
+    g_sf.srv = s;
+    axl_http_server_add_websocket_ex(s, "/ws-sf", on_ws_sf, NULL, AXL_ROUTE_NO_AUTH);
+    axl_http_server_add_route(s, "GET", "/stop", on_ws_sf_stop, NULL);
+    if (axl_http_server_start(s, g_sf.loop) != 0) {
+        axl_printf("ERROR: ws-sf start failed\n");
+        return -1;
+    }
+    axl_printf("READY\n");
+    axl_loop_run(g_sf.loop);
+
+    axl_http_server_free(s, AXL_TEARDOWN_RESET);
+    axl_loop_free(g_sf.loop);
+    axl_mem_set_quarantine(0);
+    axl_printf("WS-SF: MEM-CORRUPTION %zu\n", axl_mem_corruption_count());
+    axl_printf("WS-SF: DONE\n");
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
 // "serve-upload-held" -- an upload torn down after its clean end.
 //
 // AxlUploadHandler promises the clean-EOF call and the abort call are
@@ -13499,6 +14659,352 @@ run_serve_rebind_storm_mode(void)
     axl_loop_free(loop);
     axl_printf("REBIND-DONE\n");
     return 0;
+}
+
+// ---------------------------------------------------------------------------
+// serve-reject-stall <http|9p> -- a FULL server must reject without stalling
+// its own loop.
+//
+// A server at its connection cap closes each new arrival from inside its
+// accept callback. An accepted child has no loop of its own yet (recv_async
+// has not run), so a GRACEFUL close there cannot defer: it waits inline for
+// the FIN exchange -- up to AXL_TCP_FIN_WAIT2_GRACE_US for each peer that
+// holds the connection open -- and nothing else on the loop runs meanwhile.
+//
+// The server under test listens on :8080 (HTTP with max_conns 2, or 9P with
+// its fixed pool) and a control HTTP server on :8081 takes GET /quit. A
+// REPEATING 100 ms timer prints "TICK <ms>" (axl_time_get_ms); the harness
+// (test-server-reject-stall-qemu.sh, driving reject-flood.py) fills the
+// slots, opens 20 more connections that hold without sending, then frees the
+// slots and proves the server still answers. The largest gap between
+// consecutive ticks is the stall. "WINDOW-END <proto> <ms>" closes the
+// window, so a heartbeat that stopped for good is a gap too. The READY,
+// WINDOW-END and DONE lines name the protocol: one boot runs every variant.
+//
+// `http-recvfail` / `9p-recvfail` / `https-recvfail` (the HTTP server over
+// TLS, whose first arm is the handshake's) run the servers with slots to spare,
+// but the FIRST receive each accepted connection arms fails: the
+// "recv-arm-fail" test point (the strong _axl_tcp_test_point further down)
+// makes axl_tcp_recv_async refuse on a socket that has no loop yet -- here
+// an accepted child's first arm, the control server's included -- for the
+// next REJECT_STALL_RECVFAIL_N such calls (the harness opens nothing else
+// until the flood has been closed, so the flood spends the whole budget). The server then resets a connection that never received, from the
+// accept callback, exactly as a real arm failure (a loop out of sources, an
+// event that cannot be created) does. "RECV-ARM-FAILS <proto> <n>" reports
+// how many the point refused, so the harness proves the failure landed on
+// the flood's connections and nowhere else.
+// ---------------------------------------------------------------------------
+
+#define REJECT_STALL_PORT      8080
+#define REJECT_STALL_CTL_PORT  8081
+#define REJECT_STALL_TICK_MS   100u
+#define REJECT_STALL_CAP_MS    60000u   ///< the run ends here if no /quit comes
+#define REJECT_STALL_HTTP_MAX  2u
+#define REJECT_STALL_RECVFAIL_N 20u   ///< = the harness's FLOOD_N
+
+/* The "recv-arm-fail" point's budget (refusals left) and tally (refusals
+   made); _axl_tcp_test_point reads and writes them. */
+static unsigned g_recv_arm_fail_left;
+static unsigned g_recv_arm_fail_count;
+
+typedef struct {
+    AxlLoop *loop;
+    bool     quit;
+} RejectStall;
+
+static bool
+reject_stall_tick_cb(void *data)
+{
+    RejectStall *r = (RejectStall *)data;
+    axl_printf("TICK %llu\n", (unsigned long long)axl_time_get_ms());
+    if (r->quit) {
+        axl_loop_quit(r->loop);
+        return AXL_SOURCE_REMOVE;
+    }
+    return AXL_SOURCE_CONTINUE;
+}
+
+static bool
+reject_stall_cap_cb(void *data)
+{
+    RejectStall *r = (RejectStall *)data;
+    axl_printf("REJECT-STALL: no /quit within %u ms\n", REJECT_STALL_CAP_MS);
+    axl_loop_quit(r->loop);
+    return AXL_SOURCE_REMOVE;
+}
+
+/* GET /quit on the control port: the window closes at the next tick, so the
+   gap up to that tick is still counted. */
+static int
+reject_stall_on_quit(AxlHttpRequest *req, AxlHttpResponse *resp, void *data)
+{
+    (void)req;
+    ((RejectStall *)data)->quit = true;
+    axl_http_response_set_text(resp, "bye");
+    return 0;
+}
+
+/* A fresh self-signed certificate for @p s (https-recvfail). */
+static bool
+reject_stall_use_tls(
+    AxlHttpServer *s
+    )
+{
+    void  *cert     = NULL;
+    void  *key      = NULL;
+    size_t cert_len = 0;
+    size_t key_len  = 0;
+    bool   ok       = axl_tls_init() == AXL_OK
+                      && axl_tls_generate_self_signed("AXL-Test", NULL, 0, &cert, &cert_len,
+                                                      &key, &key_len) == 0
+                      && axl_http_server_use_tls(s, cert, cert_len, key, key_len) == AXL_OK;
+    axl_free(cert);
+    axl_free(key);
+    return ok;
+}
+
+static int
+run_serve_reject_stall_mode(const char *proto)
+{
+    bool tls      = axl_strcmp(proto, "https-recvfail") == 0;
+    bool recvfail = tls
+                    || axl_strcmp(proto, "http-recvfail") == 0
+                    || axl_strcmp(proto, "9p-recvfail") == 0;
+    bool is_9p    = axl_strcmp(proto, "9p") == 0
+                    || axl_strcmp(proto, "9p-recvfail") == 0;
+    if (!is_9p && !recvfail && axl_strcmp(proto, "http") != 0) {
+        axl_printf("ERROR: reject-stall: unknown protocol '%s'\n", proto);
+        return -1;
+    }
+    axl_net_auto_init(SIZE_MAX, 10);
+
+    RejectStall    r    = { 0 };
+    AxlHttpServer *ctl  = NULL;
+    AxlHttpServer *http = NULL;
+    Axl9pServer   *p9   = NULL;
+    int            rc   = -1;
+
+    r.loop = axl_loop_new();
+    ctl    = axl_http_server_new(REJECT_STALL_CTL_PORT);
+    if (r.loop == NULL || ctl == NULL) {
+        axl_printf("ERROR: reject-stall setup failed\n");
+        goto out;
+    }
+    axl_http_server_add_route(ctl, "GET", "/quit", reject_stall_on_quit, &r);
+    if (axl_http_server_start(ctl, r.loop) != 0) {
+        axl_printf("ERROR: reject-stall control server failed\n");
+        goto out;
+    }
+    if (is_9p) {
+        if (axl_9p_server_new(r.loop, "fs0:\\", true, &p9) != AXL_OK
+            || axl_9p_server_listen(p9, REJECT_STALL_PORT) != AXL_OK) {
+            axl_printf("ERROR: reject-stall 9P server failed\n");
+            goto out;
+        }
+    } else {
+        http = axl_http_server_new(REJECT_STALL_PORT);
+        if (http == NULL
+            || axl_http_server_set_max_connections(http, REJECT_STALL_HTTP_MAX) != AXL_OK) {
+            axl_printf("ERROR: reject-stall HTTP server failed\n");
+            goto out;
+        }
+        axl_http_server_add_route(http, "GET", "/plain", on_get_plain, NULL);
+        if (tls && !reject_stall_use_tls(http)) {
+            axl_printf("ERROR: reject-stall TLS setup failed\n");
+            goto out;
+        }
+        if (axl_http_server_start(http, r.loop) != 0) {
+            axl_printf("ERROR: reject-stall HTTP start failed\n");
+            goto out;
+        }
+    }
+    if (axl_loop_add_timer(r.loop, REJECT_STALL_TICK_MS, reject_stall_tick_cb, &r) == 0
+        || axl_loop_add_timeout(r.loop, REJECT_STALL_CAP_MS, reject_stall_cap_cb, &r) == 0) {
+        axl_printf("ERROR: reject-stall timers failed\n");
+        goto out;
+    }
+    if (recvfail) {
+        g_recv_arm_fail_count = 0;
+        g_recv_arm_fail_left  = REJECT_STALL_RECVFAIL_N;
+    }
+    axl_printf("REJECT-STALL-READY %s\n", proto);
+    axl_loop_run(r.loop);
+    axl_printf("WINDOW-END %s %llu\n", proto, (unsigned long long)axl_time_get_ms());
+    if (recvfail) {
+        g_recv_arm_fail_left = 0;
+        axl_printf("RECV-ARM-FAILS %s %u\n", proto, g_recv_arm_fail_count);
+    }
+    rc = 0;
+out:
+    axl_9p_server_free(p9);
+    if (http != NULL) {
+        axl_http_server_free(http, AXL_TEARDOWN_RESET);
+    }
+    if (ctl != NULL) {
+        axl_http_server_free(ctl, AXL_TEARDOWN_RESET);
+    }
+    if (r.loop != NULL) {
+        axl_loop_free(r.loop);
+    }
+    axl_printf("REJECT-STALL-DONE %s rc=%d\n", proto, rc);
+    return rc;
+}
+
+// ---------------------------------------------------------------------------
+// serve-abort-unsignalled -- an abortive close on a firmware that never
+// completes the close token.
+//
+// An abortive close does not wait: EDK2 completes an abortive Close() inside
+// the call, and the release that follows (Configure(NULL), DestroyChild)
+// completes a still-parked token per the UEFI spec. finalize_close_ctx
+// checks the token AFTER that release; a firmware that broke the spec and
+// still holds it gets a LOGGED, bounded leak of the close context rather than
+// a use-after-free. OVMF never takes that branch, so this mode arms the
+// "abort-unsignalled" test point (the strong _axl_tcp_test_point below),
+// which undoes an abortive close's completion right after Close() -- the
+// signal consumed, the Status reset -- so the library's own check finds the
+// token owed, as it would on a firmware that broke the spec.
+//
+// The host (test-tcp-abort-unsignalled-qemu.sh, driving keepalive-reset.py)
+// holds two keep-alive clients and asks GET /arm; RRB_ARM_TICKS ticks later
+// the heartbeat callback arms the point, frees the server with
+// AXL_TEARDOWN_RESET (its two live connections take the branch), disarms it
+// and rebinds :8080 at once. Printed: how long the free took and the rebind's
+// rc; the harness also asserts the exact leak line, once per connection, and
+// a clean leak verdict -- the abandoned contexts are the firmware's now, not
+// a leak of this image's.
+// ---------------------------------------------------------------------------
+
+#define ABORT_UNSIG_PORT       8080
+#define ABORT_UNSIG_TICK_MS    100u
+#define ABORT_UNSIG_ARM_TICKS  5u
+#define ABORT_UNSIG_CAP_MS     60000u   ///< the run ends here if no /quit comes
+
+static bool g_tcp_abort_unsignalled;
+
+/* The test point AxlTcp asks (src/net/axl-tcp-internal.h); the library's
+   own definition is weak and always false. */
+bool
+_axl_tcp_test_point(const char *point)
+{
+    if (axl_strcmp(point, "recv-arm-fail") == 0) {
+        if (g_recv_arm_fail_left == 0) {
+            return false;
+        }
+        g_recv_arm_fail_left--;
+        g_recv_arm_fail_count++;
+        return true;
+    }
+    return g_tcp_abort_unsignalled && axl_strcmp(point, "abort-unsignalled") == 0;
+}
+
+typedef struct {
+    AxlLoop       *loop;
+    AxlHttpServer *server;
+    unsigned       arm_in;   ///< ticks until the free; 0 = not armed
+    bool           done;     ///< the free + rebind ran
+    bool           quit;
+} AbortUnsig;
+
+static int
+abort_unsig_on_arm(AxlHttpRequest *req, AxlHttpResponse *resp, void *data)
+{
+    (void)req;
+    ((AbortUnsig *)data)->arm_in = ABORT_UNSIG_ARM_TICKS;
+    axl_http_response_set_text(resp, "armed");
+    return 0;
+}
+
+static int
+abort_unsig_on_quit(AxlHttpRequest *req, AxlHttpResponse *resp, void *data)
+{
+    (void)req;
+    ((AbortUnsig *)data)->quit = true;
+    axl_http_response_set_text(resp, "bye");
+    return 0;
+}
+
+static AxlHttpServer *
+abort_unsig_start(AbortUnsig *a)
+{
+    AxlHttpServer *s = axl_http_server_new(ABORT_UNSIG_PORT);
+    if (s == NULL) {
+        return NULL;
+    }
+    axl_http_server_add_route(s, "GET", "/plain", on_get_plain, NULL);
+    axl_http_server_add_route(s, "GET", "/arm", abort_unsig_on_arm, a);
+    axl_http_server_add_route(s, "GET", "/quit", abort_unsig_on_quit, a);
+    if (axl_http_server_start(s, a->loop) != 0) {
+        axl_http_server_free(s, AXL_TEARDOWN_RESET);
+        return NULL;
+    }
+    return s;
+}
+
+static bool
+abort_unsig_tick_cb(void *data)
+{
+    AbortUnsig *a = (AbortUnsig *)data;
+    if (a->quit) {
+        axl_loop_quit(a->loop);
+        return AXL_SOURCE_REMOVE;
+    }
+    if (a->arm_in == 0) {
+        return AXL_SOURCE_CONTINUE;
+    }
+    a->arm_in--;
+    if (a->arm_in == 0 && !a->done) {
+        a->done = true;
+        uint64_t t0 = axl_time_get_ms();
+        g_tcp_abort_unsignalled = true;
+        axl_http_server_free(a->server, AXL_TEARDOWN_RESET);
+        g_tcp_abort_unsignalled = false;
+        uint64_t took = axl_time_get_ms() - t0;
+        a->server = abort_unsig_start(a);
+        axl_printf("ABORT-UNSIG: free took %llu ms\n", (unsigned long long)took);
+        axl_printf("ABORT-UNSIG: rebind rc=%d\n", a->server != NULL ? 0 : -1);
+    }
+    return AXL_SOURCE_CONTINUE;
+}
+
+static bool
+abort_unsig_cap_cb(void *data)
+{
+    AbortUnsig *a = (AbortUnsig *)data;
+    axl_printf("ABORT-UNSIG: no /quit within %u ms\n", ABORT_UNSIG_CAP_MS);
+    axl_loop_quit(a->loop);
+    return AXL_SOURCE_REMOVE;
+}
+
+static int
+run_serve_abort_unsignalled_mode(void)
+{
+    AbortUnsig a = { 0 };
+    int        rc = -1;
+
+    axl_net_auto_init(SIZE_MAX, 10);
+    a.loop = axl_loop_new();
+    if (a.loop == NULL) {
+        axl_printf("ERROR: abort-unsignalled setup failed\n");
+        return -1;
+    }
+    a.server = abort_unsig_start(&a);
+    if (a.server == NULL
+        || axl_loop_add_timer(a.loop, ABORT_UNSIG_TICK_MS, abort_unsig_tick_cb, &a) == 0
+        || axl_loop_add_timeout(a.loop, ABORT_UNSIG_CAP_MS, abort_unsig_cap_cb, &a) == 0) {
+        axl_printf("ERROR: abort-unsignalled start failed\n");
+        goto out;
+    }
+    axl_printf("ABORT-UNSIG: READY\n");
+    axl_loop_run(a.loop);
+    rc = 0;
+out:
+    if (a.server != NULL) {
+        axl_http_server_free(a.server, AXL_TEARDOWN_RESET);
+    }
+    axl_loop_free(a.loop);
+    axl_printf("ABORT-UNSIG: DONE rc=%d\n", rc);
+    return rc;
 }
 
 // ---------------------------------------------------------------------------
@@ -14961,6 +16467,24 @@ test_net_main(
         return run_serve_ws_close_in_connect_mode();
     }
 
+    if (argc >= 2 && axl_strcmp(argv[1], "serve-ws-try-send") == 0) {
+        return run_serve_ws_try_send_mode();
+    }
+
+    if (argc >= 2 && axl_strcmp(argv[1], "serve-request-auth") == 0) {
+        return run_serve_request_auth_mode();
+    }
+
+    if (argc >= 2 && axl_strcmp(argv[1], "serve-ws-send-fail") == 0) {
+        return run_serve_ws_send_fail_mode();
+    }
+    if (argc >= 2 && axl_strcmp(argv[1], "serve-ws-edges") == 0) {
+        return run_serve_ws_edges_mode(false);
+    }
+    if (argc >= 2 && axl_strcmp(argv[1], "serve-ws-edges-tls") == 0) {
+        return run_serve_ws_edges_mode(true);
+    }
+
     if (argc >= 2 && axl_strcmp(argv[1], "serve-free-in-handler") == 0) {
         return run_serve_free_in_handler_mode();
     }
@@ -14980,6 +16504,14 @@ test_net_main(
 
     if (argc >= 3 && axl_strcmp(argv[1], "serve-tcp-close-armed") == 0) {
         return run_serve_tcp_close_armed_mode(argv[2]);
+    }
+
+    if (argc >= 2 && axl_strcmp(argv[1], "serve-abort-unsignalled") == 0) {
+        return run_serve_abort_unsignalled_mode();
+    }
+
+    if (argc >= 3 && axl_strcmp(argv[1], "serve-reject-stall") == 0) {
+        return run_serve_reject_stall_mode(argv[2]);
     }
 
     if (argc >= 2 && axl_strcmp(argv[1], "serve-rebind-storm") == 0) {
@@ -15120,6 +16652,11 @@ test_net_main(
     }
 
     if (argc >= 2 && axl_strcmp(argv[1], "serve-davfs") == 0) {
+        if (argc >= 3 && !davfs_set_volume(argv[2])) {
+            axl_printf("ERROR: serve-davfs VOLUME: want a mapping name and a colon, like FS1: (got '%s')\n",
+                       argv[2]);
+            return -1;
+        }
         return run_serve_davfs_mode();
     }
 
@@ -15346,6 +16883,9 @@ test_net_main(
     test_tcp_recv_async_rearm();
     test_tcp_recv_rearm_other_loop();
     test_tcp_recv_rearm_failed_outside();
+    test_tcp_recv_cancel_in_callback();
+    test_tcp_recv_rearm_in_callback_old_cancel();
+    test_tcp_recv_rearm_in_callback_new_cancel();
     test_tcp_recv_interrupted();
     test_tcp_recv_interrupted_completed();
     test_tcp_linger_lifetime();

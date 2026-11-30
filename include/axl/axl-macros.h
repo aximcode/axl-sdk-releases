@@ -72,6 +72,17 @@ typedef enum {
 #define AXL_NORETURN     [[noreturn]]
 
 // ---------------------------------------------------------------------------
+// Preprocessor
+// ---------------------------------------------------------------------------
+
+/** A macro's VALUE as a string literal (GLib: G_STRINGIFY): with
+    `#define N 10`, `AXL_STRINGIFY(N)` is `"10"`. For a default that must
+    be a string -- an AxlArgDesc `default_value` -- taken from a number. */
+#define AXL_STRINGIFY(x)   AXL_STRINGIFY_(x)
+/** AXL_STRINGIFY's inner step; it is what makes the argument expand first. */
+#define AXL_STRINGIFY_(x)  #x
+
+// ---------------------------------------------------------------------------
 // Autoptr (GLib: g_autoptr)
 // ---------------------------------------------------------------------------
 

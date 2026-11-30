@@ -7,7 +7,9 @@
 # a C++ TU's command) MINUS what the SDK does not give a consumer: raw-UEFI
 # access (-DAXL_ALLOW_UEFI, unless the example says `axl-example:
 # allow-uefi`) and the library's private TLS build (src/net, the mbedtls
-# headers and its config). Reusing the library's own flags once granted the
+# headers and its config). An example that includes a header from a
+# directory its CMake build hands it (a library's INCLUDES) says so with
+# `axl-example: include DIR`, and gets -I<examples>/DIR. Reusing the library's own flags once granted the
 # gate access the SDK denies an application, so an example no consumer could
 # build reported clean.
 #
@@ -15,6 +17,8 @@
 # reports clean forever.
 #
 # Usage: check-examples.sh --tree DIR --like-c SRC --like-cxx SRC [--min N] [--dir D]
+source "$(dirname "${BASH_SOURCE[0]}")/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TREE="" LIKE_C="" LIKE_CXX="" MIN=20 DIR="$REPO/sdk/examples"
@@ -41,7 +45,7 @@ if (( ${#srcs[@]} < MIN )); then
     exit 1
 fi
 W="$(mktemp -d -t axl-chkex.XXXXXXXX)"
-trap 'rm -rf "$W"' EXIT
+axl_trap_exit 'rm -rf "$W"'
 # What a consumer's compile does not have (see the header).
 CONSUMER=(--drop=-DAXL_ALLOW_UEFI --drop=-DAXL_HAVE_TLS
           '--drop=-DMBEDTLS_CONFIG_FILE="axl-mbedtls-config.h"'
@@ -55,6 +59,9 @@ for src in "${srcs[@]}"; do
     [[ "$src" == *.cpp ]] && { like="$LIKE_CXX"; drops=(); }
     extra=()
     grep -q 'axl-example: allow-uefi' "$src" && extra=(--add=-DAXL_ALLOW_UEFI)
+    while read -r inc; do
+        extra+=("--add=-I$DIR/$inc")
+    done < <(sed -n 's/.*axl-example: include \([^ ]*\).*/\1/p' "$src")
     python3 "$REPO/scripts/compile-like.py" --tree "$TREE" --like "$like" \
         --src "$src" -o "$W/$(basename "$src").o" "${drops[@]}" "${extra[@]}" \
         > "$W/err" 2>&1

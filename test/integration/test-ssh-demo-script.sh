@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs=ssh est=30 local-only=0 builds=ARCH=x64,sshd guest=none
+# test-meta: arch=x64 needs=ssh est=30 local-only=0 builds=ARCH=x64,sshd,sleep,netinfo guest=none
 # guest=none: scripts/ssh-demo.sh, the launcher a human uses, is the
 #   subject: its --check boots its own QEMU through run-qemu.sh
 #   --background.
@@ -35,7 +35,7 @@ test_parse_args "$@"
 test_setup
 
 # --check builds nothing, so the build is this test's.
-if ! "$PROJECT_DIR/scripts/axl-build.sh" ARCH=x64 all sshd 2>&1 | tail -3 \
+if ! "$PROJECT_DIR/scripts/axl-build.sh" ARCH=x64 all sshd sleep netinfo 2>&1 | tail -3 \
    || [[ ! -f "$(test_build_dir X64)/tools/sshd.efi" ]]; then
     echo "FAIL: sshd.efi was not built"
     exit 1
@@ -89,7 +89,7 @@ LISTENER=$!
 # `|| true` is load-bearing: common-test.sh runs under `set -e`, which also
 # governs an EXIT trap, so a kill that fails (the listener already gone) ends
 # the script with status 1 AFTER its last line and skips test_cleanup.
-trap 'kill "$LISTENER" 2>/dev/null || true; test_cleanup' EXIT
+axl_trap_exit 'kill "$LISTENER" 2>/dev/null || true; test_cleanup'
 for _ in $(seq 1 50); do
     axl_port_in_use "$BUSY" && break
     sleep 0.1
@@ -100,7 +100,7 @@ check "port-busy: ... says so and suggests --port" \
     out_has "$OUT" "host port $BUSY is already in use; pick another with --port (e.g. --port $((BUSY + 1)))"
 kill "$LISTENER" 2>/dev/null || true
 wait "$LISTENER" 2>/dev/null || true
-trap 'test_cleanup' EXIT
+axl_trap_exit 'test_cleanup'
 
 # --- dry-run ----------------------------------------------------------------
 # The lines a human copies. Both ssh lines share one option set: a known_hosts

@@ -83,6 +83,8 @@ open_session(
                      spec != NULL ? spec : "");
         return NULL;
     }
+    /* Packed images load: the network bring-up loads drivers from disk. */
+    axl_driver_support_packed();
     if (axl_net_init(axl_args_get_uint(a, "nic"), 10) != AXL_OK) {
         axl_printerr("9p: could not bring a NIC online\n");
         return NULL;

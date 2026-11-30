@@ -17,6 +17,8 @@
 #
 # Usage: ./test/integration/test-tool-help-qemu.sh [--arch X64|AARCH64]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 ARCH="X64"
@@ -62,7 +64,7 @@ for t in "${NEED[@]}"; do
     [[ -f "$TOOLS/$t.efi" ]] || { echo "ERROR: $TOOLS/$t.efi not built"; exit 1; }
 done
 
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); axl_trap_exit 'rm -rf "$TMP"'
 NSH="$TMP/startup.nsh"
 LOG="$TMP/serial.log"
 

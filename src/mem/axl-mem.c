@@ -7,6 +7,39 @@
     POSIX-style API: size-tracking header enables realloc without old_size.
     DEBUG builds add fence-post guards, alloc/free fill patterns,
     file/line tracking, and leak reporting.
+
+    TPL SAFETY. Library code allocates from event notifies at TPL_CALLBACK
+    and TPL_NOTIFY, and such a notify can preempt a foreground allocation
+    mid-update. Every update to the shared bookkeeping (the live list, the
+    counters, the free quarantine, the fault-injection countdown) therefore
+    runs inside a raise to TPL_HIGH_LEVEL -- the pattern of EDK2's
+    gEventQueueLock, not of its pool lock. The pool lock
+    (MdeModulePkg/Core/Dxe/Mem/Pool.c, mPoolMemoryLock) sits at TPL_NOTIFY
+    because the pool walk under it is long and must stay callable from
+    TPL_NOTIFY; AxlMem's sections are a few stores, with the firmware call
+    (AllocatePool / FreePool), the fill patterns and every log line kept
+    OUTSIDE them. That makes the cheapest guard the right one: a raise to
+    the ceiling is legal from any level, needs no clamp, and its return
+    value is the caller's TPL for free.
+
+    That TPL is what refuses work above TPL_NOTIFY. The firmware pool may
+    not be called there (UEFI Table 7.3; EDK2 ASSERTs in CoreRaiseTpl when
+    its pool lock raises from above), so a refused call returns NULL, or
+    leaves the block live, and touches nothing else.
+
+    AXLMEM LOGS ONLY UP TO TPL_CALLBACK, lower than allocation: a log
+    record goes to every installed sink and handler, and a file sink
+    (EFI_FILE_PROTOCOL, callable only up to TPL_CALLBACK) or a consumer's
+    handler may not run above it. (The record's timestamp no longer limits
+    this: above TPL_CALLBACK it is served without GetTime.) So a refusal is
+    reported by the next call made at TPL_CALLBACK or below, and a
+    corruption found above it is still counted (axl_mem_corruption_count)
+    but not described.
+
+    APs: no TPL raise protects against another CPU, and none is needed --
+    an AP may not call Boot Services, so it may not reach AllocatePool and
+    so may not call axl_malloc at all. AP code allocates from an AxlArena
+    (lock-free CAS), which AxlMem does not touch.
 **/
 
 #include <stddef.h>
@@ -15,6 +48,7 @@
 #include "../backend/axl-backend.h"
 #include <axl/axl-log.h>
 #include <axl/axl-mem.h>
+#include "axl-mem-internal.h"
 
 AXL_LOG_DOMAIN("mem");
 
@@ -66,6 +100,10 @@ mem_set(void *dst, int c, size_t n)
 #define AXL_ALLOC_FILL  0xDA
 #define AXL_FREE_FILL   0xDF
 
+/* UEFI's page, the same 4 KiB on every architecture (the spec's EFI_PAGE_SIZE,
+   which the generated headers do not carry). */
+#define AXL_MEM_PAGE_SIZE  ((size_t)4096)
+
 // ---------------------------------------------------------------------------
 // Internal header — prepended to every POSIX-API allocation
 // ---------------------------------------------------------------------------
@@ -101,7 +139,18 @@ static size_t  mTotalBytes;
 
 #ifdef AXL_MEM_DEBUG
 static AXL_MEM_HEADER  *mAllocList;
+
+/* Test seam: _axl_mem_set_preempt_hook. NULL outside the one test. */
+static AxlMemPreemptHook  mPreemptHook;
 #endif
+
+/* Calls refused above TPL_NOTIFY since the last report, and the first of
+   them. Reported by the next call made at a level where logging is legal
+   (see tpl_report_take / tpl_report_emit). */
+static size_t       mTplRefused;
+static const char  *mTplFirstOp;
+static const char  *mTplFirstFile;
+static size_t       mTplFirstLine;
 
 /* Heap corruptions detected: fence violations, use-after-free writes
    caught on quarantine eviction, and refused double frees. Monotonic.
@@ -118,6 +167,12 @@ static size_t  mCorruptionCount;
    handling paths in either build mode — the cost is one
    well-predicted branch per allocation. */
 static size_t  mFailNextAlloc;
+
+#ifdef AXL_MEM_DEBUG
+/* axl_mem_set_verdict_quiet: leave out a CLEAN teardown verdict (a leak
+   report is printed regardless). Debug only, as the verdict is. */
+static bool    mVerdictQuiet;
+#endif
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -169,6 +224,164 @@ get_header(
     return (AXL_MEM_HEADER *)((uint8_t *)ptr - sizeof (AXL_MEM_HEADER));
 }
 
+// ---------------------------------------------------------------------------
+// The TPL guard (see the file header)
+// ---------------------------------------------------------------------------
+
+/** Enter a critical section. @return the caller's TPL, for mem_unlock. */
+static
+uintptr_t
+mem_lock(
+    void
+    )
+{
+    return axl_backend_tpl_raise_high();
+}
+
+/** Leave the critical section entered by mem_lock. */
+static
+void
+mem_unlock(
+    uintptr_t  prev
+    )
+{
+    axl_backend_tpl_restore(prev);
+}
+
+/** Whether code at @a tpl may log (see "LOGGING" in the file header). */
+static
+bool
+tpl_may_log(
+    uintptr_t  tpl
+    )
+{
+    return tpl <= TPL_CALLBACK;
+}
+
+/** A refusal report taken under the lock, emitted after it. */
+typedef struct {
+    size_t       count;
+    const char  *op;
+    const char  *file;
+    size_t       line;
+} TplReport;
+
+/** Under the lock: refuse the call if the caller is above TPL_NOTIFY.
+ *  @return true if refused (the caller must unlock and back out). */
+static
+bool
+tpl_refuse_locked(
+    uintptr_t    prev,
+    const char  *op,
+    const char  *file,
+    size_t       line
+    )
+{
+    if (prev <= TPL_NOTIFY) {
+        return false;
+    }
+    if (mTplRefused == 0) {
+        mTplFirstOp   = op;
+        mTplFirstFile = file;
+        mTplFirstLine = line;
+    }
+    mTplRefused++;
+    return true;
+}
+
+/** Under the lock: take any pending refusal report, if code at @a prev
+ *  may log it; otherwise it waits for a call that can. */
+static
+void
+tpl_report_take_locked(
+    uintptr_t   prev,
+    TplReport  *report
+    )
+{
+    report->count = tpl_may_log(prev) ? mTplRefused : 0;
+    if (report->count != 0) {
+        report->op   = mTplFirstOp;
+        report->file = mTplFirstFile;
+        report->line = mTplFirstLine;
+        mTplRefused  = 0;
+    }
+}
+
+/** After the lock: log a report taken by tpl_report_take_locked. */
+static
+void
+tpl_report_emit(
+    const TplReport  *report
+    )
+{
+    if (report->count == 0) {
+        return;
+    }
+    /* `op` carries its own preposition ("axl_malloc at", "axl_free of a
+       block allocated at"), so a site is never presented as something it
+       is not; a call with no site (the page functions, a RELEASE free)
+       prints the bare name. */
+    if (report->file != NULL) {
+        axl_error("refused %llu call(s) above TPL_NOTIFY; first: %s %s:%llu",
+                  (unsigned long long)report->count, report->op,
+                  report->file, (unsigned long long)report->line);
+    } else {
+        axl_error("refused %llu call(s) above TPL_NOTIFY; first: %s",
+                  (unsigned long long)report->count, report->op);
+    }
+}
+
+/** For a call with no critical section of its own: refuse it above
+ *  TPL_NOTIFY (counted, as malloc/free are), and otherwise print any
+ *  pending refusal report the caller's level allows.
+ *  @return true if the call may go ahead. */
+static
+bool
+tpl_gate(
+    const char  *op
+    )
+{
+    TplReport  report;
+    uintptr_t  prev = mem_lock();
+
+    if (tpl_refuse_locked(prev, op, NULL, 0)) {
+        mem_unlock(prev);
+        return false;
+    }
+    tpl_report_take_locked(prev, &report);
+    mem_unlock(prev);
+    tpl_report_emit(&report);
+    return true;
+}
+
+/** Print any pending refusal report, refusing nothing.
+ *  @return false above TPL_CALLBACK, where nothing may be printed. */
+static
+bool
+tpl_gate_report_only(
+    void
+    )
+{
+    TplReport  report;
+    uintptr_t  prev = mem_lock();
+
+    tpl_report_take_locked(prev, &report);
+    mem_unlock(prev);
+    tpl_report_emit(&report);
+    return tpl_may_log(prev);
+}
+
+/** Whether a rare error path may log, when it does not already know its
+ *  TPL. Costs a raise/restore, so error paths only. */
+static
+bool
+mem_may_log(
+    void
+    )
+{
+    return tpl_may_log(axl_backend_tpl_current());
+}
+
 #ifdef AXL_MEM_DEBUG
 
 /** Get pointer to tail fence value. */
@@ -179,6 +392,18 @@ tail_fence(
     )
 {
     return (size_t *)((uint8_t *)user_ptr(hdr) + align_up(hdr->size));
+}
+
+/** Run the test preemption hook, if one is installed. */
+static
+void
+preempt_point(
+    AxlMemPreemptPoint  point
+    )
+{
+    if (mPreemptHook != NULL) {
+        mPreemptHook(point);
+    }
 }
 
 /** Link header into the allocation list. */
@@ -193,6 +418,7 @@ list_insert(
     if (mAllocList != NULL) {
         mAllocList->prev = hdr;
     }
+    preempt_point(AXL_MEM_PREEMPT_LIST_INSERT);
     mAllocList = hdr;
 }
 
@@ -208,48 +434,84 @@ list_remove(
     } else {
         mAllocList = hdr->next;
     }
+    preempt_point(AXL_MEM_PREEMPT_LIST_REMOVE);
     if (hdr->next != NULL) {
         hdr->next->prev = hdr->prev;
     }
 }
 
-/** Validate fence-posts around an allocation.  Returns true if clean. */
+#define AXL_MEM_FENCE_HEAD_BAD  0x1u
+#define AXL_MEM_FENCE_MID_BAD   0x2u
+#define AXL_MEM_FENCE_TAIL_BAD  0x4u
+
+/** What a block's header says about it, copied while it is still ours.
+ *  axl_free reports AFTER its critical section, by which time a notify
+ *  may already have evicted and released the block. */
+typedef struct {
+    void        *ptr;
+    const char  *file;
+    size_t       line;
+    size_t       size;
+    unsigned     faults;   ///< AXL_MEM_FENCE_*_BAD bits
+} FenceSnapshot;
+
+/** Check the fence-posts without logging (legal at any TPL).
+ *
+ *  Deliberately does NOT touch mCorruptionCount: a quarantined block
+ *  is checked twice (once at free, once at eviction), so counting
+ *  here would score one overflow as two depending on how full the
+ *  ring happened to be. Callers count, once per block. */
 static
-bool
-validate_fences(
-    AXL_MEM_HEADER  *hdr,
-    const char      *caller
+FenceSnapshot
+fence_check(
+    AXL_MEM_HEADER  *hdr
     )
 {
-    bool  ok = true;
+    FenceSnapshot  snap;
 
+    snap.ptr    = user_ptr(hdr);
+    snap.file   = hdr->file;
+    snap.line   = hdr->line;
+    snap.size   = hdr->size;
+    snap.faults = 0;
     if (hdr->fence_head != AXL_FENCE_HEAD) {
-        axl_error(
-            "%s: head fence corrupt at %p(alloc %s:%llu, %llu bytes)",
-            caller, user_ptr(hdr), hdr->file, (unsigned long long)hdr->line, (unsigned long long)hdr->size
-            );
-        ok = false;
+        snap.faults |= AXL_MEM_FENCE_HEAD_BAD;
     }
     if (hdr->fence_mid != AXL_FENCE_HEAD) {
-        axl_error(
-            "%s: mid fence corrupt at %p(alloc %s:%llu, %llu bytes)",
-            caller, user_ptr(hdr), hdr->file, (unsigned long long)hdr->line, (unsigned long long)hdr->size
-            );
-        ok = false;
+        snap.faults |= AXL_MEM_FENCE_MID_BAD;
     }
     if (*tail_fence(hdr) != AXL_FENCE_TAIL) {
+        snap.faults |= AXL_MEM_FENCE_TAIL_BAD;
+    }
+    return snap;
+}
+
+/** Log each fault a fence_check found. */
+static
+void
+fence_report(
+    const FenceSnapshot  *snap,
+    const char           *caller
+    )
+{
+    if (snap->faults & AXL_MEM_FENCE_HEAD_BAD) {
+        axl_error(
+            "%s: head fence corrupt at %p(alloc %s:%llu, %llu bytes)",
+            caller, snap->ptr, snap->file, (unsigned long long)snap->line, (unsigned long long)snap->size
+            );
+    }
+    if (snap->faults & AXL_MEM_FENCE_MID_BAD) {
+        axl_error(
+            "%s: mid fence corrupt at %p(alloc %s:%llu, %llu bytes)",
+            caller, snap->ptr, snap->file, (unsigned long long)snap->line, (unsigned long long)snap->size
+            );
+    }
+    if (snap->faults & AXL_MEM_FENCE_TAIL_BAD) {
         axl_error(
             "%s: tail fence corrupt at %p(alloc %s:%llu, %llu bytes) - overflow",
-            caller, user_ptr(hdr), hdr->file, (unsigned long long)hdr->line, (unsigned long long)hdr->size
+            caller, snap->ptr, snap->file, (unsigned long long)snap->line, (unsigned long long)snap->size
             );
-        ok = false;
     }
-
-    /* Deliberately does NOT touch mCorruptionCount: a quarantined block
-       is validated twice (once at free, once at eviction), so counting
-       here would score one overflow as two depending on how full the
-       ring happened to be. Callers count, once per block. */
-    return ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -275,19 +537,17 @@ static size_t           mQuarantineHead;
 static size_t           mQuarantineBytes;
 static size_t           mQuarantineLimit = 16;
 
-/* Eviction logs, and a consumer AxlLogHandler may allocate — which can
-   re-enter axl_free_impl and mutate the ring underneath a push that has
-   already chosen its slot. AXL's own log path allocates nothing, so this
-   only fires for a consumer handler, but the failure (aliasing the
-   oldest slot, dropping a block, running the count past the ring) is
-   silent. A re-entrant free goes straight to the backend instead. */
-static bool             mQuarantineBusy;
+/* No re-entrancy flag. The ring used to carry one because an eviction
+   logs, a consumer AxlLogHandler may allocate and free, and that free
+   could renumber the ring under a push that had already chosen its slot.
+   Every ring update now completes inside one critical section, and the
+   blocks it evicts are checked, logged and released only AFTER it -- so a
+   re-entrant free (or a preempting one) always finds the ring whole. */
 
 /** Whether a free of @hdr will land in the ring rather than go straight
  *  back to the backend. Decides which side owns the corruption count:
  *  a held block is re-validated on eviction, so counting at free time
- *  too would score one defect twice. Must agree with the guard at the
- *  top of @ref quarantine_push. */
+ *  too would score one defect twice. Under the lock. */
 static
 bool
 quarantine_will_hold(
@@ -295,7 +555,6 @@ quarantine_will_hold(
     )
 {
     return mQuarantineLimit > 0
-        && !mQuarantineBusy
         && hdr->size <= AXL_MEM_QUARANTINE_BYTES;
 }
 
@@ -327,46 +586,53 @@ quarantine_contains(
 static
 void
 quarantine_release(
-    AXL_MEM_HEADER  *hdr
+    AXL_MEM_HEADER  *hdr,
+    bool             may_log
     )
 {
-    uint8_t  *body = (uint8_t *)user_ptr(hdr);
-    size_t    n    = align_up(hdr->size);
-    bool      bad  = false;
-    size_t    i;
+    uint8_t        *body = (uint8_t *)user_ptr(hdr);
+    size_t          n    = align_up(hdr->size);
+    FenceSnapshot   snap = fence_check(hdr);
+    bool            bad  = (snap.faults != 0);
+    size_t          i;
 
     /* A write past the end of a freed block lands on the tail fence
        rather than in the body, so both checks are needed — but they
        describe ONE corrupt block and are counted once. */
-    if (!validate_fences(hdr, "axl_free (quarantined)")) {
-        bad = true;
+    if (bad && may_log) {
+        fence_report(&snap, "axl_free (quarantined)");
     }
 
     for (i = 0; i < n; i++) {
         if (body[i] != AXL_FREE_FILL) {
-            axl_error(
-                "use-after-free write at %p+%llu (alloc %s:%llu, %llu bytes): "
-                "0x%02x, expected 0x%02x",
-                user_ptr(hdr), (unsigned long long)i, hdr->file,
-                (unsigned long long)hdr->line, (unsigned long long)hdr->size,
-                body[i], AXL_FREE_FILL
-                );
+            if (may_log) {
+                axl_error(
+                    "use-after-free write at %p+%llu (alloc %s:%llu, %llu bytes): "
+                    "0x%02x, expected 0x%02x",
+                    user_ptr(hdr), (unsigned long long)i, hdr->file,
+                    (unsigned long long)hdr->line, (unsigned long long)hdr->size,
+                    body[i], AXL_FREE_FILL
+                    );
+            }
             bad = true;
             break;      /* one report per block, not one per byte */
         }
     }
 
     if (bad) {
+        uintptr_t prev = mem_lock();
         mCorruptionCount++;
+        mem_unlock(prev);
     }
 
     axl_backend_free(hdr);
 }
 
-/** Release the oldest held block. */
+/** Under the lock: take the oldest held block out of the ring. The
+ *  caller releases it with quarantine_release after unlocking. */
 static
-void
-quarantine_evict(
+AXL_MEM_HEADER *
+quarantine_pop_locked(
     void
     )
 {
@@ -375,60 +641,60 @@ quarantine_evict(
     mQuarantineHead   = (mQuarantineHead + 1) % AXL_MEM_QUARANTINE_MAX;
     mQuarantineCount -= 1;
     mQuarantineBytes -= hdr->size;
-    quarantine_release(hdr);
+    return hdr;
 }
 
-/** Take ownership of a freed block, evicting older ones to make room. */
+/** Under the lock: hold @a hdr (quarantine_will_hold said so), moving the
+ *  blocks it displaces into @a evicted for the caller to release after
+ *  unlocking. @return how many were displaced (at most the ring size). */
 static
-void
-quarantine_push(
-    AXL_MEM_HEADER  *hdr
+size_t
+quarantine_push_locked(
+    AXL_MEM_HEADER  *hdr,
+    AXL_MEM_HEADER  *evicted[AXL_MEM_QUARANTINE_MAX]
     )
 {
     size_t  cap = mQuarantineLimit;
+    size_t  n   = 0;
     size_t  idx;
 
     if (cap > AXL_MEM_QUARANTINE_MAX) {
         cap = AXL_MEM_QUARANTINE_MAX;
     }
 
-    /* A block bigger than the whole budget is released immediately —
-       holding it would evict every other block and pin the heap for no
-       extra coverage. Straight to the backend, NOT via
-       quarantine_release: the block was never held, so its fill cannot
-       have changed and scanning it is pure cost.
-
-       mQuarantineBusy covers the re-entrant case: an eviction below logs,
-       a consumer log handler may allocate and free, and that free must
-       not renumber the ring while this push is mid-flight. */
-    if (cap == 0 || mQuarantineBusy || hdr->size > AXL_MEM_QUARANTINE_BYTES) {
-        axl_backend_free(hdr);
-        return;
-    }
-
-    mQuarantineBusy = true;
     while (mQuarantineCount > 0
            && (mQuarantineCount >= cap
                || mQuarantineBytes + hdr->size > AXL_MEM_QUARANTINE_BYTES)) {
-        quarantine_evict();
+        evicted[n++] = quarantine_pop_locked();
     }
 
     idx = (mQuarantineHead + mQuarantineCount) % AXL_MEM_QUARANTINE_MAX;
     mQuarantine[idx]  = hdr;
     mQuarantineCount += 1;
     mQuarantineBytes += hdr->size;
-    mQuarantineBusy = false;
+    return n;
 }
 
-/** Release everything held, running the checks on each. */
+/** Release held blocks, oldest first, until at most @a keep remain --
+ *  one critical section per block, the check and FreePool outside it.
+ *  Stops above TPL_NOTIFY, where FreePool may not be called. */
 static
 void
-quarantine_drain(
-    void
+quarantine_trim(
+    size_t  keep
     )
 {
-    while (mQuarantineCount > 0) {
-        quarantine_evict();
+    for (;;) {
+        AXL_MEM_HEADER  *hdr;
+        uintptr_t        prev = mem_lock();
+
+        if (prev > TPL_NOTIFY || mQuarantineCount <= keep) {
+            mem_unlock(prev);
+            return;
+        }
+        hdr = quarantine_pop_locked();
+        mem_unlock(prev);
+        quarantine_release(hdr, tpl_may_log(prev));
     }
 }
 
@@ -437,7 +703,64 @@ _axl_mem_quarantine_drain(
     void
     )
 {
-    quarantine_drain();
+    quarantine_trim(0);
+}
+
+void
+_axl_mem_set_preempt_hook(
+    AxlMemPreemptHook  hook
+    )
+{
+    mPreemptHook = hook;
+}
+
+bool
+_axl_mem_audit(
+    void
+    )
+{
+    const AXL_MEM_HEADER  *cur;
+    const AXL_MEM_HEADER  *prev  = NULL;
+    size_t                 nodes = 0;
+    size_t                 bytes = 0;
+    size_t                 qbytes = 0;
+    size_t                 i;
+    bool                   ok = true;
+    uintptr_t              lock = mem_lock();
+
+    /* Bounded by the counter: a list that lost its tail to a torn update
+       can also have grown a cycle, and an unbounded walk would hang the
+       very test that is asking. One past the count is enough to see it. */
+    for (cur = mAllocList; cur != NULL && nodes <= mAllocCount; cur = cur->next) {
+        if (cur->prev != prev) {
+            ok = false;
+        }
+        bytes += cur->size;
+        nodes++;
+        prev = cur;
+    }
+    if (cur != NULL || nodes != mAllocCount || bytes != mAllocBytes) {
+        ok = false;
+    }
+
+    if (mQuarantineCount > AXL_MEM_QUARANTINE_MAX) {
+        mem_unlock(lock);
+        return false;
+    }
+    for (i = 0; i < mQuarantineCount; i++) {
+        const AXL_MEM_HEADER *held =
+            mQuarantine[(mQuarantineHead + i) % AXL_MEM_QUARANTINE_MAX];
+        if (held == NULL) {
+            ok = false;
+            break;
+        }
+        qbytes += held->size;
+    }
+    if (ok && qbytes != mQuarantineBytes) {
+        ok = false;
+    }
+    mem_unlock(lock);
+    return ok;
 }
 
 #endif // AXL_MEM_DEBUG
@@ -455,9 +778,43 @@ axl_malloc_impl(
 {
     AXL_MEM_HEADER  *hdr;
     size_t           total;
+    uintptr_t        prev;
+    bool             inject = false;
+    TplReport        report;
 
     if (size == 0) {
         size = 1;
+    }
+
+    /* A request over PTRDIFF_MAX is refused, as glibc's malloc refuses it.
+       Near SIZE_MAX, total_size() -- the header, the size_t rounding, the
+       tail fence -- wraps to a small block and reports success with it: a
+       short buffer for any caller that sizes an allocation from untrusted
+       input. And a size just short of that wrap is no safer: the FIRMWARE's
+       pool allocator adds its own overhead and rounding, and a request of
+       SIZE_MAX - 256 never returned on either arch (2026-11-16). No object
+       can be larger than half the address space and still be subtracted
+       from, so the bound costs no real allocation. Refused before the lock,
+       like a call at a refused TPL: it is not a call that could have run,
+       so it leaves the fault-injection countdown to the next one. */
+    if (size > (size_t)PTRDIFF_MAX) {
+        if (mem_may_log()) {
+            axl_error(
+                "axl_malloc(%zu) refused at %s:%llu: larger than any block",
+                size, file ? file : "?", (unsigned long long)line
+                );
+        }
+        return NULL;
+    }
+
+    /* Two short critical sections around an unguarded AllocatePool: this
+       one decides whether to call it at all, the second links the block
+       in. A refused call touches nothing -- not even the fault-injection
+       countdown, which belongs to the next call that could have run. */
+    prev = mem_lock();
+    if (tpl_refuse_locked(prev, "axl_malloc at", file, line)) {
+        mem_unlock(prev);
+        return NULL;
     }
 
     /* Fault injection for OOM path testing. Fires without touching
@@ -468,22 +825,31 @@ axl_malloc_impl(
        public-API contract holds in both DEBUG and RELEASE. */
     if (mFailNextAlloc > 0) {
         mFailNextAlloc--;
-        if (mFailNextAlloc == 0) {
+        inject = (mFailNextAlloc == 0);
+    }
+    tpl_report_take_locked(prev, &report);
+    mem_unlock(prev);
+
+    tpl_report_emit(&report);
+    if (inject) {
+        if (tpl_may_log(prev)) {
             axl_debug(
                 "axl_malloc(%zu) injected OOM at %s:%llu",
                 size, file ? file : "?", (unsigned long long)line
                 );
-            return NULL;
         }
+        return NULL;
     }
 
     total = total_size(size);
     hdr = (AXL_MEM_HEADER *)axl_backend_alloc(total);
     if (hdr == NULL) {
-        axl_error(
-            "axl_malloc(%zu) failed at %s:%llu",
-            size, file ? file : "?", (unsigned long long)line
-            );
+        if (tpl_may_log(prev)) {
+            axl_error(
+                "axl_malloc(%zu) failed at %s:%llu",
+                size, file ? file : "?", (unsigned long long)line
+                );
+        }
         return NULL;
     }
 
@@ -496,13 +862,17 @@ axl_malloc_impl(
     hdr->fence_mid  = AXL_FENCE_HEAD;
     mem_set(user_ptr(hdr), AXL_ALLOC_FILL, align_up(size));
     *tail_fence(hdr) = AXL_FENCE_TAIL;
-    list_insert(hdr);
 #endif
 
+    prev = mem_lock();
+#ifdef AXL_MEM_DEBUG
+    list_insert(hdr);
+#endif
     mAllocCount++;
     mAllocBytes += size;
     mTotalCount++;
     mTotalBytes += size;
+    mem_unlock(prev);
 
     return user_ptr(hdr);
 }
@@ -519,10 +889,12 @@ axl_calloc_impl(
     void   *ptr;
 
     if (count != 0 && size > SIZE_MAX / count) {
-        axl_error(
-            "axl_calloc(%zu, %zu) overflow at %s:%llu",
-            count, size, file ? file : "?", (unsigned long long)line
-            );
+        if (mem_may_log()) {
+            axl_error(
+                "axl_calloc(%zu, %zu) overflow at %s:%llu",
+                count, size, file ? file : "?", (unsigned long long)line
+                );
+        }
         return NULL;
     }
     total = count * size;
@@ -558,18 +930,27 @@ axl_realloc_impl(
     old_hdr  = get_header(ptr);
     old_size = old_hdr->size;
 
-#ifdef AXL_MEM_DEBUG
-    validate_fences(old_hdr, "axl_realloc");
-#endif
-
     new_ptr = axl_malloc_impl(size, file, line);
     if (new_ptr == NULL) {
-        axl_error(
-            "axl_realloc(%p, %zu) failed at %s:%llu",
-            ptr, size, file ? file : "?", (unsigned long long)line
-            );
+        /* NULL is also how a call above TPL_NOTIFY is refused, and a log
+           line there hangs. A real OOM was logged by axl_malloc already. */
+        if (mem_may_log()) {
+            axl_error(
+                "axl_realloc(%p, %zu) failed at %s:%llu",
+                ptr, size, file ? file : "?", (unsigned long long)line
+                );
+        }
         return NULL;
     }
+
+#ifdef AXL_MEM_DEBUG
+    {
+        FenceSnapshot snap = fence_check(old_hdr);
+        if (snap.faults != 0 && mem_may_log()) {
+            fence_report(&snap, "axl_realloc");
+        }
+    }
+#endif
 
     copy_size = (old_size < size) ? old_size : size;
     mem_cpy(new_ptr, ptr, copy_size);
@@ -584,6 +965,17 @@ axl_free_impl(
     )
 {
     AXL_MEM_HEADER  *hdr;
+    uintptr_t        prev;
+    bool             refused;
+    TplReport        report;
+#ifdef AXL_MEM_DEBUG
+    AXL_MEM_HEADER  *evicted[AXL_MEM_QUARANTINE_MAX];
+    size_t           nevicted = 0;
+    size_t           i;
+    FenceSnapshot    snap;
+    bool             double_free = false;
+    bool             held        = false;
+#endif
 
     if (ptr == NULL) {
         return;
@@ -592,45 +984,95 @@ axl_free_impl(
     hdr = get_header(ptr);
 
 #ifdef AXL_MEM_DEBUG
-    /* Refuse a second free of a block we are still holding. Without the
-       quarantine this is undetectable: the header has already gone back
-       to the firmware, so re-reading its fences is itself undefined and
-       the double release corrupts the pool allocator rather than
-       reporting anything. Checked BEFORE the fences for that reason. */
-    if (quarantine_contains(hdr)) {
-        mCorruptionCount++;
-        axl_error(
-            "axl_free: double free of %p (alloc %s:%llu, %llu bytes) - refused",
-            ptr, hdr->file, (unsigned long long)hdr->line,
-            (unsigned long long)hdr->size
-            );
-        return;
-    }
-
-    /* Counted here ONLY when the block will not be quarantined. A held
-       block is validated again on eviction, and counting in both places
-       scores one overflow as two — with the delta depending on whether
-       the ring happened to be enabled, which makes the counter useless
-       to assert on. quarantine_release owns the count for held blocks. */
-    if (!validate_fences(hdr, "axl_free") && !quarantine_will_hold(hdr)) {
-        mCorruptionCount++;
-    }
-    list_remove(hdr);
+    /* Everything that reads or writes the block itself happens BEFORE the
+       critical section: the moment it ends, a notify's free may evict
+       this block from the ring and release it. The fill must precede the
+       push for the same reason -- an eviction checks it. Two
+       consequences, all accepted: a free refused above TPL_NOTIFY has
+       already filled a block the caller abandoned (DEBUG only); a double
+       free of a held block refills it, so a use-after-free write into THAT
+       block is reported as the double free rather than as both; and if a
+       notify evicts that held block in the instant between this fill and
+       the lock, the refill lands in released pool. The last two need a
+       caller's double free to begin with -- the quarantine is a
+       best-effort detector of exactly that bug, not a guarantee. */
+    snap = fence_check(hdr);
     mem_set(user_ptr(hdr), AXL_FREE_FILL, align_up(hdr->size));
 #endif
 
-    mAllocCount--;
-    mAllocBytes -= hdr->size;
+    prev = mem_lock();
+#ifdef AXL_MEM_DEBUG
+    refused = tpl_refuse_locked(prev, "axl_free of a block allocated at",
+                                snap.file, snap.line);
+#else
+    refused = tpl_refuse_locked(prev, "axl_free", NULL, 0);
+#endif
+    if (refused) {
+        mem_unlock(prev);
+        return;
+    }
 
 #ifdef AXL_MEM_DEBUG
-    /* The block leaves the live list above, so holding it here never
-       shows up as a leak — it is simply released later, after the
-       use-after-free check. */
-    quarantine_push(hdr);
-    return;
+    /* Refuse a second free of a block we are still holding. Without the
+       quarantine this is undetectable: the header has already gone back
+       to the firmware, and the double release corrupts the pool
+       allocator rather than reporting anything. */
+    if (quarantine_contains(hdr)) {
+        mCorruptionCount++;
+        double_free = true;
+    } else {
+        held = quarantine_will_hold(hdr);
+
+        /* Counted here ONLY when the block will not be quarantined. A
+           held block is validated again on eviction, and counting in both
+           places scores one overflow as two — with the delta depending on
+           whether the ring happened to be enabled, which makes the counter
+           useless to assert on. quarantine_release owns the count for
+           held blocks. */
+        if (snap.faults != 0 && !held) {
+            mCorruptionCount++;
+        }
+        list_remove(hdr);
+        mAllocCount--;
+        mAllocBytes -= hdr->size;
+
+        /* The block leaves the live list above, so holding it never shows
+           up as a leak — it is released later, after the use-after-free
+           check. */
+        if (held) {
+            nevicted = quarantine_push_locked(hdr, evicted);
+        }
+    }
 #else
-    axl_backend_free(hdr);
+    mAllocCount--;
+    mAllocBytes -= hdr->size;
 #endif
+    tpl_report_take_locked(prev, &report);
+    mem_unlock(prev);
+
+    tpl_report_emit(&report);
+#ifdef AXL_MEM_DEBUG
+    if (double_free) {
+        if (tpl_may_log(prev)) {
+            axl_error(
+                "axl_free: double free of %p (alloc %s:%llu, %llu bytes) - refused",
+                ptr, snap.file, (unsigned long long)snap.line,
+                (unsigned long long)snap.size
+                );
+        }
+        return;
+    }
+    if (tpl_may_log(prev)) {
+        fence_report(&snap, "axl_free");
+    }
+    for (i = 0; i < nevicted; i++) {
+        quarantine_release(evicted[i], tpl_may_log(prev));
+    }
+    if (held) {
+        return;
+    }
+#endif
+    axl_backend_free(hdr);
 }
 
 char *
@@ -685,14 +1127,65 @@ axl_mem_get_stats(
     AxlMemStats  *stats
     )
 {
+    uintptr_t  prev;
+
     if (stats == NULL) {
         return;
     }
+    /* One snapshot: four separate reads could straddle a notify's update
+       and report a count from before it beside bytes from after. */
+    prev = mem_lock();
     stats->count       = (size_t)mAllocCount;
     stats->bytes       = (size_t)mAllocBytes;
     stats->total_count = (size_t)mTotalCount;
     stats->total_bytes = (size_t)mTotalBytes;
+    mem_unlock(prev);
 }
+
+#ifdef AXL_MEM_DEBUG
+
+/** Entries copied out of the live list per critical section. */
+#define AXL_MEM_LEAK_CHUNK  16u
+
+/** One live block, as the leak report prints it. */
+typedef struct {
+    void        *ptr;
+    size_t       size;
+    const char  *file;
+    size_t       line;
+} LeakEntry;
+
+/** Under the lock: copy up to AXL_MEM_LEAK_CHUNK live blocks, starting
+ *  @a skip blocks from the head. @return how many; @a more says whether
+ *  any remain past them. */
+static
+size_t
+leak_snapshot_locked(
+    size_t      skip,
+    LeakEntry  *out,
+    bool       *more
+    )
+{
+    AXL_MEM_HEADER  *cur = mAllocList;
+    size_t           n   = 0;
+
+    while (cur != NULL && skip > 0) {
+        cur = cur->next;
+        skip--;
+    }
+    while (cur != NULL && n < AXL_MEM_LEAK_CHUNK) {
+        out[n].ptr  = user_ptr(cur);
+        out[n].size = cur->size;
+        out[n].file = cur->file;
+        out[n].line = cur->line;
+        cur = cur->next;
+        n++;
+    }
+    *more = (cur != NULL);
+    return n;
+}
+
+#endif // AXL_MEM_DEBUG
 
 /* Shared body of the two leak reports.
  *
@@ -724,29 +1217,77 @@ dump_leaks(
     )
 {
 #ifdef AXL_MEM_DEBUG
-    AXL_MEM_HEADER  *cur;
-    size_t           idx;
+    LeakEntry  chunk[AXL_MEM_LEAK_CHUNK];
+    size_t     count;
+    size_t     bytes;
+    size_t     n;
+    size_t     idx;
+    size_t     i;
+    bool       more;
+    uintptr_t  prev;
 
-    if (mAllocList == NULL) {
-        /* log-level: this function returns void and its whole PURPOSE is to
-           report -- the line IS the return value, not commentary on an
-           operation that already returned a status. A caller has no other way
-           to learn the verdict, and the QEMU harness's leak gate greps for
-           this exact string to prove a binary reported at all, so demoting it
-           would not quieten the tree, it would blind the gate. */
-        axl_info("no leaks detected");
+    /* Every line of the report is a log record, and nothing may be logged
+       above TPL_CALLBACK (see the file header) -- so nothing is. */
+    if (!mem_may_log()) {
+        return;
+    }
+
+    /* The walk cannot log while it holds the list -- that is interrupts
+       masked -- and cannot hold a lower TPL either: TPL_NOTIFY would keep
+       every notify out, but logging is illegal there. So the list is
+       copied out a chunk per critical section and printed between them,
+       each chunk re-walking from the head (a leak report is short, and
+       quadratic in a short list is nothing). At teardown nothing else
+       runs and the report is exact -- unless a consumer AxlLogHandler
+       itself keeps an allocation across the report's lines (AXL's own log
+       path allocates nothing); the verdict and totals stay right either
+       way. A live (mid-run) report is a
+       diagnostic: a notify allocating between two chunks can shift an
+       entry across the boundary, so one may be listed twice or not at
+       all, and the header's totals are those of the first chunk's moment. */
+    prev  = mem_lock();
+    count = mAllocCount;
+    bytes = mAllocBytes;
+    n     = leak_snapshot_locked(0, chunk, &more);
+    mem_unlock(prev);
+
+    if (n == 0) {
+        /* Left out when the program asked for quiet (axl_mem_set_verdict_quiet):
+           one incidental to a script, whose clean verdict a harness would
+           read as the program under test's. Never a leak report. */
+        if (!(at_exit && mVerdictQuiet)) {
+            /* log-level: this function returns void and its whole PURPOSE is
+               to report -- the line IS the return value, not commentary on an
+               operation that already returned a status. A caller has no other
+               way to learn the verdict, and the QEMU harness's leak gate greps
+               for this exact string to prove a binary reported at all, so
+               demoting it would not quieten the tree, it would blind the gate. */
+            axl_info("no leaks detected");
+        }
         return;
     }
 
     axl_warning("=== AxlMem leak report%s: %llu allocations, %llu bytes ===",
                at_exit ? "" : " (live allocations)",
-               (unsigned long long)mAllocCount, (unsigned long long)mAllocBytes);
+               (unsigned long long)count, (unsigned long long)bytes);
 
     idx = 0;
-    for (cur = mAllocList; cur != NULL; cur = cur->next) {
-        axl_warning("  [%llu] %llu bytes at %p - %s:%llu",
-                   (unsigned long long)idx, (unsigned long long)cur->size, user_ptr(cur), cur->file, (unsigned long long)cur->line);
-        idx++;
+    for (;;) {
+        for (i = 0; i < n; i++) {
+            axl_warning("  [%llu] %llu bytes at %p - %s:%llu",
+                       (unsigned long long)(idx + i), (unsigned long long)chunk[i].size,
+                       chunk[i].ptr, chunk[i].file, (unsigned long long)chunk[i].line);
+        }
+        idx += n;
+        if (!more) {
+            break;
+        }
+        prev = mem_lock();
+        n    = leak_snapshot_locked(idx, chunk, &more);
+        mem_unlock(prev);
+        if (n == 0) {
+            break;
+        }
     }
 
     axl_warning("=== end leak report ===");
@@ -756,19 +1297,45 @@ dump_leaks(
 }
 
 void
+axl_mem_set_verdict_quiet(
+    bool quiet
+    )
+{
+#ifdef AXL_MEM_DEBUG
+    mVerdictQuiet = quiet;
+#else
+    (void)quiet;
+#endif
+}
+
+void
 axl_mem_dump_leaks(
     void
     )
 {
+    /* A refusal still waiting for a call that can log would otherwise be
+       lost if this is the last thing the program says, so it goes first.
+       Above TPL_CALLBACK nothing can be printed, report or list. */
+    if (!tpl_gate_report_only()) {
+        return;
+    }
 #ifdef AXL_MEM_DEBUG
     /* Drain first. A resident driver has no _axl_cleanup (see
        axl-driver.h), so this diagnostic form is the ONLY report it ever
        gets — and a driver that never drains would pin the ring's worth
        of freed pool for its whole residency. Draining here also means
        the use-after-free checks actually run for driver code. */
-    quarantine_drain();
+    quarantine_trim(0);
 #endif
     dump_leaks(false);
+}
+
+void
+_axl_mem_report_refusals_at_exit(
+    void
+    )
+{
+    tpl_gate_report_only();
 }
 
 void
@@ -776,14 +1343,38 @@ _axl_mem_dump_leaks_at_exit(
     void
     )
 {
+    if (!tpl_gate_report_only()) {
+        return;
+    }
 #ifdef AXL_MEM_DEBUG
     /* Drain BEFORE the verdict: a held block is not a leak, but the
        use-after-free check that runs on its way out may still have
        something to say, and it should be said before the report a
        reader treats as the summary. */
-    quarantine_drain();
+    quarantine_trim(0);
 #endif
     dump_leaks(true);
+}
+
+void
+_axl_mem_abandon(
+    void  *ptr
+    )
+{
+    AXL_MEM_HEADER  *hdr;
+    uintptr_t        prev;
+
+    if (ptr == NULL) {
+        return;
+    }
+    hdr  = get_header(ptr);
+    prev = mem_lock();
+#ifdef AXL_MEM_DEBUG
+    list_remove(hdr);
+#endif
+    mAllocCount--;
+    mAllocBytes -= hdr->size;
+    mem_unlock(prev);
 }
 
 bool
@@ -793,13 +1384,18 @@ axl_mem_check(
 {
 #ifdef AXL_MEM_DEBUG
     AXL_MEM_HEADER  *hdr;
+    FenceSnapshot    snap;
 
     if (ptr == NULL) {
         return false;
     }
 
-    hdr = get_header(ptr);
-    return validate_fences(hdr, "axl_mem_check") ? true : false;
+    hdr  = get_header(ptr);
+    snap = fence_check(hdr);
+    if (snap.faults != 0 && mem_may_log()) {
+        fence_report(&snap, "axl_mem_check");
+    }
+    return snap.faults == 0;
 #else
     return true;
 #endif
@@ -825,9 +1421,7 @@ axl_mem_set_quarantine(
 
     /* Shrinking releases the excess now, so 0 is also the "run the
        pending checks immediately" control a test needs. */
-    while (mQuarantineCount > mQuarantineLimit) {
-        quarantine_evict();
-    }
+    quarantine_trim(mQuarantineLimit);
 #else
     (void)blocks;
 #endif
@@ -854,7 +1448,15 @@ axl_alloc_pages(
     EFI_STATUS          status;
     EFI_PHYSICAL_ADDRESS addr = 0;
 
-    if (count == 0 || phys_addr == NULL) {
+    /* A count whose byte size is past PTRDIFF_MAX is refused, as
+       axl_backend_alloc refuses such a pool request. Defence in depth, and
+       untested by design: EDK2's AllocatePages already answers
+       OUT_OF_RESOURCES for a count past its address space, so no test can
+       tell this bound from the firmware's. */
+    if (count == 0 || phys_addr == NULL || count > (size_t)PTRDIFF_MAX / AXL_MEM_PAGE_SIZE) {
+        return AXL_ERR;
+    }
+    if (!tpl_gate("axl_alloc_pages")) {
         return AXL_ERR;
     }
 
@@ -885,7 +1487,8 @@ axl_alloc_pages_at(
        start where the caller asked, and the whole point of this entry point
        is that the caller needs THAT address -- a sbrk-style break silently
        moved by 4 KiB is worse than a clean failure. */
-    if (count == 0 || phys_addr == 0 || (phys_addr & 0xFFFu) != 0) {
+    if (count == 0 || phys_addr == 0 || (phys_addr & 0xFFFu) != 0
+        || count > (size_t)PTRDIFF_MAX / AXL_MEM_PAGE_SIZE) {
         return AXL_ERR;
     }
 
@@ -893,6 +1496,9 @@ axl_alloc_pages_at(
        succeeds only if it can give out that exact range. A copy is passed
        because the call also writes to it. */
     addr = (EFI_PHYSICAL_ADDRESS)phys_addr;
+    if (!tpl_gate("axl_alloc_pages_at")) {
+        return AXL_ERR;
+    }
 
     status = axl_bs()->AllocatePages(
         AllocateAddress,
@@ -914,6 +1520,11 @@ axl_free_pages(
     )
 {
     if (count == 0) {
+        return;
+    }
+    /* Refused, the pages stay allocated: a leak, which is recoverable,
+       where FreePages above TPL_NOTIFY is not. */
+    if (!tpl_gate("axl_free_pages")) {
         return;
     }
 

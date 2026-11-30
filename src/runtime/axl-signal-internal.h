@@ -53,4 +53,11 @@ void _axl_poll_break_hold(void);
 /** Release one _axl_poll_break_hold(). Does not itself exit. */
 void _axl_poll_break_release(void);
 
+/** Hand an observed Ctrl-C back to the Shell as the application ends, so a
+ *  script running it stops (bash's rule; see axl-signal.c).
+ *  Called after the teardown, on BOTH exit paths -- CRT0 after main returns,
+ *  axl_exit after its cleanup (a nested axl_exit from inside the teardown
+ *  included: that one's _axl_cleanup returns early). Idempotent. */
+void _axl_signal_return_break(void);
+
 #endif /* AXL_SIGNAL_INTERNAL_H */

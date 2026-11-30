@@ -63,7 +63,9 @@ AXL_DEFINE_AUTOPTR_CLEANUP(AxlArena, axl_arena_free)
 /**
  * @brief Allocate from arena. AP-safe (lock-free CAS).
  *
- * Returns zeroed, 8-byte-aligned memory. Returns NULL on exhaustion.
+ * Returns zeroed, 8-byte-aligned memory. Returns NULL on exhaustion,
+ * including any @a size larger than what remains (a size near `SIZE_MAX`
+ * is refused, never wrapped), and the arena is then left as it was.
  */
 void *
 axl_arena_alloc(

@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=none needs=script est=40 local-only=0 guest=none
+# test-meta: arch=none needs=script,python3 est=40 local-only=0 guest=none
 # guest=none: harness test: the firmware's DEBUG channel (the AARCH64 debug
 #   UART, the X64 debugcon) on the QEMU command lines run-qemu.sh and
 #   common-test.sh build, against a stub QEMU.
@@ -39,6 +39,8 @@
 #
 # Host-only: no guest boots.
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 set -uo pipefail
@@ -64,11 +66,11 @@ cleanup() {
     # running as this test's stub (its command line names $WORK), as a pid
     # long dead may by now be another process's.
     for p in $(cat "$WORK"/stub-*.pid 2>/dev/null); do
-        tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | grep -qF "$WORK/stub/" && kill "$p" 2>/dev/null
+        [[ "$(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline")" == *"$WORK/stub/"* ]] && kill "$p" 2>/dev/null
     done
     rm -rf "$WORK"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 # shellcheck source=scripts/axl-common.sh
 source "$PROJECT_DIR/scripts/axl-common.sh"
@@ -144,6 +146,11 @@ printf 'MZ' > "$WORK/probe.efi"
 # XDG_CACHE_HOME: a stub run is no evidence about a firmware, so whatever
 # run-qemu.sh would remember of one (its shell-launcher memo) stays here.
 export STUB_WORK="$WORK" QEMU_DIR="$WORK/stub" XDG_CACHE_HOME="$WORK/cache"
+# AXL_FIRMWARE_SEARCH: a fixture firmware, so the host's installed one is no
+# input of this stub run (lib/fw-fixture.sh).
+source "$PROJECT_DIR/test/integration/lib/fw-fixture.sh"   # fw_fixture_xdg: no host firmware in a stub run
+fw_fixture_xdg "$WORK/fwxdg" || { echo "FAIL: could not write the fixture firmware"; exit 1; }
+export AXL_FIRMWARE_SEARCH="$WORK/fwxdg/qemu/firmware"
 
 # serials: the recorded argv's console-shaped tokens, in order -- -nographic,
 # every -serial / -chardev / -debugcon with its value, and an isa-debugcon

@@ -25,13 +25,15 @@
 #
 # Usage: ./test/integration/test-tools-sidecars-gate.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 GATE_REL="scripts/check-tools-sidecars.py"
 
-WORK="$(mktemp -d -t axl-sidecargate.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-sidecargate.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
@@ -61,7 +63,7 @@ if out="$(run_gate "$BASE")"; then
     pass "clean tree passes"
 else
     fail "clean tree FAILED -- every negative below is meaningless"
-    sed 's/^/      /' <<<"$out" | head -6
+    head -6 <<< "$out" | sed 's/^/      /'
 fi
 
 echo
@@ -84,12 +86,12 @@ else
 fi
 if out="$(run_gate "$T2")"; then
     fail "a one-file list passed because a COMMENT contained the glob"
-    sed 's/^/      /' <<<"$out" | head -4
+    head -4 <<< "$out" | sed 's/^/      /'
 elif grep -q 'packaging/uefi-tools/CMakeLists.txt does not stage' <<<"$out"; then
     pass "reverting the tarball rules to a list FAILS the gate, naming them"
 else
     fail "gate failed but never named packaging/uefi-tools/CMakeLists.txt"
-    sed 's/^/      /' <<<"$out" | head -4
+    head -4 <<< "$out" | sed 's/^/      /'
 fi
 
 echo
@@ -109,7 +111,7 @@ elif grep -q 'cmake/AxlInstall.cmake does not stage' <<<"$out"; then
     pass "narrowing the install rules' glob FAILS the gate, naming AxlInstall.cmake"
 else
     fail "gate failed but never named cmake/AxlInstall.cmake"
-    sed 's/^/      /' <<<"$out" | head -4
+    head -4 <<< "$out" | sed 's/^/      /'
 fi
 
 echo
@@ -122,7 +124,7 @@ elif grep -q 'zz-new-ids.json5' <<<"$out"; then
     pass "an undocumented sidecar FAILS the gate, naming the file"
 else
     fail "gate failed but never named zz-new-ids.json5"
-    sed 's/^/      /' <<<"$out" | head -4
+    head -4 <<< "$out" | sed 's/^/      /'
 fi
 
 echo
@@ -151,7 +153,7 @@ elif grep -qi 'renamed step\|no .* step' <<<"$out"; then
     pass "a step it cannot find FAILS and says so, rather than reporting clean"
 else
     fail "gate failed but not for the missing-step reason"
-    sed 's/^/      /' <<<"$out" | head -4
+    head -4 <<< "$out" | sed 's/^/      /'
 fi
 
 echo
@@ -173,7 +175,7 @@ elif grep -q 'does not run scripts/make-release-assets.sh uefi-tools' <<<"$out";
     pass "a step that stops delegating FAILS the gate, saying so"
 else
     fail "gate failed but not for the delegation reason"
-    sed 's/^/      /' <<<"$out" | head -4
+    head -4 <<< "$out" | sed 's/^/      /'
 fi
 
 echo

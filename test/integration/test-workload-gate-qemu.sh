@@ -73,7 +73,7 @@ fi
 if grep -qi "duration budget exceeded" <<< "$out" && ! grep -qi "CPU spike" <<< "$out"; then
     pass "--max-duration breach reports duration, never 'CPU spike'"
 else
-    fail "--max-duration breach message: $(grep -iE 'duration|spike' <<< "$out" | head -2)"
+    fail "--max-duration breach message: $(grep -m2 -iE 'duration|spike' <<< "$out")"
 fi
 
 # --- a met budget passes, and the sustain check is off -------------------

@@ -320,7 +320,7 @@ axl_shell_execute_status(
     }
     uint64_t status = 0;
     int rc = axl_backend_shell_execute_status(ucs2, &status, &r.status_written,
-                                              &r.execute_status);
+                                              &r.execute_status, &r.interrupted);
     axl_free(ucs2);
     if (rc != AXL_OK) {
         return AXL_ERR;

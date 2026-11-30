@@ -1,7 +1,10 @@
 #!/bin/bash
-# test-meta: arch=x64 needs=socat est=20 local-only=0 builds=ARCH=x64,axbench guest=none
-# guest=none: it sends a real Ctrl-C over --serial-socket to a --background
-#   guest with its own -smp; a leased guest has neither.
+# test-meta: arch=x64 needs=socat est=20 local-only=0 builds=ARCH=x64,axbench guest=smp4
+# guest=smp4 (2026-11-14): its run-qemu.sh --background --serial-socket
+#   call with -smp 4 is the smp4 class's machine, so it runs on the leased
+#   guest (run-qemu.sh's pooled --background: the console handed to a Shell,
+#   the socket's bytes typed into the guest's serial input -- the 0x03 is a
+#   real serial Ctrl-C there too).
 # test-axbench-ctrlc-qemu.sh — proof that Ctrl-C aborts axbench cleanly
 # while it is CPU-bound in an AP-pool scenario.
 #
@@ -21,6 +24,8 @@
 #
 # Usage: test/integration/test-axbench-ctrlc-qemu.sh
 # Requires: socat.
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -e
 
@@ -45,7 +50,7 @@ cleanup() {
     exec 9>&- 2>/dev/null || true
     rm -rf "$TMP"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 command -v socat >/dev/null 2>&1 || { echo "ERROR: socat required" >&2; exit 2; }
 

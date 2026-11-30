@@ -221,6 +221,11 @@ http_check_route_auth(AxlHttpServer *s, uint32_t auth_flags,
     if ((auth_flags & AXL_ROUTE_ADMIN) && auth_info.role < AXL_ROUTE_ADMIN) {
         return 403;
     }
+    /* Kept with the request, so the handler reads it (axl_http_request_auth)
+       instead of running the callback -- a password-hash derivation, for
+       Basic -- a second time. */
+    req->auth     = auth_info;
+    req->auth_set = true;
     return 0;
 }
 
@@ -446,4 +451,17 @@ done:
     /* send_* has copied the response into the transmit buffer, so the
        originals go now -- on every path past the middleware. */
     http_response_release(&resp);
+}
+
+int
+axl_http_request_auth(const AxlHttpRequest *req, AxlAuthInfo *out)
+{
+    if (req == NULL || out == NULL) {
+        return AXL_ERR;
+    }
+    if (!req->auth_set) {
+        return AXL_NOT_FOUND;
+    }
+    *out = req->auth;
+    return AXL_OK;
 }

@@ -1,0 +1,28 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "mode": "split",
+        "executable": {
+            "filename": "/fw/i440fx_CODE.fd",
+            "format": "raw"
+        },
+        "nvram-template": {
+            "filename": "/fw/i440fx_VARS.fd",
+            "format": "raw"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "x86_64",
+            "machines": [
+                "pc-i440fx-*"
+            ]
+        }
+    ],
+    "features": [],
+    "tags": []
+}

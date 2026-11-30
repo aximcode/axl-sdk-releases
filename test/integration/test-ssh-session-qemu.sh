@@ -129,8 +129,14 @@ wait_since() {
 }
 
 # ssh(1)'s -E log $1 holds the whole line matching ERE $2. Its logit lines
-# end in CRLF (measured), so the CR is dropped before the match.
-log_line() { tr -d '\r' < "$1" | grep -qxE -- "$2"; }
+# end in CRLF (measured), so the CR is dropped before the match -- into a
+# value, not a pipe: `tr < log | grep -q` loses a match to tr's SIGPIPE under
+# pipefail (check-pipefail-sigpipe). An unreadable log is not a match.
+log_line() {
+    local text
+    text=$(tr -d '\r' < "$1") || return 2
+    grep -qxE -- "$2" <<< "$text"
+}
 
 # The handle in the first CHANNEL-OPEN line after mark $1.
 open_handle() { since "$1" | grep -xE "$OPEN_RE" | head -1 | awk '{print $3}' || true; }
@@ -397,7 +403,7 @@ if wants forward; then
         # load: the connect came first, no direct-tcpip open was made, and
         # the refusal check below failed.
         for ((fwd_i = 0; fwd_i < 150; fwd_i++)); do
-            if tr -d '\r' < "$TEST_TMPDIR/forward-l.out" 2>/dev/null | grep -qx before; then
+            if grep -qx before <<< "$(tr -d '\r' 2>/dev/null < "$TEST_TMPDIR/forward-l.out")"; then
                 break
             fi
             sleep 0.2

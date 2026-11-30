@@ -1,0 +1,27 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "executable": {
+            "filename": "/fw/default-mode_CODE.fd",
+            "format": "raw"
+        },
+        "nvram-template": {
+            "filename": "/fw/default-mode_VARS.fd",
+            "format": "raw"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "x86_64",
+            "machines": [
+                "pc-q35-*"
+            ]
+        }
+    ],
+    "features": [],
+    "tags": []
+}

@@ -79,7 +79,7 @@ cleanup() {
     [[ -n "$FOREIGN" ]] && podman rm -f -t 0 --ignore "$FOREIGN" >/dev/null 2>&1
     rm -rf "$TMP"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 echo "=== container lib ==="
 echo ""
@@ -152,13 +152,14 @@ if (( dt < 60 )); then test_host_pass "apt, no network: fails fast (${dt}s)"
 else test_host_fail "apt, no network: took ${dt}s"; fi
 
 # A MIRROR THAT NEVER ANSWERS: the per-fetch bounds do not bound the total,
-# so this is the wall clock's case. apt-get is replaced by a stub that hangs,
-# and the wall is 3 s; the marker must say it timed out, inside the wall plus
+# so this is the wall clock's case. apt-get is replaced by a stub that hangs
+# after a progress line with no newline (as real apt leaves one, so timeout's
+# -v witness lands mid-line -- an anchored match missed it), and the wall is 3 s; the marker must say it timed out, inside the wall plus
 # timeout's 10 s KILL grace plus container start.
 t0=$SECONDS
 pkg_case "$TMP/apt-wall.log" "$DEBIAN" sh -c "$(cat "$PKG_SH")
 mkdir -p /tmp/stub
-printf '#!/bin/sh\nexec sleep 600\n' > /tmp/stub/apt-get
+printf '#!/bin/sh\nprintf \"Reading package lists...\"\nexec sleep 600\n' > /tmp/stub/apt-get
 chmod +x /tmp/stub/apt-get
 PATH=/tmp/stub:\$PATH
 AXL_PKG_WALL=3
@@ -169,6 +170,21 @@ check_line "apt, hung mirror: the marker says the wall clock fired" "$TMP/apt-wa
     "AXL-PKG-FAIL: apt-get update failed (timed out after 3s)"
 if (( rc == 1 && dt < 30 )); then test_host_pass "apt, hung mirror: exit 1 within the wall (${dt}s)"
 else test_host_fail "apt, hung mirror: exit $rc after ${dt}s"; fi
+
+# A package manager KILLED well inside the wall (the kernel's OOM killer, a
+# cgroup limit) also ends with 137, timeout's own KILL status. It must not be
+# called a timeout: "timed out" is what test-consumer-install.sh reads as the
+# mirror's fault and calls UNJUDGED.
+pkg_case "$TMP/apt-killed.log" "$DEBIAN" sh -c "$(cat "$PKG_SH")
+mkdir -p /tmp/stub
+printf '#!/bin/sh\nkill -9 \$\$\n' > /tmp/stub/apt-get
+chmod +x /tmp/stub/apt-get
+PATH=/tmp/stub:\$PATH
+AXL_PKG_WALL=30
+pkg_install curl
+echo NOT-REACHED"
+check_line "apt, killed inside the wall: the marker says killed, not timed out" "$TMP/apt-killed.log" 1 \
+    "AXL-PKG-FAIL: apt-get update failed (killed, exit 137)"
 
 # dnf. Exit 1 is the network failure; an option dnf did not accept would be
 # exit 2 ("Option ... not found") -- so the status also proves the bounds in

@@ -272,15 +272,52 @@ int
 axl_driver_binding_uninstall(void);
 
 /**
+ * @brief Let this image's loaders load images packed by `axl-efi-pack`.
+ *
+ * A packed `.efi` is the `axl-pack-stub` with the original image
+ * LZMA-compressed in its `.axlpack` section. Every AXL loader -- the
+ * axl_driver_load* functions, the axl_driver_ensure* family,
+ * axl_driver_load_dir, the axl_shared_driver_locate* family,
+ * axl_image_load / axl_image_run, axl_service_start_embedded and
+ * axl_service_reload, and the NIC-driver loads of AxlNet -- RECOGNISES a
+ * packed image by its section table. Unpacking it needs the LZMA decoder
+ * (about 11 KB of code), and this call is the only thing in libaxl that
+ * links it into a loader: an image that never calls it never carries the
+ * decoder, and refuses a packed image (AXL_ERR, and one warning,
+ * `cannot load <name>: packed image, and packed-image support is not
+ * enabled -- call axl_driver_support_packed() first`) rather than load
+ * its stub.
+ *
+ * After the call, a packed image is unpacked in-process and the ORIGINAL
+ * is handed to `LoadImage`, so the handle is the original image's and no
+ * stub is resident; one that fails to unpack (corrupt, another
+ * architecture) is refused with the pack status. Call it once, at start-up,
+ * in any image that may load a driver or application someone built with
+ * `axl-cc --compress` (CMake `COMPRESS`) or the SDK's own release wrap --
+ * AxlService staging (axl_service_start_staged) enables it itself, as it
+ * reads packed candidates anyway.
+ *
+ * Modelled on libarchive's `archive_read_support_filter_xz()`: support for
+ * a format is linked by the call that asks for it.
+ *
+ * @return AXL_OK. Calling it again changes nothing.
+ */
+int
+axl_driver_support_packed(void);
+
+/**
  * @brief Load a driver image from a file path.
  *
  * Loads the .efi file into memory but does not start it.
  *
- * Accepts a raw PE/COFF image or one packed by `axl-efi-pack`, deciding by
- * the file's CONTENT (its section table), never its name. A packed file is
- * unpacked in-process and the original image is loaded with the file's own
- * device path, so the returned handle is the ORIGINAL image's -- its
+ * Loads a raw PE/COFF image. An image packed by `axl-efi-pack` requires
+ * axl_driver_support_packed(): the loader decides by the file's CONTENT
+ * (its section table), never its name, and a packed file is then unpacked
+ * in-process and the original image loaded with the file's own device
+ * path, so the returned handle is the ORIGINAL image's -- its
  * LoadedImage->FilePath is the file's, and no stub image stays resident.
+ * Without that call a packed file is REFUSED (AXL_ERR, one warning naming
+ * the file and the call to add), never loaded as its stub.
  *
  * Either way AXL reads the file itself, in reads of at most 64 KB, and hands
  * LoadImage the bytes together with the file's device path, so a raw image's
@@ -308,8 +345,9 @@ axl_driver_binding_uninstall(void);
  * and logs why (see the file's TPL rule).
  *
  * @return AXL_OK on success, AXL_ERR on error -- including a packed file
- *     that cannot be unpacked, which is logged with the pack status and
- *     never loaded as its stub.
+ *     that cannot be unpacked, which is logged with the pack status, and a
+ *     packed file in an image that did not call
+ *     axl_driver_support_packed(); neither is ever loaded as its stub.
  */
 int
 axl_driver_load(
@@ -324,8 +362,9 @@ axl_driver_load(
  * application image was loaded from (derived from
  * axl_app_image_path()), then loads it from that file — so the
  * loaded image gets a real on-disk MEDIA_FILEPATH device path (never
- * NULL). A raw image or one packed by `axl-efi-pack` loads alike (see
- * axl_driver_load); the handle is always the original image's. Use
+ * NULL). A raw image loads as it is; a packed one requires
+ * axl_driver_support_packed() (see axl_driver_load); the handle is always
+ * the original image's. Use
  * this to load a companion driver staged next to the app
  * while refusing to pick one up from anywhere else (an
  * attacker-controlled volume root, another `fsN:`, a parent
@@ -342,7 +381,8 @@ axl_driver_load(
  *     @p file_name contains a path separator or drive prefix; AXL_ERR
  *     on NULL arguments, when the app has no filesystem image path
  *     (network / RAM-disk boot), or for a packed file that cannot be
- *     unpacked; AXL_NOT_FOUND if the file is not
+ *     unpacked or was not enabled (axl_driver_support_packed());
+ *     AXL_NOT_FOUND if the file is not
  *     present in the app directory. `*out_handle` is set to NULL on
  *     any failure.
  */
@@ -373,9 +413,11 @@ axl_driver_load_sibling(
  *
  * The driver is loaded but NOT started.
  *
- * @p buf may hold a raw PE/COFF image or one packed by `axl-efi-pack`
- * (the whole wrapped .efi file); a packed one is unpacked in-process and
- * the returned handle is the original image's, never the stub's.
+ * @p buf may hold a raw PE/COFF image, or -- packed requires
+ * axl_driver_support_packed() -- one packed by `axl-efi-pack` (the whole
+ * wrapped .efi file); a packed one is unpacked in-process and the returned
+ * handle is the original image's, never the stub's. Without that call a
+ * packed buffer is refused (AXL_ERR), never loaded as the stub.
  *
  * **TPL:** call it below `TPL_CALLBACK`, from an application such as a
  * Shell command; at `TPL_CALLBACK` or above it returns AXL_UNSUPPORTED
@@ -383,7 +425,8 @@ axl_driver_load_sibling(
  *
  * @return AXL_OK on success (`*out_handle` is set); AXL_ERR on
  *     argument validation failure, a packed image that cannot be
- *     unpacked (logged with the pack status), or LoadImage failure
+ *     unpacked (logged with the pack status) or was not enabled
+ *     (axl_driver_support_packed()), or LoadImage failure
  *     (`*out_handle` is set to NULL).
  */
 int
@@ -413,8 +456,9 @@ axl_driver_load_buffer(
  * synthesis is best-effort — if it fails the driver still loads
  * (AXL_OK) and a warning is logged, leaving the firmware's defaults.
  *
- * Like axl_driver_load_buffer, @p buf may be raw or packed by
- * `axl-efi-pack`; the identity above is given to the ORIGINAL image.
+ * Like axl_driver_load_buffer, @p buf may be raw or -- packed requires
+ * axl_driver_support_packed() -- packed by `axl-efi-pack`; the identity
+ * above is given to the ORIGINAL image.
  *
  * **TPL:** call it below `TPL_CALLBACK`, from an application such as a
  * Shell command; at `TPL_CALLBACK` or above it returns AXL_UNSUPPORTED
@@ -422,7 +466,8 @@ axl_driver_load_buffer(
  *
  * @return AXL_OK on success (`*out_handle` is set); AXL_ERR on
  *     argument validation failure, a packed image that cannot be
- *     unpacked (logged with the pack status), or LoadImage failure
+ *     unpacked (logged with the pack status) or was not enabled
+ *     (axl_driver_support_packed()), or LoadImage failure
  *     (`*out_handle` is set to NULL).
  */
 int

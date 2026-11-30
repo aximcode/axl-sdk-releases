@@ -248,6 +248,10 @@ struct S9pConn {
     size_t        txcap;
     bool          tx_busy;
     bool          rx_armed;
+    /* A receive has EVER been armed (rx_armed is only the current one); a
+       connection that never armed one is reaped with a RESET, see
+       s9p_reap_impl. */
+    bool          recv_ever_armed;
     bool          draining;
     char          client_addr[46];
     S9pFid        fids[AXL_9P_MAX_FIDS];

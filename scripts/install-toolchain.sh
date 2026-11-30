@@ -45,9 +45,19 @@ HERE="$(cd -P "$(dirname "$_self")" && pwd)"
 # every function it defines undefined and turned the next line into
 # "axl_handle_version: command not found" -- a diagnostic naming a symbol
 # instead of the missing file, printed by a script that then kept running.
+# FINDING IT AND FAILING TO LOAD IT IS FATAL TOO: axl-common.sh refuses to load
+# without axl-trap.sh beside it (it defines axl_trap_exit, below), and a
+# status ignored here ran on with no EXIT trap at all.
+# exit-trap: helpers-from axl-common.sh -- sourced through $_axl_common below
 _axl_common_found=""
 for _axl_common in "$HERE/axl-common.sh" "$HERE/../libexec/axl/axl-common.sh"; do
-    [[ -r "$_axl_common" ]] && { source "$_axl_common"; _axl_common_found=1; break; }
+    [[ -r "$_axl_common" ]] || continue
+    if ! source "$_axl_common"; then
+        echo "ERROR: $_axl_common failed to load (see above)" >&2
+        exit 1
+    fi
+    _axl_common_found=1
+    break
 done
 if [[ -z "$_axl_common_found" ]]; then
     echo "ERROR: axl-common.sh not found beside $_self or in ../libexec/axl/" >&2
@@ -87,7 +97,7 @@ cleanup() {
     done
     return 0
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 # The conf lives beside this script in the source tree, and in share/axl/
 # when installed from a package. Try both rather than assuming a layout.
@@ -187,7 +197,7 @@ print_env() {   # <arch> <new dir> <manifest dir> <gcc> <gxx> <binutils>
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [aa64|x64|all] [--prefix DIR]
+Usage: $(basename "$0") [aa64|x64|all] [--prefix DIR] [--check]
 
   aa64   ARM's bare-metal AArch64 GNU toolchain, $AXL_AA64_TOOLCHAIN_VERSION
          (~96 MB download from developer.arm.com)          [default]
@@ -202,6 +212,10 @@ Usage: $(basename "$0") [aa64|x64|all] [--prefix DIR]
          \$HOME/.local/opt) needs no sudo at all. The run then prints the
          AXL_<ARCH>_* settings to export, because the manifest's defaults
          still name /opt.
+
+  --check
+         Install nothing: exit 0 when the pinned toolchain for each selected
+         arch is already in place, 1 when not. Prints and writes nothing.
 
 Installs under /opt by default.
 EOF
@@ -379,38 +393,61 @@ describe_bad_payload() {  # <file> <host> <expected sha256>
     fi
 }
 
+# pinned_installed <aa64|x64> -- is the toolchain the manifest pins for this
+# arch already at the path it installs to? THE ONE TEST: install_<arch> skips
+# its download on it and `--check` answers with it, so a caller asking first
+# (install.sh, before running the step for an SDK that is already current)
+# and the install itself cannot disagree about what "installed" means. aa64
+# is matched on its version too, because ARM's directory name can outlive a
+# version bump; for x64, as before, an executable g++ at the path is enough.
+pinned_installed() {
+    local dir gxx
+    case "$1" in
+        aa64)
+            dir="$(relocated_dir "$AXL_AA64_TOOLCHAIN_DIR")"
+            gxx="$(relocated_tool "$AXL_AA64_GXX_DEFAULT" "$AXL_AA64_TOOLCHAIN_DIR" "$dir")"
+            [[ -x "$gxx" ]] || return 1
+            [[ "$("$gxx" --version 2>/dev/null | head -1)" == *"${AXL_AA64_TOOLCHAIN_VERSION%%.rel*}"* ]]
+            ;;
+        x64)
+            dir="$(relocated_dir "$AXL_X64_TOOLCHAIN_DIR")"
+            gxx="$(relocated_tool "$AXL_X64_GXX_DEFAULT" "$AXL_X64_TOOLCHAIN_DIR" "$dir")"
+            [[ -x "$gxx" ]]
+            ;;
+        *)  return 1 ;;
+    esac
+}
+
 install_aa64() {
     local dir gxx
     dir="$(relocated_dir "$AXL_AA64_TOOLCHAIN_DIR")"
     gxx="$(relocated_tool "$AXL_AA64_GXX_DEFAULT" "$AXL_AA64_TOOLCHAIN_DIR" "$dir")"
+    if pinned_installed aa64; then
+        echo "[install-toolchain] aa64 already installed: $gxx"
+        "$gxx" --version | head -1 | sed 's/^/                    /'
+        # MARK IT ANYWAY. `axl prune` deletes a toolchain root only if it
+        # carries a receipt, and this early return is the path every
+        # already-installed tree takes -- so without this, every toolchain
+        # installed before receipts existed is unprunable forever and
+        # re-running this command (the documented remedy) does nothing.
+        # Cheap and idempotent, so it also re-marks a root whose receipt
+        # was lost. It WARNS on failure rather than passing silently: this
+        # is the path the upgrade notes tell people to run, and a remedy
+        # that quietly does nothing is the bug it exists to fix (a
+        # read-only /opt is the case that found this).
+        # Keep the SOURCE an earlier install recorded: with two URLs, the
+        # first in the list is not necessarily the one that delivered.
+        local src
+        src="$(sed -n 's/^AXL_RECEIPT_SOURCE=//p' "$dir/.axl-receipt" 2>/dev/null)" || src=""
+        write_receipt "$dir" aa64 "$AXL_AA64_TOOLCHAIN_VERSION" \
+                      "${src:-$AA64_URL}" "$AA64_SHA256" \
+            || echo "[install-toolchain] WARNING: no receipt written; axl prune will not remove this root" >&2
+        return 0
+    fi
     if [[ -x "$gxx" ]]; then
-        local installed
-        installed="$("$gxx" --version | head -1)"
-        if [[ "$installed" == *"${AXL_AA64_TOOLCHAIN_VERSION%%.rel*}"* ]]; then
-            echo "[install-toolchain] aa64 already installed: $gxx"
-            echo "                    $installed"
-            # MARK IT ANYWAY. `axl prune` deletes a toolchain root only if it
-            # carries a receipt, and this early return is the path every
-            # already-installed tree takes -- so without this, every toolchain
-            # installed before receipts existed is unprunable forever and
-            # re-running this command (the documented remedy) does nothing.
-            # Cheap and idempotent, so it also re-marks a root whose receipt
-            # was lost. It WARNS on failure rather than passing silently: this
-            # is the path the upgrade notes tell people to run, and a remedy
-            # that quietly does nothing is the bug it exists to fix (a
-            # read-only /opt is the case that found this).
-            # Keep the SOURCE an earlier install recorded: with two URLs, the
-            # first in the list is not necessarily the one that delivered.
-            local src
-            src="$(sed -n 's/^AXL_RECEIPT_SOURCE=//p' "$dir/.axl-receipt" 2>/dev/null)" || src=""
-            write_receipt "$dir" aa64 "$AXL_AA64_TOOLCHAIN_VERSION" \
-                          "${src:-$AA64_URL}" "$AA64_SHA256" \
-                || echo "[install-toolchain] WARNING: no receipt written; axl prune will not remove this root" >&2
-            return 0
-        fi
         echo "[install-toolchain] WARNING: existing aa64 install at" \
              "$dir"
-        echo "                    reports unexpected version: $installed"
+        echo "                    reports unexpected version: $("$gxx" --version | head -1)"
         echo "                    proceeding to (re)install" \
              "$AXL_AA64_TOOLCHAIN_VERSION"
     fi
@@ -452,7 +489,7 @@ install_x64() {
     local dir gxx
     dir="$(relocated_dir "$AXL_X64_TOOLCHAIN_DIR")"
     gxx="$(relocated_tool "$AXL_X64_GXX_DEFAULT" "$AXL_X64_TOOLCHAIN_DIR" "$dir")"
-    if [[ -x "$gxx" ]]; then
+    if pinned_installed x64; then
         echo "[install-toolchain] x64 already installed: $gxx"
         "$gxx" --version | head -1 | sed 's/^/                    /'
         # Same as aa64 above: this is the path that re-marks an existing tree.
@@ -571,8 +608,10 @@ EOF
 }
 
 TARGET_SEL=""
+CHECK_ONLY=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --check)    CHECK_ONLY=1; shift ;;
         --prefix)   INSTALL_ROOT="${2:?--prefix needs a directory}"; shift 2 ;;
         --prefix=*) INSTALL_ROOT="${1#--prefix=}"; shift ;;
         -h|--help)  usage; exit 0 ;;
@@ -580,6 +619,16 @@ while [[ $# -gt 0 ]]; do
         *) echo "ERROR: unknown argument '$1'" >&2; echo >&2; usage >&2; exit 2 ;;
     esac
 done
+
+# --check: answer, print nothing, write nothing -- not even the receipt the
+# already-installed path re-marks, which under /opt would need sudo just to ask.
+if [[ "$CHECK_ONLY" -eq 1 ]]; then
+    case "${TARGET_SEL:-aa64}" in
+        aa64|x64) pinned_installed "${TARGET_SEL:-aa64}" && exit 0 ;;
+        all)      pinned_installed aa64 && pinned_installed x64 && exit 0 ;;
+    esac
+    exit 1
+fi
 
 case "${TARGET_SEL:-aa64}" in
     aa64) install_aa64 ;;

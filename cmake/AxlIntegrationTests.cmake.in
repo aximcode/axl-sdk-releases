@@ -38,6 +38,10 @@
 #   AXL_IT_COST_DATA   the cost data to read in place of the tree's own
 #                      CTestCostData.txt (AXL_IT_COSTED, below; a test seam)
 #
+# Set FOR every integration test (an output, not a knob): AXL_IT_POOL_SOCK,
+# the run's pool socket, empty when the run is not pooled -- what a
+# guest=none test that leases for itself (leases=) leases from.
+#
 # integration.prep (lib/suite-prep.sh) builds every registered test's
 # fixtures, not only the selected ones': ctest cannot pass its selection to a
 # fixture, and the build has to happen up front (concurrent ninja runs on one
@@ -55,6 +59,57 @@ set(_lib "${_src}/test/integration/lib")
 # Tests run from the source root, as under run-integration.sh.
 set(AXL_IT_WORKDIR "${_src}")
 
+# The pool socket every client defaults to, from its ONE definition
+# (test/pool/poolclient/defaults.py, docs/AXL-Test-Phase2-Design.md §4.5.1):
+# AXL_IT_POOL=1|auto below, the resource spec's socket, and
+# cmake/AxlPytest.cmake's default. Asked once here, of this checkout's file
+# (-P: no package import), never rebuilt; a failure is registered below, once
+# the spec is written.
+execute_process(
+    COMMAND [==[@Python3_EXECUTABLE@]==] -P "${_src}/test/pool/poolclient/defaults.py" socket
+    OUTPUT_VARIABLE _default_sock ERROR_VARIABLE _default_sock_err RESULT_VARIABLE _default_sock_rc
+    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_STRIP_TRAILING_WHITESPACE)
+# axl_pool_code(<out> <sock>) -- the CODE identity the pool service on <sock>
+# runs (`poolclient code`), the one query both registrations make: the bash
+# guest= tests below and the pytest guest tests (cmake/AxlPytest.cmake,
+# docs/AXL-Test-Phase2-Design.md §4.4). <out> is set EMPTY when nothing
+# answers or the answer is not an identity (only hex is), so a test's
+# AXL_POOL_CODE_ID is always set and a stray one cannot stand in.
+function(axl_pool_code out sock)
+    set(_c "")
+    execute_process(
+        COMMAND [==[@Python3_EXECUTABLE@]==] -m poolclient code --socket "${sock}"
+        WORKING_DIRECTORY "${_proj}/test/pool"
+        # Bounded: a socket that accepts but whose service has failed must
+        # not hold every ctest load (a listing too) for the client's 10 s.
+        TIMEOUT 5
+        OUTPUT_VARIABLE _o ERROR_QUIET RESULT_VARIABLE _rc
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(_rc EQUAL 0 AND _o MATCHES "^[0-9a-f]+$")
+        set(_c "${_o}")
+    endif()
+    set(${out} "${_c}" PARENT_SCOPE)
+endfunction()
+
+# The run's pool, as the environment asks for it (the service itself is asked
+# further down): 1 / auto the default socket, a path that socket, 0 / off none.
+set(_pool_mode "")
+if(DEFINED ENV{AXL_IT_POOL} AND NOT "$ENV{AXL_IT_POOL}" STREQUAL "")
+    set(_pool_mode "$ENV{AXL_IT_POOL}")
+elseif(DEFINED ENV{AXL_IT_POOL_DEFAULT} AND NOT "$ENV{AXL_IT_POOL_DEFAULT}" STREQUAL "")
+    # A preset's DEFAULT (base: auto). A preset's `environment` overrides the
+    # caller's, so the default cannot be AXL_IT_POOL itself: a caller's
+    # explicit AXL_IT_POOL=1 / socket would be silently turned into auto.
+    set(_pool_mode "$ENV{AXL_IT_POOL_DEFAULT}")
+endif()
+set(_pool_said "")   # auto, but not used: the line saying why (a check prints it)
+# 0 / off: booted, said -- the way to opt out under a preset, whose
+# AXL_IT_POOL_DEFAULT a caller cannot unset (a preset's environment wins).
+if(_pool_mode STREQUAL "0" OR _pool_mode STREQUAL "off")
+    set(_pool_said "pool: off (AXL_IT_POOL=${_pool_mode}) -- guest= tests boot")
+    set(_pool_mode "")
+endif()
+
 # ---------------------------------------------------------------------------
 # FIRST, before anything below can return(): the pool's guests as a CTest
 # resource (design §10.7). The tree binds CTEST_RESOURCE_SPEC_FILE to this
@@ -67,8 +122,32 @@ set(AXL_IT_WORKDIR "${_src}")
 # concurrent ctest reading it mid-write would fail the same way.
 # ---------------------------------------------------------------------------
 set(_spec "${_bin}/axl-resource-spec.json")
+# The spec is the SERVICE's when it answers (poolclient resource-spec --socket:
+# a class only it defines is in no classes.toml here), asked on the socket
+# this run's tests lease from -- AXL_IT_POOL's, else the default one; from
+# the tree's classes when no service answers or it predates the op. A run
+# with the pool OFF asks nothing: it would socket-activate an idle-exited
+# service, wait on a silent one, and lose its spec to a refusing one, for a
+# run that boots. A pool ASKED for (1, or a socket) passes --asked: a service
+# there that does not answer in time is then no spec, and the pool check
+# fails saying so, rather than the run quietly losing the service's classes.
+set(_spec_sock "${_default_sock}")
+set(_spec_sock_args "")
+if(_pool_said MATCHES "^pool: off")
+    set(_spec_sock "")
+elseif(NOT _pool_mode STREQUAL "" AND NOT _pool_mode STREQUAL "auto")
+    if(NOT _pool_mode STREQUAL "1")
+        set(_spec_sock "${_pool_mode}")
+    endif()
+    set(_spec_sock_args --asked)
+endif()
+if(NOT _spec_sock STREQUAL "")
+    list(APPEND _spec_sock_args --socket "${_spec_sock}")
+else()
+    set(_spec_sock_args "")
+endif()
 execute_process(
-    COMMAND [==[@Python3_EXECUTABLE@]==] -m axlpool resource-spec --tree "${_src}"
+    COMMAND [==[@Python3_EXECUTABLE@]==] -m poolclient resource-spec --tree "${_src}" ${_spec_sock_args}
     WORKING_DIRECTORY "${_src}/test/pool"
     OUTPUT_VARIABLE _spec_json
     ERROR_VARIABLE _spec_err
@@ -79,6 +158,15 @@ endif()
 string(RANDOM LENGTH 12 _spec_rnd)
 file(WRITE "${_spec}.${_spec_rnd}.tmp" "${_spec_json}")
 file(RENAME "${_spec}.${_spec_rnd}.tmp" "${_spec}")
+
+if(NOT _default_sock_rc EQUAL 0 OR _default_sock STREQUAL "")
+    # Every pooled decision below reads it: a run must not guess one.
+    string(REPLACE "'" "" _default_sock_err "${_default_sock_err}")
+    add_test(integration.bad-pool-default bash -c
+        "echo 'the default pool socket: defaults.py failed (${_default_sock_rc}): ${_default_sock_err}' >&2; exit 1")
+    set_tests_properties(integration.bad-pool-default PROPERTIES LABELS integration)
+    return()
+endif()
 
 
 if(DEFINED ENV{AXL_IT_TIMEOUT} AND NOT "$ENV{AXL_IT_TIMEOUT}" STREQUAL "")
@@ -122,7 +210,7 @@ endif()
 #
 # The grace is what that cleanup takes, measured (docs/AXL-Build-System-
 # Design.md §10.15): a pooled test the lease client must KILL after its own
-# 10 s (axlpool client.py CHILD_TERM_GRACE_S) and then release, with margin.
+# 10 s (the lease client's grace after a TERM) and then release, with margin.
 set(AXL_IT_TERM TIMEOUT_SIGNAL_NAME SIGTERM TIMEOUT_SIGNAL_GRACE_PERIOD 30)
 
 # A front end's paths must be absolute: a relative one would be created here,
@@ -191,6 +279,23 @@ elseif(IS_DIRECTORY /dev/shm)
 else()
     set(_qtmp "/tmp/axl-ct-${_tag}")
 endif()
+# THE TESTS' TMPDIR: the tree's scratch root, /tmp/axl-<6 hex of the tag>.
+# Every `mktemp -d` a test runs (270 of them, in ~200 scripts) lands in it
+# instead of in /tmp itself, so a run killed outright (SIGKILL: no trap runs)
+# leaves nothing the next run of this tree does not clear --
+# lib/ctest-tmpbase.sh owns it with the base (--scratch). SHORT: tests make
+# UNIX sockets deep inside their work dirs (a pool test's virtiofs socket is
+# 69 bytes below its mktemp dir) and sun_path holds 107, so the root adds
+# 11 bytes to /tmp, not more (an axl-it-<10 hex>/tmp root overflowed them).
+# ALWAYS /tmp, never the caller's TMPDIR: the root exists to keep those paths
+# short, and even /var/tmp (4 bytes longer) overflows by a byte -- a caller
+# who needs a different disk sets AXL_IT_QEMU_TMPDIR for the QEMU scratch.
+# Six hex can collide between trees, so the root names its tree in a marker
+# and ctest-tmpbase.sh refuses another tree's. On disk, not /dev/shm: the
+# pool tests keep snapshots of several hundred MB there.
+set(_scratch_base "/tmp")
+string(SUBSTRING "${_tag}" 0 6 _stag)
+set(_scratch "${_scratch_base}/axl-${_stag}")
 
 if(DEFINED ENV{AXL_SHELL_LAUNCHER} AND NOT "$ENV{AXL_SHELL_LAUNCHER}" STREQUAL "")
     set(_launcher "$ENV{AXL_SHELL_LAUNCHER}")
@@ -208,6 +313,7 @@ set(AXL_IT_ENV
     "AXL_TEST_TIMEOUT=${_inner}"
     "AXL_PREBUILT_MANIFEST=${_manifest}"
     "AXL_QEMU_TMPDIR=${_qtmp}"
+    "TMPDIR=${_scratch}"
     "AXL_SHELL_LAUNCHER=${_launcher}")
 if(NOT "$ENV{AXL_IT_CACHE}" STREQUAL "0")
     # AXL_IT_CACHE_DIR: a private cache (a front end's self-test seam).
@@ -287,7 +393,8 @@ if(NOT _fresh)
         return()
     endif()
 endif()
-# AXL_IT_COSTED: the integration tests the tree's CTestCostData.txt has
+# AXL_IT_COSTED: the integration tests (and the pytest ones, cmake/AxlPytest.cmake)
+# the tree's CTestCostData.txt has
 # measured. The registration gives est= as a test's COST only when it is NOT
 # here, because ctest uses its own measured average only for a test with no
 # COST property -- and for one with a COST, it also writes that COST back
@@ -317,11 +424,13 @@ if(EXISTS "${_costdata}")
         if(_l STREQUAL "---" OR NOT _l MATCHES "^[^ ]* [^ ]* ")
             break()
         endif()
-        if(_l MATCHES "^(integration\\.[^ ]+) [1-9][0-9]* ")
+        if(_l MATCHES "^((integration|pytest)\\.[^ ]+) [1-9][0-9]* ")
             list(APPEND AXL_IT_COSTED "${CMAKE_MATCH_1}")
         endif()
     endforeach()
 endif()
+set(AXL_IT_ALL "")   # every integration test; the registration appends each
+set(AXL_IT_LEASES "")   # name=class,class for each test with a leases= field
 include("${_gen}")
 
 # The temp base's fixtures. EVERY test requires integration.tmp itself (the
@@ -336,8 +445,8 @@ if(_qtmp_owned)
 else()
     set(_tb_mode "--foreign")
 endif()
-add_test(integration.tmp-setup bash "${_lib}/ctest-tmpbase.sh" setup "${_qtmp}" "${_owner}" ${_tb_mode})
-add_test(integration.tmp-cleanup bash "${_lib}/ctest-tmpbase.sh" cleanup "${_qtmp}" "${_owner}" ${_tb_mode})
+add_test(integration.tmp-setup bash "${_lib}/ctest-tmpbase.sh" setup "${_qtmp}" "${_owner}" ${_tb_mode} --scratch "${_scratch}")
+add_test(integration.tmp-cleanup bash "${_lib}/ctest-tmpbase.sh" cleanup "${_qtmp}" "${_owner}" ${_tb_mode} --scratch "${_scratch}")
 set_tests_properties(integration.tmp-setup PROPERTIES LABELS prep FIXTURES_SETUP integration.tmp)
 set_tests_properties(integration.tmp-cleanup PROPERTIES LABELS prep FIXTURES_CLEANUP integration.tmp)
 set_tests_properties(integration.prep PROPERTIES FIXTURES_REQUIRED integration.tmp)
@@ -349,8 +458,9 @@ set_tests_properties(integration.prep PROPERTIES FIXTURES_REQUIRED integration.t
 # guest when the pool decision below pools (lib/pool-or-boot.sh: a pool miss
 # runs it booted). The ratchet over all of them is the unit.counts fixture's
 # cleanup (lib/unit-ratchet.sh), summing what each wrote to TEST_COUNT_FILE;
-# it judges the one-boot wall-clock budget only over POOLED runs, whose
-# times hold no boot (pool design §6.7). Not in a stub run.
+# it judges the pooled wall-clock budget (test-axl.sh --pooled-budget) only
+# over POOLED runs, whose times hold no boot (pool design §6.7). Not in a
+# stub run.
 # ---------------------------------------------------------------------------
 if(NOT _stub_env)
     execute_process(
@@ -361,7 +471,8 @@ if(NOT _stub_env)
     string(REPLACE "\n" ";" _apps "${_apps}")
     if(NOT _apps_rc EQUAL 0 OR NOT _apps)
         add_test(unit.list-failed bash -c "echo 'test-axl.sh --list-apps failed (${_apps_rc})' >&2; exit 1")
-        set_tests_properties(unit.list-failed PROPERTIES LABELS unit)
+        # verify's unit job too: a listing that failed must fail the job.
+        set_tests_properties(unit.list-failed PROPERTIES LABELS "unit;verify:@AXL_ARCH@")
     else()
         set(_counts "${_runlogs}/unit-counts")
         # The unit runs are not run-one.sh's: no skip cache (it keys on the
@@ -403,6 +514,70 @@ if(NOT _stub_env)
         add_test(unit.ratchet bash "${_lib}/unit-ratchet.sh" "${_counts}" ${_write} ${_apps})
         set_tests_properties(unit.ratchet PROPERTIES LABELS unit FIXTURES_CLEANUP unit.counts
             SKIP_RETURN_CODE 77)
+        # THE unit-mp PASS: the MP-sensitive binaries (test-axl.sh
+        # --list-apps-mp) a SECOND time, each on a four-vCPU guest
+        # (TEST_SMP=4: the `unit_smp4` class leased, or booted -smp 4), where
+        # AxlTaskPool and axl_cpu_topology take their real AP paths instead
+        # of the no-AP fallback the one-vCPU `unit` guest only ever reaches.
+        # The binaries assert the count they were told (--cpus=4), so a run on
+        # fewer vCPUs fails. X64 only: the AARCH64 firmware publishes no MP
+        # services, so its pass would rerun the fallback. Outside the ratchet
+        # (TEST_SKIP_RATCHET, and its own counts dir): unit-mp.balance
+        # compares each binary's count with its unit.<App> count from the same
+        # run instead -- equal, or an assertion lives on one branch only. It
+        # requires unit.counts and depends on those unit.<App> tests, so
+        # unit.ratchet (which consumes their counts) runs after it.
+        if("@AXL_IT_ARCH@" STREQUAL "X64")
+            execute_process(
+                COMMAND bash "${_src}/test/integration/test-axl.sh" --list-apps-mp
+                OUTPUT_VARIABLE _mp_apps RESULT_VARIABLE _mp_rc)
+            string(STRIP "${_mp_apps}" _mp_apps)
+            string(REPLACE "\n" ";" _mp_apps "${_mp_apps}")
+            if(NOT _mp_rc EQUAL 0 OR NOT _mp_apps)
+                add_test(unit-mp.list-failed bash -c "echo 'test-axl.sh --list-apps-mp failed (${_mp_rc})' >&2; exit 1")
+                set_tests_properties(unit-mp.list-failed PROPERTIES LABELS "unit-mp;verify:@AXL_ARCH@")
+            else()
+                set(_unit_mp_apps ${_mp_apps})
+                set(_mp_counts "${_runlogs}/unit-mp-counts")
+                # AFTER every budgeted unit run: unit-mp.<App> DEPENDS on each
+                # unit.<App> and on unit.one-boot, so its four busy vCPUs never
+                # share the box with the runs the wall-clock budget (and
+                # aa64's timing checks beside them) judge -- ~10 s more x64
+                # wall time, decided 2026-11-14. DEPENDS is ordering only: a
+                # unit run that FAILED or was skipped still lets the pass run
+                # and report (a FIXTURES_REQUIRED would withhold it), and one
+                # this run did not select (`ctest -R unit-mp`) is moot. Not on
+                # unit.ratchet: that waits for unit-mp.balance (below), which
+                # waits for these -- a cycle.
+                set(_unit_runs "unit.one-boot")
+                foreach(_u IN LISTS _apps)
+                    list(APPEND _unit_runs "unit.${_u}")
+                endforeach()
+                set(_mp_after "")
+                foreach(_a IN LISTS _mp_apps)
+                    set(_umenv_${_a} "${_unit_env};TEST_APPS_ONLY=${_a};TEST_SMP=4;TEST_SKIP_RATCHET=1;TEST_COUNT_FILE=${_mp_counts}/${_a};TEST_TIMEOUT_SCALE=2")
+                    add_test("unit-mp.${_a}" bash "${_lib}/pool-or-boot.sh" --class unit_smp4 --arch @AXL_IT_ARCH@
+                        --tree "${_src}" --log "${_runlogs}/unit-pool/mp-${_a}.log"
+                        -- bash "${_src}/test/integration/test-axl.sh" --arch @AXL_IT_ARCH@)
+                    set_tests_properties("unit-mp.${_a}" PROPERTIES
+                        LABELS "unit-mp;arch:@AXL_ARCH@;verify:@AXL_ARCH@"
+                        COST 10
+                        TIMEOUT 300
+                        ${AXL_IT_TERM}
+                        ENVIRONMENT "${_umenv_${_a}}"
+                        FIXTURES_REQUIRED "integration.prep;integration.tmp;unit-mp.counts"
+                        DEPENDS "${_unit_runs}"
+                        WORKING_DIRECTORY "${_src}")
+                    list(APPEND _mp_after "unit.${_a}")
+                endforeach()
+                add_test(unit-mp.counts-reset bash -c "rm -rf \"$0\" && mkdir -p \"$0\"" "${_mp_counts}")
+                set_tests_properties(unit-mp.counts-reset PROPERTIES LABELS unit-mp FIXTURES_SETUP unit-mp.counts)
+                add_test(unit-mp.balance bash "${_lib}/unit-mp-balance.sh" "${_mp_counts}" "${_counts}" ${_mp_apps})
+                set_tests_properties(unit-mp.balance PROPERTIES LABELS unit-mp
+                    FIXTURES_CLEANUP unit-mp.counts FIXTURES_REQUIRED unit.counts
+                    DEPENDS "${_mp_after}" SKIP_RETURN_CODE 77)
+            endif()
+        endif()
         add_test(unit.inventory bash "${_src}/test/integration/test-axl.sh" --check-inventory "${_bin}")
         set_tests_properties(unit.inventory PROPERTIES LABELS unit
             FIXTURES_REQUIRED "integration.prep" WORKING_DIRECTORY "${_src}")
@@ -491,13 +666,16 @@ if(NOT _stub_env)
     # --test-load, and the prep the one-boot unit run needs waited ~60 s).
     macro(_axl_gate name kind)
         add_test("gate.${name}" nice -n 15 ${ARGN})
-        set_tests_properties("gate.${name}" PROPERTIES
-            LABELS "gate;check" TIMEOUT 1800 WORKING_DIRECTORY "${_src}"
-            DEPENDS integration.prep)
+        # verify:gates / verify:imggates: verify.sh's two gate jobs. One
+        # LABELS call: in ctest's script mode a second one ADDS to the first.
         if("${kind}" STREQUAL "artifact")
             set_tests_properties("gate.${name}" PROPERTIES
-                LABELS "gate;check;artifact" FIXTURES_REQUIRED integration.prep)
+                LABELS "gate;check;artifact;verify:imggates" FIXTURES_REQUIRED integration.prep)
+        else()
+            set_tests_properties("gate.${name}" PROPERTIES LABELS "gate;check;verify:gates")
         endif()
+        set_tests_properties("gate.${name}" PROPERTIES
+            TIMEOUT 1800 WORKING_DIRECTORY "${_src}" DEPENDS integration.prep)
         list(APPEND _gates_registered "${name}")
     endmacro()
 
@@ -508,6 +686,9 @@ if(NOT _stub_env)
         --tree "${_bin}" --binutils-prefix "${_bu}")
     _axl_gate(check-libc-overlap artifact "${_py}" "${_src}/scripts/check-libc-overlap.py"
         --arch "@AXL_ARCH@" --tree "${_bin}")
+    # A loader that never called axl_driver_support_packed() carries no LZMA.
+    _axl_gate(check-pack-optin artifact "${_src}/scripts/check-pack-optin.sh"
+        --tree "${_bin}" --binutils-prefix "${_bu}")
     _axl_gate(check-nx-compat artifact "${_py}" "${_src}/scripts/check-pe-nx.py"
         "${_bin}/cpu-topology-selftest.efi" "${_bin}/SmbusHcShim.efi"
         "${_bin}/build/axl-pack-stub-app-empty.efi" "${_bin}/build/axl-pack-stub-drv-empty.efi"
@@ -555,7 +736,8 @@ if(NOT _stub_env)
         foreach(_g ascii:check-output-ascii docs:check-doc-coverage dogfood nul
                 test-registered json-dialect flag-parity toolchain-conf uefi-scope
                 log-levels awk-portability devkit-conf tool-version tool-docs
-                asset-names tools-sidecars no-inner-map-refresh test-est)
+                asset-names tools-sidecars no-inner-map-refresh test-est exit-trap
+                pipefail-sigpipe py-shebang)
             string(REPLACE ":" ";" _g "${_g}")
             list(GET _g 0 _name)
             list(LENGTH _g _n)
@@ -571,6 +753,13 @@ if(NOT _stub_env)
         # a configured tree is enough, so lint, not artifact.
         _axl_gate(check-test-inputs lint "${_py}" "${_src}/scripts/check-test-inputs.py"
             --tree "${_bin}")
+        # Every UEFI type the shipped code uses is one the manifest generates.
+        # Spec-independent (the spec HTML is not in git); it ran only from the
+        # long-dead scripts/build.sh until this gate.
+        _axl_gate(check-uefi-manifest lint "${_py}" "${_src}/scripts/generate-uefi-headers.py"
+            --check "${_src}/src" "${_src}/include/axl" "${_src}/tools" "${_src}/sdk/examples"
+            --manifest "${_src}/scripts/uefi-manifest.json5"
+            --extra-header "${_src}/include/uefi/axl-uefi-extra.h")
         _axl_gate(check-tautology lint "${_src}/scripts/check-tautology.sh")
         _axl_gate(check-version lint "${_src}/scripts/check-version.sh")
         _axl_gate(check-fuzz-link lint "${_src}/scripts/check-fuzz-link.sh")
@@ -585,14 +774,14 @@ endif()
 
 if(NOT _stub_env AND "@AXL_IT_ARCH@" STREQUAL "X64")
     add_test(gate.lint nice -n 15 "${_src}/scripts/lint.sh")
-    set_tests_properties(gate.lint PROPERTIES LABELS "gate;lint" TIMEOUT 1800
+    set_tests_properties(gate.lint PROPERTIES LABELS "gate;lint;verify:lint" TIMEOUT 1800
         WORKING_DIRECTORY "${_src}")
     add_test(gate.docs nice -n 15 "${_src}/scripts/build-docs.sh")
-    set_tests_properties(gate.docs PROPERTIES LABELS "gate;docs" TIMEOUT 1800
+    set_tests_properties(gate.docs PROPERTIES LABELS "gate;docs;verify:docs" TIMEOUT 1800
         WORKING_DIRECTORY "${_src}")
     file(MAKE_DIRECTORY "${_bin}/qloop-logs")
     add_test(gate.qloop "${_src}/scripts/qloop-verdict.sh" --dir "${_bin}/qloop-logs")
-    set_tests_properties(gate.qloop PROPERTIES LABELS "gate;qloop" RUN_SERIAL ON
+    set_tests_properties(gate.qloop PROPERTIES LABELS "gate;qloop;verify:qloop" RUN_SERIAL ON
         SKIP_RETURN_CODE 3 TIMEOUT 600 WORKING_DIRECTORY "${_src}")
     set(_qloop_registered 1)   # pooled below, as the unit binaries are
 endif()
@@ -618,30 +807,11 @@ endif()
 if(NOT DEFINED _unit_apps)
     set(_unit_apps "")   # a stub run registers no unit binaries
 endif()
-set(_pool_mode "")
-if(DEFINED ENV{AXL_IT_POOL} AND NOT "$ENV{AXL_IT_POOL}" STREQUAL "")
-    set(_pool_mode "$ENV{AXL_IT_POOL}")
-elseif(DEFINED ENV{AXL_IT_POOL_DEFAULT} AND NOT "$ENV{AXL_IT_POOL_DEFAULT}" STREQUAL "")
-    # A preset's DEFAULT (base: auto). A preset's `environment` overrides the
-    # caller's, so the default cannot be AXL_IT_POOL itself: a caller's
-    # explicit AXL_IT_POOL=1 / socket would be silently turned into auto.
-    set(_pool_mode "$ENV{AXL_IT_POOL_DEFAULT}")
-endif()
-set(_pool_said "")   # auto, but not used: the line saying why (a check prints it)
-# 0 / off: booted, said -- the way to opt out under a preset, whose
-# AXL_IT_POOL_DEFAULT a caller cannot unset (a preset's environment wins).
-if(_pool_mode STREQUAL "0" OR _pool_mode STREQUAL "off")
-    set(_pool_said "pool: off (AXL_IT_POOL=${_pool_mode}) -- guest= tests boot")
-    set(_pool_mode "")
+if(NOT DEFINED _unit_mp_apps)
+    set(_unit_mp_apps "")   # nor the unit-mp pass (nor on AARCH64)
 endif()
 if(_pool_mode STREQUAL "1" OR _pool_mode STREQUAL "auto")
-    if(DEFINED ENV{XDG_RUNTIME_DIR} AND NOT "$ENV{XDG_RUNTIME_DIR}" STREQUAL "")
-        set(_rt "$ENV{XDG_RUNTIME_DIR}")
-    else()
-        execute_process(COMMAND id -u OUTPUT_VARIABLE _uid OUTPUT_STRIP_TRAILING_WHITESPACE)
-        set(_rt "/run/user/${_uid}")
-    endif()
-    set(_sock "${_rt}/axlpool/pool.sock")
+    set(_sock "${_default_sock}")
     if(_pool_mode STREQUAL "auto")
         # The SERVICE must answer and serve this arch -- the runner's own
         # decision, by the same check. A socket that accepts is not enough:
@@ -651,8 +821,11 @@ if(_pool_mode STREQUAL "1" OR _pool_mode STREQUAL "auto")
             set(_pool_mode "")   # no service here: nothing pooled
             # ...said on a CI runner (CI is set by GitHub Actions and most CI
             # systems): a hosted runner's log must state that everything
-            # booted. A developer's host with no service says nothing.
-            if(DEFINED ENV{CI} AND NOT "$ENV{CI}" STREQUAL "")
+            # booted; and when auto was ASKED for by name (AXL_IT_POOL=auto,
+            # as run-integration.sh hands it), whose report prints what this
+            # check says. A bare ctest on a host with no service (a preset's
+            # AXL_IT_POOL_DEFAULT) says nothing.
+            if((DEFINED ENV{CI} AND NOT "$ENV{CI}" STREQUAL "") OR "$ENV{AXL_IT_POOL}" STREQUAL "auto")
                 set(_pool_said "pool: none (no service at ${_sock}) -- guest= tests boot")
             endif()
         else()
@@ -683,10 +856,27 @@ if(_pool_mode STREQUAL "auto")
     if(NOT _spec_rc EQUAL 0)
         # No resource spec, so no guest slot to take: everything boots.
         string(REPLACE "'" "" _spec_err "${_spec_err}")
-        set(_pool_said "pool: unavailable (no resource spec: axlpool resource-spec failed (${_spec_rc}): ${_spec_err}) -- guest= tests boot")
+        set(_pool_said "pool: unavailable (no resource spec: poolclient resource-spec failed (${_spec_rc}): ${_spec_err}) -- guest= tests boot")
         set(_pool_mode "")
     endif()
 endif()
+# AXL_IT_POOL_SOCK: the RUN's pool, told to every integration test -- the
+# socket the guest= tests lease from, or set and EMPTY when this run is not
+# pooled (unset means a test runs outside ctest). For a test that leases for
+# itself (test-observed-images.sh): it took the user service's default socket,
+# so a run against another pool leased from the wrong one, and a booted run
+# leased at all. Set here, not in AXL_IT_ENV, because the pool is resolved
+# only now. In a CTestTestfile a second set_tests_properties ENVIRONMENT
+# ADDS to what the registration set (ctest's own parser appends list
+# properties; test-ctest-pool-resource.sh's exact environment checks would
+# catch a ctest that replaced), so this names only the new variable.
+set(_it_pool_sock "")
+if(NOT _pool_mode STREQUAL "")
+    set(_it_pool_sock "${_sock}")
+endif()
+foreach(_t IN LISTS AXL_IT_ALL)
+    set_tests_properties("${_t}" PROPERTIES ENVIRONMENT "AXL_IT_POOL_SOCK=${_it_pool_sock}")
+endforeach()
 if(NOT _pool_said STREQUAL "")
     # Said by a check that PASSES (auto was not asked for, only defaulted to),
     # and that every guest= test REQUIRES -- so a run that selects any of them
@@ -701,9 +891,21 @@ if(NOT _pool_said STREQUAL "")
         set_tests_properties("${_gname}" PROPERTIES
             FIXTURES_REQUIRED "integration.prep;integration.tmp;integration.pool")
     endforeach()
+    # ...and a test that leases for itself (leases=): it is not pooled either,
+    # and a run selecting only it should still print why. (A second
+    # FIXTURES_REQUIRED adds to the registration's, as below.)
+    foreach(_l IN LISTS AXL_IT_LEASES)
+        string(FIND "${_l}" "=" _eq REVERSE)
+        string(SUBSTRING "${_l}" 0 ${_eq} _lname)
+        set_tests_properties("${_lname}" PROPERTIES FIXTURES_REQUIRED "integration.pool")
+    endforeach()
     foreach(_a IN LISTS _unit_apps)
         set_tests_properties("unit.${_a}" PROPERTIES
             FIXTURES_REQUIRED "integration.prep;integration.tmp;unit.counts;integration.pool")
+    endforeach()
+    foreach(_a IN LISTS _unit_mp_apps)
+        set_tests_properties("unit-mp.${_a}" PROPERTIES
+            FIXTURES_REQUIRED "integration.prep;integration.tmp;unit-mp.counts;integration.pool")
     endforeach()
 endif()
 if(NOT _pool_mode STREQUAL "")
@@ -713,12 +915,12 @@ if(NOT _pool_mode STREQUAL "")
     else()
         string(REPLACE "'" "" _spec_err "${_spec_err}")
         add_test(integration.pool bash -c
-            "echo 'AXL_IT_POOL, but no resource spec: axlpool resource-spec failed (${_spec_rc}): ${_spec_err}' >&2; exit 1")
+            "echo 'AXL_IT_POOL, but no resource spec: poolclient resource-spec failed (${_spec_rc}): ${_spec_err}' >&2; exit 1")
     endif()
     set_tests_properties(integration.pool PROPERTIES LABELS prep FIXTURES_SETUP integration.pool)
     # The CODE the service runs, asked ONCE per run, here (a ctest reads this
     # file once): a pooled test's skip-cache key holds it (lib/test-cache.sh),
-    # and each lease is held to it (lib/pool-or-boot.sh, `axlpool run
+    # and each lease is held to it (lib/pool-or-boot.sh, `axlvmpool lease
     # --expect-code`), so a service restarted with other code mid-run misses
     # and boots rather than letting a key name code a test did not run on.
     # No answer -- no service yet, or one older than the identity -- is EMPTY,
@@ -726,35 +928,110 @@ if(NOT _pool_mode STREQUAL "")
     # key, and every pooled test runs.
     set(_pool_code "")
     if(_spec_rc EQUAL 0)
-        execute_process(
-            COMMAND [==[@Python3_EXECUTABLE@]==] -m axlpool code --socket "${_sock}"
-            WORKING_DIRECTORY "${_proj}/test/pool"
-            OUTPUT_VARIABLE _pool_code_out ERROR_QUIET RESULT_VARIABLE _pool_code_rc
-            OUTPUT_STRIP_TRAILING_WHITESPACE)
-        if(_pool_code_rc EQUAL 0 AND _pool_code_out MATCHES "^[0-9a-f]+$")
-            set(_pool_code "${_pool_code_out}")
-        endif()
+        axl_pool_code(_pool_code "${_sock}")
     endif()
+    # The MACHINE each class is for this run (`class-keys`: firmware, Shell,
+    # launcher, QEMU -- none in the tree), for a pooled test's skip-cache key
+    # (lib/test-cache.sh). Asked by a fixture AFTER integration.prep, which
+    # rebuilds the agent a class key covers -- asked here, at load, it named
+    # the previous run's machine. Its file is in the run's scratch, emptied
+    # at every run's start (integration.tmp); no answer is said, and leaves
+    # no file: every pooled test then runs uncached.
+    set(_pool_keys "${_scratch}/pool-class-keys")
+    add_test(integration.pool-keys bash "${_lib}/pool-keys.sh" "${_sock}" @AXL_IT_ARCH@ "${_proj}"
+        "${_pool_keys}")
+    # TIMEOUT: a backstop past pool-keys.sh's own bounded wait (300 s), so
+    # its said "no class keys" is what a stalled service gets, not a FAILED
+    # fixture withholding every pooled test.
+    set_tests_properties(integration.pool-keys PROPERTIES LABELS prep TIMEOUT 400
+        FIXTURES_SETUP integration.pool-keys
+        FIXTURES_REQUIRED "integration.prep;integration.tmp;integration.pool")
+    # A guest= test whose class this run's pool does not serve -- no
+    # guest_<class>_<arch> in the spec it gave (a class only axlvmpool.toml
+    # defines, on axlpool: the off-network sshd boots, P6 slice 5) -- would
+    # never get a slot (ctest: "Not Run, insufficient resources"). It boots
+    # instead, as with no pool, and the run SAYS so, naming each test and its
+    # class (integration.pool-unserved): a mistyped class must not boot in
+    # silence (and fails the lint first). Only for a spec the pool GAVE: no
+    # spec at all is the pool check's failure (it refuses, loudly), never
+    # "every class unserved". The pool check stays required, so it runs and
+    # shows either way.
+    set(_unserved "")
     foreach(_g IN LISTS AXL_IT_GUEST)
         string(FIND "${_g}" "=" _eq REVERSE)
         string(SUBSTRING "${_g}" 0 ${_eq} _gname)
         math(EXPR _eq "${_eq} + 1")
         string(SUBSTRING "${_g}" ${_eq} -1 _gclass)
+        string(FIND "${_spec_json}" "\"guest_${_gclass}_@AXL_ARCH@\"" _served)
+        if(_spec_rc EQUAL 0 AND _served EQUAL -1)
+            string(REGEX REPLACE "^integration\\." "" _gshort "${_gname}")
+            string(APPEND _unserved " ${_gshort} (${_gclass})")
+            set_tests_properties("${_gname}" PROPERTIES
+                FIXTURES_REQUIRED "integration.prep;integration.tmp;integration.pool;integration.pool-unserved")
+            continue()
+        endif()
         set_tests_properties("${_gname}" PROPERTIES
             RESOURCE_GROUPS "guest_${_gclass}_@AXL_ARCH@:1"
-            ENVIRONMENT "${AXL_IT_ENV};AXL_ONE_POOL_SOCK=${_sock};AXL_POOL_CODE_ID=${_pool_code}"
-            FIXTURES_REQUIRED "integration.prep;integration.tmp;integration.pool")
+            ENVIRONMENT "${AXL_IT_ENV};AXL_ONE_POOL_SOCK=${_sock};AXL_POOL_CODE_ID=${_pool_code};AXL_POOL_CLASS_KEYS=${_pool_keys}"
+            FIXTURES_REQUIRED "integration.prep;integration.tmp;integration.pool;integration.pool-keys")
+    endforeach()
+    if(NOT _unserved STREQUAL "")
+        # As _pool_said: no quote to end the echo's, no list separator.
+        string(REPLACE "'" "" _unserved "${_unserved}")
+        string(REPLACE ";" "," _unserved "${_unserved}")
+        add_test(integration.pool-unserved bash -c
+            "echo 'pool: classes this pool does not serve, so booted:${_unserved}'")
+        set_tests_properties(integration.pool-unserved PROPERTIES LABELS prep
+            FIXTURES_SETUP integration.pool-unserved)
+    endif()
+    # A guest=none test that leases for itself (leases=a,b): one slot of each
+    # class, held for the whole test (it may hold them in turn, but ctest
+    # cannot know when), the pool check, and the code identity its pooled
+    # skip-cache key needs (lib/run-one.sh keys it as pooled: test_runs_pooled
+    # in lib/discover.sh). Its own environment already has AXL_IT_ENV and
+    # AXL_IT_POOL_SOCK, and a second ENVIRONMENT here adds to it.
+    foreach(_l IN LISTS AXL_IT_LEASES)
+        string(FIND "${_l}" "=" _eq REVERSE)
+        string(SUBSTRING "${_l}" 0 ${_eq} _lname)
+        math(EXPR _eq "${_eq} + 1")
+        string(SUBSTRING "${_l}" ${_eq} -1 _lclasses)
+        string(REPLACE "," ";" _lclasses "${_lclasses}")
+        set(_lgroup "")
+        foreach(_c IN LISTS _lclasses)
+            list(APPEND _lgroup "guest_${_c}_@AXL_ARCH@:1")
+        endforeach()
+        string(REPLACE ";" "," _lgroup "${_lgroup}")
+        set_tests_properties("${_lname}" PROPERTIES
+            RESOURCE_GROUPS "${_lgroup}"
+            ENVIRONMENT "AXL_POOL_CODE_ID=${_pool_code};AXL_POOL_CLASS_KEYS=${_pool_keys}"
+            FIXTURES_REQUIRED "integration.pool;integration.pool-keys")
     endforeach()
     # The unit binaries, one leased `unit` guest each (test/pool/classes.toml).
     # TIMEOUT doubled: a pool MISS runs the binary booted after the attempt,
     # in the same test (lib/pool-or-boot.sh), and the booted run alone is
     # what 300 s was sized for.
+    # Pooled, verify.sh's unit job (label verify:<arch>) is the per-binary
+    # tests and the inventory; see VERIFY'S UNIT JOB below for the other case.
+    # (LABELS here ADDS to the registration's: ctest script mode appends.)
+    if(_unit_apps)
+        set_tests_properties(unit.inventory PROPERTIES LABELS "verify:@AXL_ARCH@")
+        set(_units_pooled 1)
+    endif()
     foreach(_a IN LISTS _unit_apps)
         set_tests_properties("unit.${_a}" PROPERTIES
+            LABELS "verify:@AXL_ARCH@"
             ENVIRONMENT "${_uenv_${_a}};AXL_ONE_POOL_SOCK=${_sock}"
             RESOURCE_GROUPS "guest_unit_@AXL_ARCH@:1"
             TIMEOUT 600
             FIXTURES_REQUIRED "integration.prep;integration.tmp;unit.counts;integration.pool")
+    endforeach()
+    # ...and the unit-mp pass, one leased `unit_smp4` guest each, likewise.
+    foreach(_a IN LISTS _unit_mp_apps)
+        set_tests_properties("unit-mp.${_a}" PROPERTIES
+            ENVIRONMENT "${_umenv_${_a}};AXL_ONE_POOL_SOCK=${_sock}"
+            RESOURCE_GROUPS "guest_unit_smp4_@AXL_ARCH@:1"
+            TIMEOUT 600
+            FIXTURES_REQUIRED "integration.prep;integration.tmp;unit-mp.counts;integration.pool")
     endforeach()
     # The quiet slot on a leased `unit` guest (scripts/qloop-verdict.sh, pool
     # design §6.7 step 5): one slot, the socket, the pool check. TIMEOUT 780:
@@ -768,4 +1045,25 @@ if(NOT _pool_mode STREQUAL "")
             RESOURCE_GROUPS "guest_unit_@AXL_ARCH@:1"
             FIXTURES_REQUIRED "integration.pool")
     endif()
+endif()
+
+# VERIFY'S UNIT JOB (docs/AXL-Test-Phase2-Design.md §4.2.2): not pooled, it
+# is the one boot -- the registration's decision, stated as verify:<arch>,
+# which verify.sh selects by (the unit-mp pass carries it either way).
+if(_unit_apps AND NOT DEFINED _units_pooled)
+    set_tests_properties(unit.one-boot PROPERTIES LABELS "verify:@AXL_ARCH@")
+endif()
+
+# ---------------------------------------------------------------------------
+# The integration tests written in Python (test/integration/py, axltest):
+# registered by cmake/AxlPytest.cmake from what was resolved above -- the
+# pool (_pool_mode, _sock, _pool_said), the test limit, the log directories,
+# AXL_IT_COSTED. A stub run (AXL_IT_DIR) registers only its stubs -- and the
+# pytest root it names in AXL_PYTEST_DIR, if any (a gate's own test).
+# ---------------------------------------------------------------------------
+if(NOT _stub_env OR (DEFINED ENV{AXL_PYTEST_DIR} AND NOT "$ENV{AXL_PYTEST_DIR}" STREQUAL ""))
+    set(_axl_it_arch @AXL_IT_ARCH@)
+    set(_axl_arch @AXL_ARCH@)
+    set(_axl_python [==[@Python3_EXECUTABLE@]==])
+    include("${_src}/cmake/AxlPytest.cmake")
 endif()

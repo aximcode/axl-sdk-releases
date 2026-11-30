@@ -1,7 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=63 local-only=0 guest=none
-# guest=none: not converted yet (pool design §6.7 step 8 item 6): it reads
-#   the boot disk's FAT image back with mtools.
+# test-meta: arch=x64 needs= est=63 local-only=0 guest=standard
 # test-webdav-fs-qemu.sh -- axl_http_server_serve_fs end to end, part 1: the verbs.
 #
 # The boot, the staging and the helpers are lib/webdav-fs-lib.sh, whose
@@ -30,7 +28,7 @@ b=$(body /dav/hello.txt)
 
 # 2) PROPFIND the collection lists the file.
 r=$(curl "${C[@]}" -X PROPFIND -H "Depth: 1" "${BASE}/dav/" 2>/dev/null || true)
-echo "$r" | grep -q "hello.txt" && pass "PROPFIND /dav/ lists hello.txt" \
+grep -q "hello.txt" <<< "$r" && pass "PROPFIND /dav/ lists hello.txt" \
     || fail "PROPFIND /dav/ missing hello.txt"
 
 # 3) MKCOL a subdirectory.
@@ -224,7 +222,7 @@ put /dav/lv.txt "lv"
 c=$(code MOVE /dav/lv.txt -H "Destination: ${BASE}/dav/lockcol" -H "Overwrite: T")
 b=$(body /dav/lockcol)
 r=$(curl "${C[@]}" -X PROPFIND -H "Depth: 1" "${BASE}/dav/" 2>/dev/null || true)
-aside=$(grep -oE '/dav/~AXL[0-9A-F]{4}\.TMP/' <<< "$r" | head -1 || true)
+aside=$(grep -oE '/dav/~AXL[0-9A-F]{4}\.TMP/' <<< "$r" | sed -n 1p || true)
 ro=$(body "${aside}ro.txt")
 [[ "$c" == 204 && "$b" == "lv" && -n "$aside" && "$ro" == "locked" ]] \
     && pass "a destination that cannot be removed whole: 204, the leftover ${aside} kept" \
@@ -276,7 +274,7 @@ read -r rc c < <(ka_code -X OPTIONS "${BASE}/dav/")
 # two lines -> RED. (This is the regression guard for the HEAD path.)
 hdr=$(curl -s -I --max-time 8 "${BASE}/dav/ka.txt" 2>/dev/null || true)
 n=$(printf '%s' "$hdr" | grep -ci '^Content-Length:' || true)
-cl=$(printf '%s' "$hdr" | grep -i '^Content-Length:' | head -1 | tr -d '\r' | awk '{print $2}')
+cl=$(grep -m1 -i '^Content-Length:' <<< "$hdr" | tr -d '\r' | awk '{print $2}')
 [[ "$n" == 1 && -n "$cl" && "$cl" != 0 ]] \
     && pass "HEAD: single Content-Length=$cl (no duplicate, no zero-override)" \
     || fail "HEAD Content-Length wrong (count=$n value=${cl:-none} — duplicate or zero?)"

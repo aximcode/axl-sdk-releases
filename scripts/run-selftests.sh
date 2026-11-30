@@ -14,8 +14,9 @@
 # and that a kill of either, or of a test booting in the foreground, takes the
 # guest with it; and the gate runners' scoping flags (verify.sh --apps,
 # run-integration.sh --for) -- that each NARROWS what runs and ANNOUNCES that
-# it did -- and the lint gate's refusal to be scoped. Assertions nothing else
-# makes.
+# it did -- and the lint gate's refusal to be scoped; and that sabotage.sh
+# notices an undetected sabotage and leaves no stale Python bytecode on either
+# side of one. Assertions nothing else makes.
 #
 # COST. ~265 s wall for ~355 s of work, scheduled (2026-11-08; ~350 s when it
 # ran serially, 444 s in CI). Each verdict prints its file's time, and the
@@ -394,7 +395,7 @@ else
     fail "left behind: $stray_q qemu process(es), $stray_t temp tree(s)"
     while read -r _k _v _; do
         if [[ "$_k" == pid ]]; then ps -o pid=,args= -p "$_v" 2>/dev/null | cut -c1-160; else echo "$_v"; fi
-    done <<< "$new_strays" | sed 's/^/      /' | head -8
+    done <<< "$new_strays" | sed 's/^/      /' | sed -n '1,8p'
 fi
 
 echo ""

@@ -12,7 +12,9 @@ while CI killed at 240 s (test-ssh-hostile-qemu.sh, est=250).
 
 Two halves, both of which must hold:
 
-  1. EVERY SELECTED TEST'S est= FITS ITS LIMIT. The bar is est itself, not a
+  1. EVERY SELECTED TEST'S est= FITS ITS LIMIT -- a bash test's from its
+     test-meta header, a pytest test's (cmake/AxlPytest.cmake: its est()
+     marker, a bundle's sum) from the AXL_PYTEST_EST its registration sets. The bar is est itself, not a
      multiple of it: est is set from a POOLED run, x1.3 + 2 for headroom, so
      the pool is already inside the number. An est that is not a number cannot
      be said to fit. It grades what a test DECLARES, not what it takes; an est
@@ -28,6 +30,17 @@ Two halves, both of which must hold:
      environment wins over the caller's, and every test has a TIMEOUT, which
      ctest's --timeout does not touch.)
 
+  3. WHAT CI MEASURED, against both (what half 1 cannot see), as WARNINGS.
+     release-suite.sh keeps ctest's cost data across CI checkouts
+     (`ctest-cost-x64-ci.txt`, docs/AXL-CI-Release-Speed-Design.md §15.4).
+     A test whose measured average exceeds its limit, or takes over twice
+     its est= (and DRIFT_FLOOR_S or more), is named with both figures: its est
+     misorders a hosted run and hides it from half 1. Never a failure: ctest
+     records a cost only on a PASS (a run CI killed never reaches the store),
+     a retried pass records both attempts as one, and the figure is a mean
+     over every run -- so it cannot say "CI kills this", only "look at
+     this". verify names a gate that warned on its gates row. No store is
+     said ("not measured"), never read as no drift.
 An empty answer is not a pass: a selection CTest could not list, or listed as
 empty, graded nothing, and a workflow that runs no suite shows nothing about
 the limit. Each is a FAILURE, named.
@@ -40,7 +53,11 @@ Environment (for the gate's own tests):
   AXL_RELEASE_SUITE    the release-suite script to read
   AXL_EST_IT_DIR       a stub test directory, handed to CTest as AXL_IT_DIR
                        (an AXL_IT_DIR already exported is ignored)
+  AXL_EST_PYTEST_DIR   a stub pytest root, handed to CTest as AXL_PYTEST_DIR
+                       (an AXL_PYTEST_DIR already exported is ignored)
   AXL_EST_BUILD_DIR    the tree to list (default build/x64-debug)
+  AXL_EST_COST_FILE    the cost store to read (default
+                       ${AXL_CI_COST_DIR:-${XDG_CACHE_HOME:-~/.cache}/axl-ci}/ctest-cost-x64-ci.txt)
 
 Usage: scripts/check-test-est.py   (run from anywhere)
 """
@@ -58,6 +75,42 @@ from typing import cast
 PRESET = "x64-ci"
 CONFIGURE_PRESET = "x64-debug"
 TIMEOUT_VAR = "AXL_TEST_TIMEOUT"
+# A pytest test (cmake/AxlPytest.cmake) carries its est -- its est() marker,
+# or a bundle's tests' sum -- here, where a bash test's is its test-meta est=.
+PYTEST_EST_VAR = "AXL_PYTEST_EST"
+PYTEST_PREFIX = "pytest."
+# Tests that ARE a broken registration: graded nothing, so the gate fails.
+BROKEN = ("integration.bad-timeout", "integration.discovery-failed", "pytest.discovery-failed",
+          "pytest.unavailable")
+# Below this, twice an est is noise (a 3 s est taking 7 s orders nothing).
+DRIFT_FLOOR_S = 20.0
+
+
+def cost_store() -> Path:
+    """The CI suite's cost data, as release-suite.sh keeps it."""
+    explicit = os.environ.get("AXL_EST_COST_FILE")
+    if explicit:
+        return Path(explicit)
+    # As release-suite.sh's cost_store() finds it.
+    cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    base = os.environ.get("AXL_CI_COST_DIR") or str(Path(cache) / "axl-ci")
+    return Path(base) / f"ctest-cost-{PRESET}.txt"
+
+
+def measured_times(path: Path) -> dict[str, tuple[int, float]]:
+    """NAME -> (runs, average seconds), read as ctest reads the file: it stops
+    at the first line with fewer than three fields (the `---` before its
+    failed-test list)."""
+    out: dict[str, tuple[int, float]] = {}
+    for line in path.read_text(errors="replace").splitlines():
+        f = line.split()
+        if len(f) < 3:
+            break
+        try:
+            out[f[0]] = (int(f[1]), float(f[2]))
+        except ValueError:
+            continue
+    return out
 
 
 def fail(msg: str) -> int:
@@ -103,9 +156,11 @@ def ctest_listing(repo: Path, build_dir: Path) -> tuple[list[dict[str, object]] 
                       f"reconfigure it (scripts/axl-build.sh), then re-run")
     # Only a stub directory the CALLER names for this gate is registered: an
     # AXL_IT_DIR left exported in a shell would grade stubs and read clean.
-    env = {k: v for k, v in os.environ.items() if k != "AXL_IT_DIR"}
+    env = {k: v for k, v in os.environ.items() if k not in ("AXL_IT_DIR", "AXL_PYTEST_DIR")}
     if os.environ.get("AXL_EST_IT_DIR"):
         env["AXL_IT_DIR"] = os.environ["AXL_EST_IT_DIR"]
+    if os.environ.get("AXL_EST_PYTEST_DIR"):
+        env["AXL_PYTEST_DIR"] = os.environ["AXL_EST_PYTEST_DIR"]
     res = subprocess.run(
         [ctest, "--preset", PRESET, "--test-dir", str(build_dir),
          "--show-only=json-v1", "--output-junit", os.devnull],
@@ -143,13 +198,18 @@ def prop(test: dict[str, object], name: str) -> object:
     return None
 
 
+def env_value(test: dict[str, object], var: str) -> str | None:
+    """@var's value in the test's ENVIRONMENT, or None."""
+    for e in as_list(prop(test, "ENVIRONMENT")) or []:
+        if isinstance(e, str) and e.startswith(f"{var}="):
+            return e.split("=", 1)[1]
+    return None
+
+
 def inner_limit(test: dict[str, object]) -> int | None:
     """The limit the test itself runs under (its AXL_TEST_TIMEOUT)."""
-    for e in as_list(prop(test, "ENVIRONMENT")) or []:
-        if isinstance(e, str) and e.startswith(f"{TIMEOUT_VAR}="):
-            val = e.split("=", 1)[1]
-            return int(val) if val.isdigit() else None
-    return None
+    val = env_value(test, TIMEOUT_VAR)
+    return int(val) if val is not None and val.isdigit() else None
 
 
 def declared_ests(repo: Path, scripts: list[Path]) -> dict[Path, str]:
@@ -272,14 +332,20 @@ def main() -> int:
     if tests is None:
         return fail(why)
     broken = [str(t.get("name")) for t in tests
-              if t.get("name") in ("integration.bad-timeout", "integration.discovery-failed")]
+              if t.get("name") in BROKEN]
     if broken:
         return fail(f"the registration itself is broken: {', '.join(broken)} -- run "
                     f"`ctest --preset {PRESET} -R '{broken[0]}' -V` for why")
 
     selected: list[tuple[str, Path, int | None]] = []
+    py_ests: dict[str, str] = {}
     for t in tests:
         if "integration" not in (as_list(prop(t, "LABELS")) or []):
+            continue
+        name = str(t.get("name"))
+        if name.startswith(PYTEST_PREFIX):
+            py_ests[name] = env_value(t, PYTEST_EST_VAR) or ""
+            selected.append((name, Path(name), inner_limit(t)))
             continue
         cmd = as_list(t.get("command")) or []
         script = cmd[-1] if cmd else None
@@ -290,20 +356,32 @@ def main() -> int:
         return fail(f"the {PRESET} selection is EMPTY, so nothing was graded")
 
     try:
-        ests = declared_ests(repo, [s for _, s, _ in selected])
+        ests = declared_ests(repo, [s for n, s, _ in selected if n not in py_ests])
     except RuntimeError as exc:
         return fail(str(exc))
 
+    store = cost_store()
+    times = measured_times(store) if store.is_file() else None
+    drift: list[str] = []
+    measured = 0
     offenders: list[str] = []
     limits: set[int] = set()
     largest = (-1, "")
     for name, script, limit in selected:
-        base = script.name
+        base = name if name in py_ests else script.name
         if limit is None:
             offenders.append(f"{base}: CTest gives it no {TIMEOUT_VAR} ({name})")
             continue
         limits.add(limit)
-        est = ests.get(script, "")
+        est = py_ests[name] if name in py_ests else ests.get(script, "")
+        got = times.get(name) if times is not None else None
+        if got is not None:
+            measured += 1
+            runs, avg = got
+            if avg > limit:
+                drift.append(f"{base}: measured {avg:.1f}s > its {limit}s limit over {runs} run(s)")
+            elif est.isdigit() and avg >= DRIFT_FLOOR_S and avg > 2 * int(est):
+                drift.append(f"{base}: est={est}s, measured {avg:.1f}s over {runs} run(s)")
         if not est.isdigit():
             offenders.append(f"{base}: est={est} is not a number")
         elif int(est) > limit:
@@ -328,6 +406,17 @@ def main() -> int:
     if status == 0:
         print(f"check-test-est: clean -- {len(selected)} test(s) ({PRESET}) fit the {lim} per-test "
               f"limit; largest est={largest[0]}s ({largest[1]}); {runs} workflow invocation(s) take it")
+    if times is None:
+        print(f"check-test-est: est drift: not measured -- no cost store at {store}")
+    elif drift:
+        print(f"check-test-est: WARN -- {len(drift)} test(s) measured past their est= or limit ({store}):")
+        for d in drift:
+            print(f"    {d}")
+        print("  Correct each est (pooled time x1.3 + 2); one past its limit needs a split, "
+              "or its retries looked at.")
+    else:
+        print(f"check-test-est: est drift: none -- {measured} of {len(selected)} selected test(s) "
+              f"measured ({store})")
     return status
 
 

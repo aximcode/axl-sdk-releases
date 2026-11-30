@@ -52,7 +52,7 @@ fi
 OUT_DIR=$(mktemp -d)
 # test_setup's own EXIT trap (test_cleanup) reaps the guest and TEST_TMPDIR;
 # replacing it rather than chaining left a /dev/shm/axl-ctest.* per run.
-trap "test_cleanup; rm -rf '$OUT_DIR'" EXIT
+axl_trap_exit "test_cleanup; rm -rf '$OUT_DIR'"
 
 # axl-cc --service writes outputs to CWD with fixed names
 # (NAME.efi + NAME-dxe.efi); cd into the temp dir so they land there.

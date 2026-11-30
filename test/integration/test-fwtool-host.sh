@@ -37,7 +37,7 @@ PY_EXTRACT="$PROJECT_DIR/scripts/extract-fv-shell.py"
 FWTOOL_HOST="$("$PROJECT_DIR/scripts/build-prefix.sh" --abs x64)/build/fwtool-host"
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 log_info() { printf '%s\n' "$*"; }
 
@@ -57,7 +57,9 @@ declare -a FW_LABELS=()
 
 for arch in X64 AARCH64; do
     FW_CODE=""
-    if find_firmware "$arch" 2>/dev/null && [[ -n "${FW_CODE:-}" && -f "$FW_CODE" ]]; then
+    # Its stderr kept: a firmware REFUSED (axlvmpool's config not loading)
+    # must not read as one that is not there.
+    if find_firmware "$arch" && [[ -n "${FW_CODE:-}" && -f "$FW_CODE" ]]; then
         FW_IMAGES+=("$FW_CODE")
         FW_LABELS+=("$arch")
         log_info "==> $arch firmware: $FW_CODE"

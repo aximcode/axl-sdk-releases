@@ -26,12 +26,14 @@
 #
 # Usage: ./test/integration/test-toolchain-manifest-drift.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 
-WORK="$(mktemp -d -t axl-tcdrift.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-tcdrift.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
@@ -69,6 +71,7 @@ stage() {
     mkdir -p "$dst/scripts"
     cp "$PROJECT_DIR/scripts/install-toolchain.sh" "$dst/scripts/"
     cp "$PROJECT_DIR/scripts/axl-common.sh"        "$dst/scripts/" 2>/dev/null
+    cp "$PROJECT_DIR/scripts/axl-trap.sh"          "$dst/scripts/" 2>/dev/null
     # A BUILDER STUB, and it is load-bearing for what case 2 proves. Without a
     # builder present the old code failed too -- at "the builder is not
     # present", a DIFFERENT error -- so the test would have passed against the

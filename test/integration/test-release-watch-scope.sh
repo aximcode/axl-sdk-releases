@@ -39,12 +39,14 @@
 #
 # Usage: ./test/integration/test-release-watch-scope.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 WATCH="$PROJECT_DIR/scripts/watch-release-runs.sh"
 
-WORK="$(mktemp -d -t axl-watch.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-watch.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 PASS=0; FAIL=0
 
 # The repo the watcher resolves its target in. ANNOTATED tag deliberately:
@@ -100,7 +102,7 @@ run_watch() {  # run_watch <tag> -> stdout+stderr, sets RC
         STARTED=0
         fail "the watcher never started polling (rc=$RC) -- it died before its"
         printf '%s\n' "      \"Watching ...\" line, so nothing below tested it:"
-        printf '%s\n' "$OUT" | head -3 | sed 's/^/      /'
+        head -3 <<< "$OUT" | sed 's/^/      /'
     fi
 }
 

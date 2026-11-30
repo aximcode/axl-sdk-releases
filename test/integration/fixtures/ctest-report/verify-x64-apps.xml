@@ -35,6 +35,8 @@
 			<property name="cmake_labels" value="unit"/>
 		</properties>
 		<system-out>PARTIAL: 1 of 2 unit binaries left a count this run (the others did not run, or failed before reporting); the ratchet judges only a whole run
+  no count: AxlTestA
+unit ratchet: 1 of 1 binaries run held their own floors
 unit-counts: AxlTestB=5
 </system-out>
 	</testcase>

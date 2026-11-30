@@ -8,17 +8,24 @@
 # the pooled unit registration (unit.<App>) both use it
 # (docs/AXL-Test-Guest-Pool-Design.md §6.7).
 #
-# A stub `axlpool` (a fake project's test/pool) stands in for the service;
-# FAKE_POOL picks how it behaves. The command reports whether it ran pooled
+# A stub default client (`axlvmpool`, first on PATH: the harness's client
+# since the P7 cutover) stands in for the service; FAKE_POOL picks how it
+# behaves. The command reports whether it ran pooled
 # (AXL_POOL_AGENT set) or booted.
 #
 # Usage: ./test/integration/test-pool-or-boot.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
+
+# The DEFAULT client is what this drives (its stub, below): never the
+# caller's AXL_POOL_CLI, which would bypass it.
+unset AXL_POOL_CLI
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 POB="$SCRIPT_DIR/lib/pool-or-boot.sh"
 WORK="$(mktemp -d -t axl-pob.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 PASS=0
 FAIL=0
@@ -30,17 +37,18 @@ check() {   # check NAME GOT WANT
     fi
 }
 
-proj="$WORK/proj"; mkdir -p "$proj/test/pool/axlpool"
-: > "$proj/test/pool/axlpool/__init__.py"
+proj="$WORK/proj"; mkdir -p "$proj" "$WORK/bin"
+STUB="$WORK/bin/axlvmpool"
 printf '%s\n' \
-    '"""Stub axlpool run for test-pool-or-boot.sh: FAKE_POOL = ok | miss | miss-empty | hang."""' \
+    "#!$(command -v python3)" \
+    '"""Stub default pool client for test-pool-or-boot.sh: FAKE_POOL = ok | miss | miss-empty | hang."""' \
     'import os' \
     'import subprocess' \
     'import sys' \
     'mode = os.environ.get("FAKE_POOL", "ok")' \
     'if os.environ.get("FAKE_ARGV"):' \
     '    open(os.environ["FAKE_ARGV"], "w").write(" ".join(sys.argv[1:sys.argv.index("--")]))' \
-    'if sys.argv[1] == "run":' \
+    'if sys.argv[1] == "lease":' \
     '    if mode == "hang":' \
     '        import signal' \
     '        import time' \
@@ -60,7 +68,9 @@ printf '%s\n' \
     '        sys.exit(77)' \
     '    child = sys.argv[sys.argv.index("--") + 1:]' \
     '    sys.exit(subprocess.call(child, env=dict(os.environ, AXL_POOL_AGENT="127.0.0.1:1")))' \
-    'sys.exit(2)' > "$proj/test/pool/axlpool/__main__.py"
+    'sys.exit(2)' > "$STUB"
+chmod +x "$STUB"
+export PATH="$WORK/bin:$PATH"
 cmd="$WORK/cmd.sh"
 cat > "$cmd" <<'SH'
 #!/bin/bash
@@ -169,7 +179,7 @@ term_run() {   # term_run CMD... -> "exited=0|1 took<5=0|1 rc=N"; $WORK/term, $W
     # A client the TERM never reached (the defect this pins) is still
     # sleeping: end it, by its PID, once it is shown to be the stub's.
     cp=$(sed -n 's/^leased \([0-9]*\)$/\1/p' "$WORK/term")
-    if [[ -n "$cp" && "$(readlink "/proc/$cp/cwd" 2>/dev/null)" == "$proj/test/pool" ]]; then
+    if [[ -n "$cp" && "$(tr '\0' ' ' < "/proc/$cp/cmdline" 2>/dev/null)" == *"$STUB"* ]]; then
         kill -KILL "$cp" 2>/dev/null
     fi
     return 0

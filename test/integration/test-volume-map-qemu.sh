@@ -1,7 +1,16 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=15 local-only=0 builds=volume-map-test guest=none
-# guest=none: the boot is the subject: the Shell's fsN map over volumes
-#   added at boot (--mount).
+# test-meta: arch=x64 needs= est=15 local-only=0 builds=volume-map-test guest=mount
+# arch=x64 (2026-11-29): only there do the LocateHandle order and the Shell's
+#   fsN numbering diverge (x64's virtio-fs volumes enumerate ahead of the SATA
+#   boot disk the Shell names fs0:). AARCH64's machines, booted or leased,
+#   number their volumes in LocateHandle order, so its run passed with every
+#   name matching by coincidence -- the index-naming bug included. The app
+#   now asserts the divergence itself, and fails there.
+# guest=mount (2026-11-29): the Shell's fsN map over a --mount volume, which a
+#   mount class's lease has from its boot (its fs1:, the share fs2:, the boot
+#   disk fs0:) -- so the LocateHandle order and the Shell's still diverge.
+#   The app no longer powers the guest off (a booted run-qemu.sh app run ends
+#   with its own `reset -s`; a leased guest must outlive the run).
 # axl_volume_enumerate must name volumes from the UEFI Shell fsN map, not the
 # LocateHandle(SimpleFileSystem) iteration index. The two orders diverge when
 # the FS set is anything but trivial — reported as `do fd` printing the wrong
@@ -48,8 +57,8 @@ echo "=== Volume fsN-map Test ($TEST_ARCH) ==="
 
 # run-qemu.sh --mount exposes $_hostfs as a second filesystem the shell maps
 # as fsN, alongside the boot ESP — the setup that reproduces the divergence.
-# The app powers off when done; the verdict is read from the serial log, so a
-# non-zero run-qemu exit (timeout fallback) must not abort under `set -e`.
+# The verdict is read from the serial log, so a non-zero run-qemu exit
+# (timeout fallback) must not abort under `set -e`.
 timeout 120 "$PROJECT_DIR/scripts/run-qemu.sh" \
     --arch "$TEST_ARCH" \
     --mount "$_hostfs" \

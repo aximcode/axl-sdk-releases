@@ -19,8 +19,9 @@
  *     from the start position; this drives the cursor on real hardware.
  *
  *   - axl_input_attach_touch  (EFI_ABSOLUTE_POINTER, absolute coords):
- *     a touchscreen, or -- crucially for remote viewing -- QEMU's
- *     usb-tablet, which run-qemu.sh adds for live VNC display.  Over
+ *     a touchscreen, a BMC's remote-console mouse, or QEMU's
+ *     virtio-tablet-pci (run-qemu.sh adds one for a headless --sendmouse;
+ *     a usb-tablet binds no firmware driver and reaches nothing).  Over
  *     VNC a relative mouse can't track full-range (the host delivers
  *     absolute motion that QEMU mis-scales into relative deltas), so
  *     when an absolute device is present we let IT position the cursor:

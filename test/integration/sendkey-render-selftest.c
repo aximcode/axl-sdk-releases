@@ -20,9 +20,13 @@
  *
  * Red is chosen because nothing else on the screen produces pure 0xFF0000:
  * the boot text and this app's own markers are greys and yellows, so the
- * count is unambiguous even with console text painted over the frame. That
- * also means this app does NOT need to route its markers away from ConOut
- * the way a pixel-diffing consumer does.
+ * count is unambiguous. But text must not be drawn OVER a square: a marker
+ * line printed on the squares' rows erases what is under it, and the count
+ * then reads short with every key painted. How far down the boot text
+ * reaches is the machine's (two pool machines differed by the two lines of
+ * a harness sentinel, 38 px, and one of them reached y = 300). So the app
+ * clears the screen first: its own five marker lines then start at row 0,
+ * far above the squares, whatever the boot printed.
  *
  * Run via: scripts/run-qemu.sh --gpu ... --sendkey ... --screenshot x.ppm
  * Driven by: test/integration/test-sendkey-render-qemu.sh
@@ -43,8 +47,8 @@
 #define SLOW_PAINT_MS 0
 #endif
 
-/* Square geometry. Y is well below the text console so boot output cannot
-   overlap the squares; X strides so they never touch each other. */
+/* Square geometry. Y is below the app's own marker lines, which start at row
+   0 once main() has cleared the screen; X strides so they never touch. */
 #define SQ_W     32
 #define SQ_H     32
 #define SQ_Y     300
@@ -115,6 +119,16 @@ main(int argc, char **argv)
     AxlGfxInfo info;
     if (axl_gfx_get_info(&info) != AXL_OK) {
         axl_printf("RENDER-NOGFX\n");
+        return 1;
+    }
+
+    /* Clear the screen, so no text line lands on the squares' rows (see the
+       file header): re-setting the current text mode clears it and homes
+       the cursor (axl_console_text_set_mode). */
+    uint32_t mode = 0;
+    if (axl_console_text_current_mode(&mode) != AXL_OK
+        || axl_console_text_set_mode(mode) != AXL_OK) {
+        axl_printf("RENDER-NOCLEAR\n");
         return 1;
     }
 

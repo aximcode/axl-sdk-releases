@@ -2,10 +2,12 @@
 # test-meta: arch=both needs= est=25 local-only=0 builds=pack-fixture-w,pack-load,kbtune-drv-test guest=none
 # guest=none: it asserts image paths rooted at the boot volume (fs0:\...),
 #   which on a leased guest is not the test's disk.
-# test-efi-pack-drivers-qemu.sh -- AXL's own driver loaders take a packed
-# (wrapped) image exactly as they take a raw one, deciding by CONTENT, and the
-# handle they return is the ORIGINAL image's: no axl-pack-stub image is ever
-# left resident by an AXL load.
+# test-efi-pack-drivers-qemu.sh -- AXL's own driver loaders, in an image that
+# called axl_driver_support_packed(), take a packed (wrapped) image exactly as
+# they take a raw one, deciding by CONTENT, and the handle they return is the
+# ORIGINAL image's: no axl-pack-stub image is ever left resident by an AXL
+# load. In an image that did NOT call it, a packed image is refused with one
+# exact line, and nothing -- neither the image nor its stub -- is loaded.
 #
 # A wrapped .efi is valid PE (the stub), so a firmware-reads-the-file load
 # would succeed and load the STUB, which then loads the original beside itself.
@@ -32,6 +34,10 @@
 #   unload      the sibling driver unloaded by its protocol GUID: gone from dh
 #   sibling     kbtune-drv-test.efi's own lifecycle against a wrapped
 #               kbtune-drv.efi beside it
+#   noopt       without the opt-in: axl_driver_load, axl_driver_load_buffer
+#               and axl_image_load each refuse a packed file with the exact
+#               line naming the call to add, and dh shows no image for it
+#               and no axl-pack-stub
 #
 # One boot. Usage: ./test/integration/test-efi-pack-drivers-qemu.sh [--arch X64|AARCH64]
 
@@ -190,6 +196,8 @@ test_add_efi "$RAW_DRV" "drivers/$_native_arch/plain.efi"
 test_add_efi "$WRAP_DRV" "drivers/$_native_arch/packed.efi"
 test_add_efi "$WIDE" "drivers/$_native_arch/wide.efi"
 test_add_efi "$WRAP_DRV" "rel-packed.efi"
+test_add_efi "$WRAP_DRV" "noopt-packed.efi"
+test_add_efi "$NATIVE_DIR/pack-fixture-w.efi"
 test_add_efi "$CORRUPT"
 test_add_efi "$BADRAW"
 
@@ -212,6 +220,15 @@ test_add_efi "$BADRAW"
     echo "echo BADRAW_BEGIN"
     echo "pack-load-test.efi refuse fs0:\\badraw.efi"
     echo "echo BADRAW_END"
+    echo "echo NOOPT_BEGIN"
+    echo "pack-load-test.efi noopt fs0:\\noopt-packed.efi"
+    echo "echo NOOPT_END"
+    echo "echo NOOPTBUF_BEGIN"
+    echo "pack-load-test.efi noopt-buffer fs0:\\noopt-packed.efi"
+    echo "echo NOOPTBUF_END"
+    echo "echo NOOPTIMG_BEGIN"
+    echo "pack-load-test.efi noopt-image fs0:\\pack-fixture-w.efi"
+    echo "echo NOOPTIMG_END"
     echo "echo ENS_BEGIN"
     echo "pack-load-test.efi ensure"
     echo "echo ENS_END"
@@ -271,7 +288,7 @@ RESULTS_OK() { printf '^=== Results: %d passed, 0 failed ===$' "$1"; }
 
 # --- mixed-dir: both loaded and started; each reports its own real path, so
 #     the wrapped one was loaded with the FILE's device path, not a buffer's.
-expect_count "mixed-dir: pack-load-test dir passes 3/3" DIR_BEGIN DIR_END "$(RESULTS_OK 3)" 1
+expect_count "mixed-dir: pack-load-test dir passes 4/4" DIR_BEGIN DIR_END "$(RESULTS_OK 4)" 1
 expect_count "mixed-dir: LOADDIR: loaded=3" DIR_BEGIN DIR_END '^LOADDIR: loaded=3$' 1
 expect_count "mixed-dir: plain.efi reports its own path" DIR_BEGIN DIR_END \
     "^IMGPATH: self=FS0:\\\\drivers\\\\$A\\\\plain\\.efi\$" 1
@@ -282,26 +299,46 @@ expect_count "mixed-dir: wide.efi reports its own path" DIR_BEGIN DIR_END \
 expect_count "mixed-dir: no warning at all" DIR_BEGIN DIR_END '\[WARN\]' 0
 
 # --- buffer / relative: a synthesized identity (no file of its own).
-expect_count "buffer: pack-load-test buffer passes 3/3" BUF_BEGIN BUF_END "$(RESULTS_OK 3)" 1
+expect_count "buffer: pack-load-test buffer passes 4/4" BUF_BEGIN BUF_END "$(RESULTS_OK 4)" 1
 expect_count "buffer: the inner driver ran (IMGPATH: self=(null))" BUF_BEGIN BUF_END \
     '^IMGPATH: self=\(null\)$' 1
-expect_count "relative: pack-load-test path passes 2/2" REL_BEGIN REL_END "$(RESULTS_OK 2)" 1
+expect_count "relative: pack-load-test path passes 3/3" REL_BEGIN REL_END "$(RESULTS_OK 3)" 1
 expect_count "relative: the inner driver ran (IMGPATH: self=(null))" REL_BEGIN REL_END \
     '^IMGPATH: self=\(null\)$' 1
 
 # --- corrupt: refused, one exact log line naming the file and the status,
 #     and nothing of the driver ran.
-expect_count "corrupt: pack-load-test refuse passes 2/2" BAD_BEGIN BAD_END "$(RESULTS_OK 2)" 1
+expect_count "corrupt: pack-load-test refuse passes 3/3" BAD_BEGIN BAD_END "$(RESULTS_OK 3)" 1
 expect_count "corrupt: one log line with the pack status" BAD_BEGIN BAD_END \
     '^[0-9:.]+ \[WARN\]  driver: cannot load fs0:\\corrupt\.efi: packed image is corrupt$' 1
 expect_count "corrupt: no driver code ran" BAD_BEGIN BAD_END '^IMGPATH: ' 0
 
 # --- bad-raw: refused by the firmware, and no pack verdict claimed for it.
-expect_count "bad-raw: pack-load-test refuse passes 2/2" BADRAW_BEGIN BADRAW_END "$(RESULTS_OK 2)" 1
+expect_count "bad-raw: pack-load-test refuse passes 3/3" BADRAW_BEGIN BADRAW_END "$(RESULTS_OK 3)" 1
 expect_count "bad-raw: no warning at all (no false 'packed image')" BADRAW_BEGIN BADRAW_END '\[WARN\]' 0
 
+# --- noopt: no axl_driver_support_packed(). Each loader refuses the packed
+#     file with ONE exact line naming the call to add; no handle, no image.
+NOOPT_WHY='packed image, and packed-image support is not enabled -- call axl_driver_support_packed\(\) first'
+expect_count "noopt: pack-load-test noopt passes 2/2" NOOPT_BEGIN NOOPT_END "$(RESULTS_OK 2)" 1
+expect_count "noopt: the exact refusal line for axl_driver_load" NOOPT_BEGIN NOOPT_END \
+    "^[0-9:.]+ \\[WARN\\]  driver: cannot load fs0:\\\\noopt-packed\\.efi: $NOOPT_WHY\$" 1
+expect_count "noopt: one warning, no other" NOOPT_BEGIN NOOPT_END '\[WARN\]' 1
+expect_count "noopt: no driver code ran" NOOPT_BEGIN NOOPT_END '^IMGPATH: ' 0
+expect_count "noopt-buffer: pack-load-test noopt-buffer passes 3/3" NOOPTBUF_BEGIN NOOPTBUF_END \
+    "$(RESULTS_OK 3)" 1
+expect_count "noopt-buffer: the exact refusal line for axl_driver_load_buffer" \
+    NOOPTBUF_BEGIN NOOPTBUF_END \
+    "^[0-9:.]+ \\[WARN\\]  driver: cannot load <buffer>: $NOOPT_WHY\$" 1
+expect_count "noopt-buffer: one warning, no other" NOOPTBUF_BEGIN NOOPTBUF_END '\[WARN\]' 1
+expect_count "noopt-image: pack-load-test noopt-image passes 2/2" NOOPTIMG_BEGIN NOOPTIMG_END \
+    "$(RESULTS_OK 2)" 1
+expect_count "noopt-image: the exact refusal line for axl_image_load" NOOPTIMG_BEGIN NOOPTIMG_END \
+    "^[0-9:.]+ \\[WARN\\]  driver: cannot load fs0:\\\\pack-fixture-w\\.efi: $NOOPT_WHY\$" 1
+expect_count "noopt-image: one warning, no other" NOOPTIMG_BEGIN NOOPTIMG_END '\[WARN\]' 1
+
 # --- reload: two locates, one load.
-expect_count "reload: pack-load-test ensure passes 2/2" ENS_BEGIN ENS_END "$(RESULTS_OK 2)" 1
+expect_count "reload: pack-load-test ensure passes 3/3" ENS_BEGIN ENS_END "$(RESULTS_OK 3)" 1
 
 # --- dh while everything is resident.
 PDB='^  PdbFileName\.\.\.: '
@@ -320,14 +357,18 @@ expect_count "dh: one image for the buffer load" DH1_BEGIN DH1_END "${FP}\\\\buf
 expect_count "dh: one image for the relative load" DH1_BEGIN DH1_END "${FP}\\\\rel-packed\\.efi *\$" 1
 expect_count "dh: one sdsib-drv image after two ensures" DH1_BEGIN DH1_END "${FP}\\\\sdsib-drv\\.efi *\$" 1
 expect_count "dh: nothing loaded the corrupt file" DH1_BEGIN DH1_END "${FP}\\\\corrupt\\.efi *\$" 0
+expect_count "dh: noopt loaded nothing for noopt-packed.efi" DH1_BEGIN DH1_END \
+    "${FP}\\\\noopt-packed\\.efi *\$" 0
+expect_count "dh: noopt-image loaded nothing for pack-fixture-w.efi" DH1_BEGIN DH1_END \
+    "${FP}\\\\pack-fixture-w\\.efi *\$" 0
 
 # --- unload by GUID: the handle the protocol sits on is the image's.
-expect_count "unload: pack-load-test unload passes 1/1" UNL_BEGIN UNL_END "$(RESULTS_OK 1)" 1
+expect_count "unload: pack-load-test unload passes 2/2" UNL_BEGIN UNL_END "$(RESULTS_OK 2)" 1
 expect_count "unload: sdsib-drv gone from dh" DH2_BEGIN DH2_END "${FP}\\\\sdsib-drv\\.efi *\$" 0
 expect_count "unload: no axl-pack-stub image" DH2_BEGIN DH2_END "${PDB}axl-pack-stub *\$" 0
 
 # --- sibling: kbtune-drv-test's own lifecycle against the wrapped driver.
-expect_count "sibling: kbtune-drv-test passes 14/14" KBT_BEGIN KBT_END "$(RESULTS_OK 14)" 1
+expect_count "sibling: kbtune-drv-test passes 15/15" KBT_BEGIN KBT_END "$(RESULTS_OK 15)" 1
 expect_count "sibling: kbtune-drv gone from dh after its unload" DH3_BEGIN DH3_END \
     "${FP}\\\\kbtune-drv\\.efi *\$" 0
 expect_count "sibling: no axl-pack-stub image" DH3_BEGIN DH3_END "${PDB}axl-pack-stub *\$" 0

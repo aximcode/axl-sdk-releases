@@ -18,6 +18,8 @@
 #
 # Usage: ./test/integration/test-run-qemu-reboot-qemu.sh [--arch X64|AARCH64]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 ARCH="X64"
@@ -44,7 +46,7 @@ EFI="$TOOLS/hexdump.efi"
 [[ -f "$EFI" ]] || { echo "ERROR: $EFI not built"; exit 1; }
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+axl_trap_exit 'rm -rf "$TMP"'
 
 MARK="AXL_REPOST_MARK"
 NSH="$TMP/reboot.nsh"

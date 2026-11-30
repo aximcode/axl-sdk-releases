@@ -30,7 +30,7 @@ source "$SCRIPT_DIR/common-test.sh"
 set +e
 set -uo pipefail
 
-WORK="$(mktemp -d -t axl-mirror.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-mirror.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 check() { if [[ "$1" -eq 0 ]]; then test_host_pass "$2"; else test_host_fail "$2"; fi; return 0; }
 
 # shellcheck source=/dev/null
@@ -59,7 +59,8 @@ HTML
 
 # The installer as it ships, beside a manifest that pins the fixture.
 mkdir -p "$WORK/sdk"
-cp "$PROJECT_DIR/scripts/install-toolchain.sh" "$PROJECT_DIR/scripts/axl-common.sh" "$WORK/sdk/"
+cp "$PROJECT_DIR/scripts/install-toolchain.sh" "$PROJECT_DIR/scripts/axl-common.sh" \
+   "$PROJECT_DIR/scripts/axl-trap.sh" "$WORK/sdk/"
 sed "s/^AXL_AA64_TOOLCHAIN_SHA256=.*/AXL_AA64_TOOLCHAIN_SHA256=$FX_SHA/" \
     "$PROJECT_DIR/scripts/axl-toolchains.conf" > "$WORK/sdk/axl-toolchains.conf"
 

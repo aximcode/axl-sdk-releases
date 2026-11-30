@@ -15,7 +15,7 @@
 # startup.nsh then runs `dh -p <marker>` / `dh -v -p <marker>` against that
 # exact handle; this script asserts no Synchronous Exception and that the
 # rendered device path appears. Its Shell commands are
-# test-driver-identity-qemu.nsh; under `axlpool run` they run on a pooled
+# test-driver-identity-qemu.nsh; under `axlpool lease` they run on a pooled
 # guest instead of a boot.
 #
 # RED (before the fix): aa64 raises a Synchronous Exception and the

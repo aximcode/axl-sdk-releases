@@ -12,6 +12,8 @@
 #
 # Host-only. Usage: ./test/integration/test-ci-cmake.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,7 +32,7 @@ check() {   # check NAME GOT WANT
 }
 
 WORK="$(mktemp -d -t axl-cicmake.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 V="$("$CI_CMAKE" --version)"
 check "the pinned version is a 4.3.x (owner decision: CPack archives own 0/0 from 4.3, CMP0206)" \
@@ -51,6 +53,28 @@ check "the floor is a 3.20.x (the minimum sdk/examples and the package promise)"
 BFV="$("$CI_CMAKE" --below-floor-version)"
 check "the below-floor CMake (the package must refuse it) is a 3.16.x, the floor this replaced" \
     "$([[ "$BFV" =~ ^3\.16\.[0-9]+$ ]] && echo 3.16.x || echo "$BFV")" "3.16.x"
+
+echo "=== a lone copy (no axl-trap.sh beside it) ==="
+# Fixtures copy ci-cmake.sh on its own, and axl_use_pinned_cmake asks it
+# --version before anything else: the queries must not need axl-trap.sh,
+# which only the download's EXIT trap uses. A lone copy that reaches the
+# download must fail there, naming the missing file -- not run trapless.
+mkdir -p "$WORK/lone"
+cp "$CI_CMAKE" "$WORK/lone/ci-cmake.sh"
+LONE="$WORK/lone/ci-cmake.sh"
+out="$("$LONE" --version 2>&1)"; rc=$?
+check "a lone copy answers --version" "$rc|$out" "0|$V"
+out="$("$LONE" --floor-version 2>&1)"; rc=$?
+check "...and --floor-version" "$rc|$out" "0|$FV"
+out="$("$LONE" --below-floor-version 2>&1)"; rc=$?
+check "...and --below-floor-version" "$rc|$out" "0|$BFV"
+out="$("$LONE" name 2>&1)"; rc=$?
+check "...and name" "$rc|$out" "0|cmake-$V-linux-$(uname -m)"
+src_line="$(grep -n 'source "$(dirname "${BASH_SOURCE\[0\]}")/axl-trap.sh"' "$LONE" | cut -d: -f1)"
+out="$("$LONE" install "$WORK/lone/dir" 2>&1)"; rc=$?
+check "...and fails its download, at the source of axl-trap.sh, before any temp dir" \
+    "$rc|$out|$(ls -A "$WORK/lone/dir")" \
+    "1|$LONE: line $src_line: $WORK/lone/axl-trap.sh: No such file or directory|"
 
 echo "=== the workflows ==="
 # (The scripts named are the ones that configure or that call
@@ -80,7 +104,9 @@ check "control: the pinned entry points are found (the build wrapper among them)
 # prints names and exits before taking the pin (the release job asks it).
 export NOBUILD_RE='make-release-assets\.sh assets( |$)'
 export USE_RE="(axl-build\.sh|scripts/install\.sh|make-release-assets\.sh|release-suite\.sh|verify\.sh|lint\.sh|$pinned_re|(^|[[:space:]=;&|(-])(cmake|ctest)[[:space:]])"
-NEVER_CONFIGURES="ci.yml:plan docs.yml:build-and-deploy release.yml:release"
+# sign-rpm checks out for the asset query and sign-rpm.sh (rpmsign + gpg): it
+# configures nothing, and the signing job holds nothing it does not need.
+NEVER_CONFIGURES="ci.yml:plan docs.yml:build-and-deploy release.yml:release release.yml:sign-rpm"
 jobs_report() {
     local f
     for f in "$WF"/*.yml; do
@@ -110,8 +136,8 @@ printf '%s\n' 'jobs:' '  t:' '    runs-on: x' '    steps:' '      - uses: action
     '      - run: ./scripts/ci-cmake.sh install "$RUNNER_TEMP/c"' > "$WORK/wf/fx.yml"
 check "control: a job running a pinned test before installing the pin is LATE" \
     "$(WF="$WORK/wf" jobs_report)" "fx.yml:t LATE"
-check "control: the scan sees every job that checks out (ci 4, docs 1, release 4)" \
-    "$(wc -l <<< "$report" | tr -d ' ')" "9"
+check "control: the scan sees every job that checks out (ci 4, docs 1, release 5)" \
+    "$(wc -l <<< "$report" | tr -d ' ')" "10"
 unexplained="$(while read -r j v; do
     [[ " $NEVER_CONFIGURES " == *" $j "* ]] && continue
     [[ "$v" == ok ]] || echo "$j $v"

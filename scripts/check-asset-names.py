@@ -44,6 +44,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = ROOT / "packaging" / "install.sh"
+RPM_KEY = "RPM-GPG-KEY-axl-sdk"
 WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 MAKER = ROOT / "scripts" / "make-release-assets.sh"
 
@@ -182,6 +183,9 @@ def main() -> int:
         return 1
     assets = {line for line in assets_out.splitlines() if line}
     packages = {n for n in assets if n.endswith((".deb", ".rpm"))}
+    # The .rpm's signing key travels with the packages: published exactly
+    # when they are, from the committed file, not built by any job.
+    has_key = RPM_KEY in assets
 
     errors = 0
 
@@ -214,7 +218,13 @@ def main() -> int:
 
     # 4. The driver's asset set holds exactly what the producers emit, plus
     #    the two stable names and the packages it decides on.
-    if {normalize_host_arch(n) for n in assets - packages - {"install.sh", "VERSION"}} \
+    if bool(packages) != has_key:
+        said = (f"lists {RPM_KEY} without the .deb/.rpm" if has_key
+                else f"does not list {RPM_KEY} beside the .deb/.rpm")
+        fail(f"`assets` {said} -- the .rpm's signing key is published exactly"
+             " when the packages are")
+        errors += 1
+    if {normalize_host_arch(n) for n in assets - packages - {"install.sh", "VERSION", RPM_KEY}} \
             != {normalize_host_arch(n) for n in produced}:
         fail("the driver's `assets` disagrees with the archives its kinds name:")
         fail(f"  assets:    {sorted(assets)}")
@@ -238,6 +248,17 @@ def main() -> int:
         fail(f"  produced:  {sorted(produced_all)}")
         fail(f"  published: {sorted(published)}")
         errors += 1
+
+    # ...and the signing key: the committed public key, staged by the
+    # release job beside the packages.
+    if packages:
+        if not (ROOT / "packaging" / RPM_KEY).is_file():
+            fail(f"packaging/{RPM_KEY} is missing -- the .rpm's signing key is published from it")
+            errors += 1
+        if not re.search(r'^\s*cp -- packaging/' + re.escape(RPM_KEY) + r' stage/\s*$',
+                         WORKFLOW.read_text(), re.M):
+            fail(f"the release job does not stage packaging/{RPM_KEY} beside the packages")
+            errors += 1
 
     if errors:
         print(f"check-asset-names: FAIL -- {errors} problem(s)", file=sys.stderr)

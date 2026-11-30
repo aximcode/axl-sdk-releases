@@ -205,12 +205,21 @@ axl_efi_find_config_table(
 void
 _axl_init(void *image_handle, void *system_table)
 {
+    AxlTime  first_reading;
+
     /* Set firmware globals before anything else — backend functions
      * depend on gST / gBS / gRT / gImageHandle being live. */
     gImageHandle = (EFI_HANDLE)image_handle;
     gST = (EFI_SYSTEM_TABLE *)system_table;
     gBS = gST->BootServices;
     gRT = gST->RuntimeServices;
+
+    /* One clock read now, so a read the firmware may not take -- above
+     * TPL_CALLBACK, or nested in another -- has a reading to be served
+     * from. Without it, an image whose first log line comes from a
+     * TPL_NOTIFY notify (a resident driver's) gets no timestamp. Failure
+     * changes nothing: the next read simply tries again. */
+    axl_backend_get_time(&first_reading);
 
     axl_stream_init();
     _axl_registry_init();
@@ -426,6 +435,7 @@ _axl_cleanup(void)
 #ifdef AXL_MEM_DEBUG
     _axl_mem_dump_leaks_at_exit();
 #endif
+    _axl_mem_report_refusals_at_exit();
 
     /* LAST: newlib's arena back to the firmware, which does not reclaim it
      * at unload. Everything above may still malloc or free -- atexit

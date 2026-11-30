@@ -1,0 +1,28 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "mode": "split",
+        "executable": {
+            "filename": "/fw/sbsa-code.raw",
+            "format": "raw"
+        },
+        "nvram-template": {
+            "filename": "/fw/sbsa-vars.raw",
+            "format": "raw"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "aarch64",
+            "machines": [
+                "sbsa-ref"
+            ]
+        }
+    ],
+    "features": [],
+    "tags": []
+}

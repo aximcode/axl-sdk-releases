@@ -365,6 +365,8 @@ test_forms_accepted(void)
            "sshd-conf forms: AxlLogPort none, any case");
     expect(run_line("AxlLogPort 0\n", "axllogport"), "axllogport 0",
            "sshd-conf forms: AxlLogPort 0");
+    expect(run_line("AxlLogPort Console\n", "axllogport"), "axllogport console",
+           "sshd-conf forms: AxlLogPort console, any case");
 
     /* The parser --log-port shares. */
     uint64_t v = 7;
@@ -372,6 +374,8 @@ test_forms_accepted(void)
                "log port: auto");
     test_check(sshd_conf_log_port_parse("NONE", &v) && v == SSHD_LOG_PORT_NONE,
                "log port: none, any case");
+    test_check(sshd_conf_log_port_parse("CONSOLE", &v) && v == SSHD_LOG_PORT_CONSOLE,
+               "log port: console, any case");
     test_check(sshd_conf_log_port_parse("0", &v) && v == 0, "log port: 0");
     test_check(sshd_conf_log_port_parse("65535", &v) && v == 65535,
                "log port: the largest number");
@@ -380,7 +384,8 @@ test_forms_accepted(void)
                "log port: past the largest is refused, value untouched");
     test_check(!sshd_conf_log_port_parse("", &v) && !sshd_conf_log_port_parse("1x", &v)
                && !sshd_conf_log_port_parse("-1", &v) && !sshd_conf_log_port_parse("com2", &v)
-               && !sshd_conf_log_port_parse("autox", &v) && v == 7,
+               && !sshd_conf_log_port_parse("autox", &v)
+               && !sshd_conf_log_port_parse("consolex", &v) && v == 7,
                "log port: empty, junk, a sign and a name are refused");
     expect(run_line("AxlNetworkTimeout 1\n", "axlnetworktimeout"), "axlnetworktimeout 1",
            "sshd-conf forms: AxlNetworkTimeout's bottom is 1 s");
@@ -474,7 +479,7 @@ static const Refusal REFUSALS[] = {
       "1: PerSourcePenaltyExemptList: at most 8 ranges" },
     { "AuthorizedKeysFile a b\n",      "1: AuthorizedKeysFile: only one file is supported" },
     { "AxlNic x\n",                    "1: AxlNic: \"x\" is not auto or a number" },
-    { "AxlLogPort com2\n",             "1: AxlLogPort: \"com2\" is not auto, none or a port number" },
+    { "AxlLogPort com2\n",             "1: AxlLogPort: \"com2\" is not auto, none, console or a port number" },
     { "AxlNetworkTimeout 0\n",         "1: AxlNetworkTimeout: 0 is out of range (1-86400)" },
     { "Port 22\nAxlNetworkTimeout 86401\n",
       "2: AxlNetworkTimeout: 86401 is out of range (1-86400)" },

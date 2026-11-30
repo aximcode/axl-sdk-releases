@@ -467,16 +467,6 @@ static bool          g_avx_memo_enabled  = false;
 #endif
 static volatile bool g_simd_memo_retired = false;
 
-static inline void
-cpu_relax(void)
-{
-#if defined(__x86_64__) || defined(__i386__)
-    __builtin_ia32_pause();
-#elif defined(__aarch64__)
-    __asm__ volatile("yield" ::: "memory");
-#endif
-}
-
 #if defined(__x86_64__)
 
 /* CPUID leaf/subleaf — rbx is a normal callee-saved register under the
@@ -880,7 +870,7 @@ axl_cpu_features(void)
                                 __ATOMIC_ACQUIRE) == DETECT_DONE) {
                 return &g_features;
             }
-            cpu_relax();
+            axl_backend_cpu_pause();
         }
 
         axl_warning("CPU feature detection never published; detecting "

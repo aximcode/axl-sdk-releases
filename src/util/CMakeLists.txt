@@ -23,6 +23,8 @@ target_sources(axl PRIVATE
     axl-console-vt-enc.c
     axl-console-tee.c
     axl-console-mirror.c
+    axl-console-share-bind.c
+    axl-console-share.c
     axl-cpu.c
     axl-handle-iter.c
     axl-mem-phys.c
@@ -32,6 +34,7 @@ target_sources(axl PRIVATE
     axl-rand.c
     axl-protocol.c
     axl-driver.c
+    axl-driver-packed.c
     axl-driver-deps.c
     axl-driver-info.c
     axl-shared-driver.c

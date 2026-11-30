@@ -20,6 +20,8 @@
 #
 # Usage: ./test/integration/test-gfx-link-granularity.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -61,7 +63,7 @@ LIBM_A="$("$AXL_CC_BIN" -print-file-name=libm.a)"
 LIBGCC_A="$("$AXL_CC_BIN" -print-file-name=libgcc.a)"
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # Link the named C body into a .so and report its ftgrays symbol count.
 # The link mirrors a unit-test EFI link (crt0 entry stub + reloc +

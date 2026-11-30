@@ -1,8 +1,6 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=50 local-only=0 guest=none
+# test-meta: arch=both needs= est=50 local-only=0 guest=standard
 # test-meta: builds=console-device-hold
-# guest=none: it types into the guest Shell (test_send_stdin), and a leased
-#   guest takes no typed serial input.
 # test-console-device-release-fail-qemu.sh -- an uninstall the firmware
 # refuses must leave the keyboard working, and a later uninstall resumes.
 #
@@ -34,6 +32,13 @@
 #
 # The typed command line echoes the literal `%T%`, so only the command's
 # OUTPUT can match `-cdh`.
+#
+# The script is test-console-device-release-fail-qemu.nsh, given the
+# scenario's marker as %1. Booted, startup.nsh runs it and leaves the prompt;
+# on a pooled guest the console is handed to a Shell and the script typed
+# there (test_enable_stdin, common-test.sh) -- either way the keys below
+# reach a Shell at the console, through the device under test. Each scenario
+# is a fresh machine: a boot, or the lease restored (test_build_image).
 #
 # RED (before the fixes): uninstall stopped the read loop before the
 # disconnect and returned AXL_ERR with it stopped, so no key reached the
@@ -89,16 +94,8 @@ step() {   # step <label> <keys> <pattern> <secs> <description>
 scenario() {
     local point="$1" marker="$2" warning="$3" retry_keys="$4"
 
-    {
-        echo "@echo -off"
-        echo "fs0:"
-        echo "cd \\"
-        echo "set -v T cdh"
-        echo "load console-device-hold.efi"
-        echo "echo %T%-$marker"
-        echo "stall 1000000"
-        echo "echo CDRF-SCRIPT-DONE"
-    } | test_set_startup
+    # --keep-up: the prompt stays after the script, for the keys typed below.
+    test_use_nsh --keep-up "$marker"
     test_build_image
 
     echo "=== console-device release failure: $point ($TEST_ARCH) ==="
@@ -122,8 +119,13 @@ scenario() {
         "a retried uninstall succeeds"
     step "$point" 'echo kb-back-%T%\r' 'kb-back-cdh' 20 \
         "after the release, the restored keyboard reaches the Shell"
-    test_send_stdin 'reset -s\r'
-    sleep 2
+    # Booted, the guest powers off; a lease is restored by its next
+    # test_build_image or its release instead (a typed reset there reboots the
+    # leased machine, which the pool reads as a replaced guest).
+    if ! _test_pooled; then
+        test_send_stdin 'reset -s\r'
+        sleep 2
+    fi
 
     test_clean_log
 
@@ -132,9 +134,12 @@ scenario() {
     local n_failed n_warned n_released
     n_failed=$(grep -acE 'HOLD-RELEASE-FAILED rc=-1$' "$TEST_CLEAN_LOG" || true)
     n_warned=$(grep -acF "$warning" "$TEST_CLEAN_LOG" || true)
-    # Anchored at the END only: x64's take-over can put the terminal's mode
-    # sequence on the serial line just before the next output.
-    n_released=$(grep -acE 'HOLD-RELEASED$' "$TEST_CLEAN_LOG" || true)
+    # Occurrences, not anchored lines: the serial line interleaves the
+    # guest's output, so other text can land on either side of the marker
+    # (x64's take-over puts the terminal's mode sequence before it; a typed
+    # command's echo can follow it). No other marker begins with it --
+    # HOLD-RELEASE-FAILED parts at the 13th character.
+    n_released=$(grep -ao 'HOLD-RELEASED' "$TEST_CLEAN_LOG" | wc -l || true)
     if [[ "$n_failed" == 1 && "$n_warned" == 1 && "$n_released" == 1 ]]; then
         test_host_pass "$point: the first uninstall was refused (AXL_ERR), the retry released"
     else
@@ -153,11 +158,11 @@ scenario() {
         test_host_fail "$point: the keys reached the Shell before the retry released the device (kb-alive line ${l_alive:-none}, released line ${l_released:-none})"
     fi
 
-    kill "$TEST_QEMU_PID" 2>/dev/null || true
-    wait "$TEST_QEMU_PID" 2>/dev/null || true
-    TEST_QEMU_PID=0
-    exec {TEST_STDIN_FD}>&-
-    unset TEST_STDIN_FD
+    test_guest_stop
+    if [[ -n "${TEST_STDIN_FD:-}" ]]; then
+        exec {TEST_STDIN_FD}>&-
+        unset TEST_STDIN_FD
+    fi
 }
 
 # After a refused disconnect the device still receives the Shell's output,

@@ -1,0 +1,3 @@
+@echo -off
+echo Running console-mirror edit acceptance test...
+AxlTestNet.efi mirror-edit

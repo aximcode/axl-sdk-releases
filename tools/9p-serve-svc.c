@@ -97,6 +97,8 @@ serve_setup(
         axl_error("no export root");
         return AXL_ERR;
     }
+    /* Packed images load: the network bring-up loads drivers from disk. */
+    axl_driver_support_packed();
     if (axl_net_init_from_opts(&o->net, 10) != AXL_OK) {
         axl_error("could not bring a NIC online");
         return AXL_ERR;

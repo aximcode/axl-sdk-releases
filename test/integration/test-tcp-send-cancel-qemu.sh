@@ -84,7 +84,7 @@ test_run_background
 CLIENT_PID=0
 # EXIT alone -- common-test.sh's INT/TERM handlers run it (see
 # test-tcp-multi-transmit-qemu.sh).
-trap 'test_cleanup; [[ $CLIENT_PID -gt 0 ]] && kill $CLIENT_PID 2>/dev/null || true' EXIT
+axl_trap_exit 'test_cleanup; [[ $CLIENT_PID -gt 0 ]] && kill $CLIENT_PID 2>/dev/null || true'
 
 echo "  QEMU PID: $TEST_QEMU_PID, port: $HOST_PORT -> $GUEST_PORT"
 

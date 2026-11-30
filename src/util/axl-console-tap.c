@@ -33,6 +33,7 @@
 
 #include "axl-console-emit.h"
 #include "axl-console-input.h"
+#include "../log/axl-log-line.h"   /* _axl_log_console_call_enter/_leave */
 
 AXL_LOG_DOMAIN("contap");
 
@@ -163,11 +164,14 @@ wrap_out_reset(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, BOOLEAN ext)
 {
     (void)This;
     AxlConsoleTap *m = g_tap;
+    EFI_STATUS st = EFI_SUCCESS;
+    _axl_log_console_call_enter();
     axl_console_emit_home_cursor(&m->emit);   /* Reset homes the cursor */
     if (m->passthrough && m->orig_conout != NULL) {
-        return m->orig_conout->Reset(m->orig_conout, ext);
+        st = m->orig_conout->Reset(m->orig_conout, ext);
     }
-    return EFI_SUCCESS;
+    _axl_log_console_call_leave(true);
+    return st;
 }
 
 static EFI_STATUS EFIAPI
@@ -176,6 +180,7 @@ wrap_out_string(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, CHAR16 *String)
     (void)This;
     AxlConsoleTap *m = g_tap;
     EFI_STATUS st = EFI_SUCCESS;
+    _axl_log_console_call_enter();
     if (m->passthrough && m->orig_conout != NULL) {
         st = m->orig_conout->OutputString(m->orig_conout, String);
     }
@@ -186,6 +191,7 @@ wrap_out_string(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, CHAR16 *String)
     uint32_t rr;
     tap_geometry(m, &rc, &rr);
     axl_console_emit_text(&m->emit, String, rc, rr);
+    _axl_log_console_call_leave(true);
     return st;
 }
 
@@ -230,11 +236,14 @@ wrap_out_set_mode(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, UINTN ModeNumber)
 {
     (void)This;
     AxlConsoleTap *m = g_tap;
+    EFI_STATUS st = EFI_SUCCESS;
+    _axl_log_console_call_enter();
     axl_console_emit_set_mode(&m->emit, (uint32_t)ModeNumber);
     if (m->orig_conout != NULL) {
-        return m->orig_conout->SetMode(m->orig_conout, ModeNumber);
+        st = m->orig_conout->SetMode(m->orig_conout, ModeNumber);
     }
-    return EFI_SUCCESS;
+    _axl_log_console_call_leave(true);
+    return st;
 }
 
 static EFI_STATUS EFIAPI
@@ -242,10 +251,12 @@ wrap_out_set_attribute(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, UINTN Attribute)
 {
     (void)This;
     AxlConsoleTap *m = g_tap;
+    _axl_log_console_call_enter();
     if (m->passthrough && m->orig_conout != NULL) {
         m->orig_conout->SetAttribute(m->orig_conout, Attribute);
     }
     axl_console_emit_set_attribute(&m->emit, (uint32_t)Attribute);
+    _axl_log_console_call_leave(true);
     return EFI_SUCCESS;
 }
 
@@ -255,10 +266,12 @@ wrap_out_clear_screen(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This)
     (void)This;
     AxlConsoleTap *m = g_tap;
     EFI_STATUS st = EFI_SUCCESS;
+    _axl_log_console_call_enter();
     if (m->passthrough && m->orig_conout != NULL) {
         st = m->orig_conout->ClearScreen(m->orig_conout);
     }
     axl_console_emit_clear_screen(&m->emit);
+    _axl_log_console_call_leave(true);
     return st;
 }
 
@@ -267,10 +280,12 @@ wrap_out_set_cursor(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, UINTN Column, UINTN R
 {
     (void)This;
     AxlConsoleTap *m = g_tap;
+    _axl_log_console_call_enter();
     if (m->passthrough && m->orig_conout != NULL) {
         m->orig_conout->SetCursorPosition(m->orig_conout, Column, Row);
     }
     axl_console_emit_set_cursor(&m->emit, (uint32_t)Column, (uint32_t)Row);
+    _axl_log_console_call_leave(true);
     return EFI_SUCCESS;
 }
 
@@ -279,10 +294,12 @@ wrap_out_enable_cursor(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, BOOLEAN Visible)
 {
     (void)This;
     AxlConsoleTap *m = g_tap;
+    _axl_log_console_call_enter();
     if (m->passthrough && m->orig_conout != NULL) {
         m->orig_conout->EnableCursor(m->orig_conout, Visible);
     }
     axl_console_emit_enable_cursor(&m->emit, Visible ? true : false);
+    _axl_log_console_call_leave(true);
     return EFI_SUCCESS;
 }
 
@@ -614,12 +631,21 @@ axl_console_tap_install(AxlConsoleTap **out, const AxlConsoleOps *ops, void *use
     return AXL_OK;
 }
 
-void
+int
 axl_console_tap_uninstall(AxlConsoleTap *m)
 {
-    if (m == NULL || g_tap != m) {
-        return;
+    if (m == NULL) {
+        return AXL_OK;
     }
+    if (g_tap != m) {
+        return AXL_INVALID;
+    }
+    /* Inside a key-notify callback the input engine is walking registrations
+       this would free -- and the tap they live in. Change nothing. */
+    if (axl_console_input_dispatching(&m->in)) {
+        return AXL_BUSY;
+    }
+    _axl_log_console_flush_held();   /* through us, while we still mirror */
 
     if (m->reinstalled_ex && m->orig_coninex != NULL) {
         EFI_GUID ex_guid = gEfiSimpleTextInputExProtocolGuid;
@@ -647,8 +673,10 @@ axl_console_tap_uninstall(AxlConsoleTap *m)
     }
 
     g_tap = NULL;
+    axl_console_input_fini(&m->in);   /* registrations nobody took back */
     axl_free(m);
     axl_debug("console tap uninstalled");
+    return AXL_OK;
 }
 
 int
@@ -789,6 +817,9 @@ _axl_console_tap_test_setup(AxlConsoleTap *m, const AxlConsoleOps *ops, void *us
     axl_console_emit_init(&m->emit, ops, user, &m->my_mode, auto_alt);
     axl_console_input_init(&m->in);   /* zero the ring / notify registry / esc state */
     tap_wire_coninex(m);   /* same vtable install() publishes */
+    /* What install() saves, so a test may run the real uninstall on this
+       instance: it restores StdErr unconditionally. */
+    m->orig_stderr = gST->StdErr;
     g_tap = m;
 
     /* Report the cell rule exactly as install() does, so headless tests see the
@@ -900,6 +931,24 @@ _axl_console_tap_test_pump(AxlConsoleTap *m)
 static SIMPLE_TEXT_OUTPUT_MODE s_stub_mode;
 static EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL s_stub_conout;
 
+/* The tap forwards QueryMode to the original unconditionally, as it may: every
+   firmware console has one. A test that writes through the tap as gST's
+   console reaches it -- AxlLog's line writer asks the width, and writes a
+   line one character at a time to a console that will not say. Mode 0 is
+   80x25, the mode every console must offer. */
+static EFI_STATUS EFIAPI
+stub_conout_query_mode(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, UINTN ModeNumber,
+                       UINTN *Columns, UINTN *Rows)
+{
+    (void)This;
+    if (ModeNumber != 0 || Columns == NULL || Rows == NULL) {
+        return EFI_UNSUPPORTED;
+    }
+    *Columns = 80;
+    *Rows    = 25;
+    return EFI_SUCCESS;
+}
+
 void
 _axl_console_tap_test_conout_begin(AxlConsoleTap *m, bool passthrough)
 {
@@ -910,11 +959,21 @@ _axl_console_tap_test_conout_begin(AxlConsoleTap *m, bool passthrough)
         .MaxMode = 1, .Mode = 0, .Attribute = 0x07,
         .CursorColumn = 0, .CursorRow = 0, .CursorVisible = TRUE,
     };
-    s_stub_conout = (EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL){ .Mode = &s_stub_mode };
+    s_stub_conout = (EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL){
+        .QueryMode = stub_conout_query_mode,
+        .Mode      = &s_stub_mode,
+    };
     m->orig_conout = &s_stub_conout;
     m->passthrough = passthrough;
     tap_init_conout(m);
     g_tap = m;
+}
+
+/* The tap's ConOut, as gST would publish it once installed. */
+EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *
+_axl_console_tap_test_conout(AxlConsoleTap *m)
+{
+    return (m == NULL) ? NULL : &m->my_conout;
 }
 
 /* True when my_conout.Mode is the mirror's OWN mode (not the original's). */
@@ -981,5 +1040,8 @@ _axl_console_tap_test_enable_cursor(bool visible)
 void
 _axl_console_tap_test_teardown(void)
 {
+    if (g_tap != NULL) {
+        axl_console_input_fini(&g_tap->in);
+    }
     g_tap = NULL;
 }

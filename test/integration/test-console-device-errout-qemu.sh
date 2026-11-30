@@ -90,11 +90,11 @@ fi
     echo "load hold.efi"
     echo "probe.efi tags"
     echo "probe.efi say-err errline"
-    echo "stall 300000"
+    echo "sleep.efi 0.3"
     echo "echo %T%-report"
-    echo "stall 300000"
+    echo "sleep.efi 0.3"
     echo "echo %T%-release"
-    echo "stall 500000"
+    echo "sleep.efi 0.5"
     echo "probe.efi tags"
     echo "probe.efi conout"
     echo "probe.efi say-err end"
@@ -120,10 +120,13 @@ if [[ "$conout" == "PROBE conout=2 screen=1;PROBE conout=2 screen=1;" ]]; then
 else
     test_host_fail "release: want 'PROBE conout=2 screen=1;PROBE conout=2 screen=1;', saw '$conout'"
 fi
-if grep -aqE 'HOLD-READY$' "$TEST_CLEAN_LOG" && grep -aqE 'HOLD-RELEASED$' "$TEST_CLEAN_LOG"; then
+# Unanchored: the serial line interleaves output on either side of a marker
+# (see test-console-device-release-fail-qemu.sh), and no other marker begins
+# with either.
+if grep -aqF 'HOLD-READY' "$TEST_CLEAN_LOG" && grep -aqF 'HOLD-RELEASED' "$TEST_CLEAN_LOG"; then
     test_host_pass "hold: the take-over installed and released"
 else
-    test_host_fail "hold: the take-over installed and released (READY=$(grep -acE 'HOLD-READY$' "$TEST_CLEAN_LOG" || true) RELEASED=$(grep -acE 'HOLD-RELEASED$' "$TEST_CLEAN_LOG" || true))"
+    test_host_fail "hold: the take-over installed and released (READY=$(grep -ao 'HOLD-READY' "$TEST_CLEAN_LOG" | wc -l) RELEASED=$(grep -ao 'HOLD-RELEASED' "$TEST_CLEAN_LOG" | wc -l))"
 fi
 seen=$(grep -aoE 'HOLD-SEEN errline=[0-9]+$' "$TEST_CLEAN_LOG" | tr '\n' ';' || true)
 if [[ "$seen" == "HOLD-SEEN errline=1;" ]]; then
@@ -159,11 +162,11 @@ test_check_leaks || rc=1
     echo "set -v T cdh"
     echo "load hold.efi"
     echo "probe.efi retag-err"
-    echo "stall 300000"
+    echo "sleep.efi 0.3"
     echo "echo %T%-report"
-    echo "stall 300000"
+    echo "sleep.efi 0.3"
     echo "echo %T%-release"
-    echo "stall 500000"
+    echo "sleep.efi 0.5"
     echo "probe.efi conout"
     echo "probe.efi say-err end3"
     echo "reset -s"

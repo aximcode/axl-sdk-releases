@@ -48,7 +48,7 @@ PLAIN_SERVER_PID=$!
 python3 "$(dirname "$0")/host-server.py" "$TLS_PORT" \
     --tls "$CERT_DIR/cert.pem" "$CERT_DIR/key.pem" &
 TLS_SERVER_PID=$!
-trap 'test_cleanup; [[ $PLAIN_SERVER_PID -gt 0 ]] && kill $PLAIN_SERVER_PID 2>/dev/null; [[ $TLS_SERVER_PID -gt 0 ]] && kill $TLS_SERVER_PID 2>/dev/null; rm -rf "$CERT_DIR"' EXIT
+axl_trap_exit 'test_cleanup; [[ $PLAIN_SERVER_PID -gt 0 ]] && kill $PLAIN_SERVER_PID 2>/dev/null; [[ $TLS_SERVER_PID -gt 0 ]] && kill $TLS_SERVER_PID 2>/dev/null; rm -rf "$CERT_DIR"'
 sleep 1
 echo "  Host plain server PID: $PLAIN_SERVER_PID, port: $PLAIN_PORT"
 echo "  Host https server PID: $TLS_SERVER_PID, port: $TLS_PORT"

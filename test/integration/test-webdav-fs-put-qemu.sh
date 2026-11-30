@@ -1,7 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=75 local-only=0 guest=none
-# guest=none: not converted yet (pool design §6.7 step 8 item 6): it reads
-#   the boot disk's FAT image back with mtools.
+# test-meta: arch=x64 needs= est=75 local-only=0 guest=standard
 # test-webdav-fs-put-qemu.sh -- axl_http_server_serve_fs end to end, part 2: PUT.
 #
 # The boot, the staging and the helpers are lib/webdav-fs-lib.sh, whose

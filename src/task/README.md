@@ -160,8 +160,16 @@ AxlAsync *async = axl_async_new(loop, 4);  // max 4 pending jobs
 axl_async_submit(async, work_fn, data, arena, done_fn);
 // work_fn runs on AP, done_fn fires on BSP via loop idle
 
-axl_async_free(async);
+axl_async_free(async);   // waits for work still on an AP; its done_fn runs here
 ```
+
+`axl_async_free` drains: work still running on an AP is waited for, and its
+done callback runs inside the free (on the BSP), so freeing the queue never
+drops a completion (except once the pool's before-ExitBootServices hook has
+run: its workers are stopped, and unreaped completions are abandoned). The wait is unbounded; one
+past 10 s logs a single warning. Freeing the queue from one of its own done
+callbacks is safe: the free is deferred until the dispatch that ran the
+callback returns.
 
 ## See also
 

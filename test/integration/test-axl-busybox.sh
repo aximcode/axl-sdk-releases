@@ -62,26 +62,26 @@ fails=0
 
 # Help: lists every tool name (use a few representative ones).
 for t in cat grep fetch sysinfo netinfo; do
-    if ! echo "$help_out" | grep -q "^[[:space:]]*$t[[:space:]]"; then
+    if ! grep -q "^[[:space:]]*$t[[:space:]]" <<< "$help_out"; then
         echo "FAIL: --help is missing tool '$t'"
         fails=$((fails+1))
     fi
 done
 
 # cat: should produce the testdata content via the cat dispatch.
-if ! echo "$cat_out" | grep -q "Hello AXL busybox test data"; then
+if ! grep -q "Hello AXL busybox test data" <<< "$cat_out"; then
     echo "FAIL: 'axl.efi cat' did not print testdata.txt content"
     fails=$((fails+1))
 fi
 
 # grep: should print the line containing 'needle'.
-if ! echo "$grep_out" | grep -q "needle in haystack"; then
+if ! grep -q "needle in haystack" <<< "$grep_out"; then
     echo "FAIL: 'axl.efi grep' did not match the test pattern"
     fails=$((fails+1))
 fi
 
 # Unknown tool: dispatcher prints "axl: unknown tool 'nope'" then usage.
-if ! echo "$unknown_out" | grep -q "unknown tool 'nope'"; then
+if ! grep -q "unknown tool 'nope'" <<< "$unknown_out"; then
     echo "FAIL: 'axl.efi nope' did not surface the unknown-tool error"
     fails=$((fails+1))
 fi

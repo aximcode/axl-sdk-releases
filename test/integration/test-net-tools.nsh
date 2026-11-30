@@ -1,11 +1,22 @@
 @echo -off
 echo Connecting drivers...
 connect -r
-stall 1000000
+sleep.efi 1
 
 echo Configuring network via DHCP...
 ifconfig -s eth0 dhcp
-stall 3000000
+
+echo === TEST-NETINFO-WAIT ===
+netinfo.efi wait --timeout 15
+echo WAIT-RC=%lasterror%
+
+echo === TEST-NETINFO-WAIT-NONIC ===
+netinfo.efi wait --nic 9 --timeout 1
+echo NONIC-RC=%lasterror%
+
+echo === TEST-NETINFO-WAIT-NIC0 ===
+netinfo.efi wait --nic 0 --timeout 15
+echo NIC0-RC=%lasterror%
 
 echo === TEST-NETINFO-LIST ===
 netinfo.efi list

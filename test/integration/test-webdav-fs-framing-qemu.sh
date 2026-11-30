@@ -1,7 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=75 local-only=0 guest=none
-# guest=none: not converted yet (pool design §6.7 step 8 item 6): it reads
-#   the boot disk's FAT image back with mtools.
+# test-meta: arch=x64 needs= est=75 local-only=0 guest=standard
 # test-webdav-fs-framing-qemu.sh -- axl_http_server_serve_fs end to end, part 3: framing and names.
 #
 # The boot, the staging and the helpers are lib/webdav-fs-lib.sh, whose
@@ -139,7 +137,7 @@ s2=$(head -1 <<< "$full")
 s2b=$(tail -1 <<< "$full")
 sz=$(curl "${C[@]}" -o /dev/null -w '%{size_download}' "${BASE}/dav/chkip.txt" 2>/dev/null || echo 0)
 test_clean_log
-lg=$(grep -oE "PUT in place: 'FS0:.davroot.chkip\.txt' is partially written \([0-9]+ bytes of a chunked body\); its old content is gone" "$TEST_CLEAN_LOG" || true)
+lg=$(grep -oE "PUT in place: '${DAV_VOL}.davroot.chkip\.txt' is partially written \([0-9]+ bytes of a chunked body\); its old content is gone" "$TEST_CLEAN_LOG" || true)
 ln=$(grep -oE '\([0-9]+ bytes' <<< "$lg" | tr -dc '0-9' || true)
 [[ "$s1" == "HTTP/1.1 400 Bad Request" && "$b" == "chkip old" && "$s2" == "HTTP/1.1 400 Bad Request" \
    && "$s2b" == "PUT failed part-way: the resource is partially written" \
@@ -599,8 +597,8 @@ asides=$(grep -cE '~AXL[0-9A-F]{4}\.TMP' <<< "$r" || true)
 #     space or a non-ASCII letter round-trips; an encoded separator (%2F,
 #     %5C), a NUL (%00), a raw backslash, or a malformed escape is 400; and
 #     "%2e%2e" is "..", resolved INSIDE the mount like any other -- never out
-#     of it (FS0:\AxlTestNet.efi, one level above the mount, is the control
-#     that something is there to reach).
+#     of it (davmark.txt, at the volume root one level above the mount, is
+#     the control that something is there to reach).
 c=$(putc "/dav/with%20space.txt" "spaced")
 b=$(bodyz "/dav/with%20space.txt")
 inls=$(fs_ls | grep -cxF "with space.txt" || true)
@@ -637,13 +635,13 @@ bs=$(bodyz "/dav/moved%20here.txt")
 # A raw backslash would be a UEFI separator after mapping -- "..\" inside
 # one URL segment that the containment check never sees.
 exec 4<>"/dev/tcp/127.0.0.1/${HOST_PORT}"
-printf 'GET /dav/x\\..\\..\\AxlTestNet.efi HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' >&4
+printf 'GET /dav/x\\..\\..\\davmark.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' >&4
 st=$(timeout 10 head -1 <&4 | tr -d '\r' || true)
 exec 4>&-
-e1=$(curl "${C[@]}" --path-as-is -o /dev/null -w '%{http_code}' "${BASE}/dav/%2e%2e/AxlTestNet.efi" 2>/dev/null || echo 000)
-e2=$(curl "${C[@]}" --path-as-is -o /dev/null -w '%{http_code}' "${BASE}/dav/sub/%2E%2E/%2e%2e/AxlTestNet.efi" 2>/dev/null || echo 000)
+e1=$(curl "${C[@]}" --path-as-is -o /dev/null -w '%{http_code}' "${BASE}/dav/%2e%2e/davmark.txt" 2>/dev/null || echo 000)
+e2=$(curl "${C[@]}" --path-as-is -o /dev/null -w '%{http_code}' "${BASE}/dav/sub/%2E%2E/%2e%2e/davmark.txt" 2>/dev/null || echo 000)
 e3=$(curl "${C[@]}" --path-as-is -o /dev/null -w '%{http_code}' "${BASE}/dav/sub/%2e%2e/precious.txt" 2>/dev/null || echo 000)
-ctl=$(fs_ls d=.. | grep -cxiF "AxlTestNet.efi" || true)
+ctl=$(fs_ls d=.. | grep -cxiF "davmark.txt" || true)
 [[ "$st" == "HTTP/1.1 400 Bad Request" && "$e1" == 404 && "$e2" == 404 && "$e3" == 200 && "$ctl" == 1 ]] \
     && pass "no escape: raw backslash 400, %2e%2e above the mount 404, %2e%2e inside it resolves (200)" \
     || fail "traversal (raw backslash '$st', %2e%2e out $e1 / $e2, inside $e3, control $ctl; want 400 404 404 200 1)"
@@ -656,13 +654,13 @@ n=$(grep -oE '<D:href>/dav/many/f[0-9]+\.txt</D:href>' <<< "$r" | sort -u | wc -
     && pass "PROPFIND of a 300-entry directory lists all 300" \
     || fail "large directory PROPFIND (listed $n; want 300)"
 
-# 25) A mount whose root is the bare volume ("FS0:", 8082 /vol) serves the
+# 25) A mount whose root is the bare volume ("FS<n>:", 8082 /vol) serves the
 #     volume's root: PROPFIND / lists what is there, GET reaches a file.
 r=$(curl "${C[@]}" -X PROPFIND -H "Depth: 1" "${BASE3}/vol/" 2>/dev/null || true)
 g=$(curl "${C[@]}" -o /dev/null -w '%{http_code}' "${BASE3}/vol/davroot/precious.txt" 2>/dev/null || echo 000)
-efi=$(grep -ciF '<D:href>/vol/AxlTestNet.efi</D:href>' <<< "$r" || true)
+efi=$(grep -ciF '<D:href>/vol/davmark.txt</D:href>' <<< "$r" || true)
 [[ "$r" == *"<D:href>/vol/davroot/</D:href>"* && "$efi" == 1 && "$g" == 200 ]] \
-    && pass "a mount at 'FS0:' lists the volume root and serves below it" \
-    || fail "volume-root mount (davroot listed $([[ "$r" == *"/vol/davroot/<"* ]] && echo yes || echo no), AxlTestNet.efi $efi, GET $g; want yes 1 200)"
+    && pass "a mount at the bare volume lists the volume root and serves below it" \
+    || fail "volume-root mount (davroot listed $([[ "$r" == *"/vol/davroot/<"* ]] && echo yes || echo no), davmark.txt $efi, GET $g; want yes 1 200)"
 
 webdav_finish

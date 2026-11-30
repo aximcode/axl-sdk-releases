@@ -50,7 +50,7 @@ if [[ ! -x "$AXL_CC" || ! -d "$SDK/lib/axl/x64" ]]; then
 fi
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # host mode is explicit, not left to `auto`: on a box with the bare-metal
 # toolchain installed (this one), an unset/auto AXL_TOOLCHAIN resolves to
@@ -179,6 +179,13 @@ for src in "$PROJECT_DIR"/sdk/examples/*.c "$PROJECT_DIR"/tools/*.c; do
         # The shared body of md5sum and sha256sum: no main(). It reaches the
         # linker inside both of their links below, never standalone.
         check 0 "host: SKIP $base — no standalone entry point; linked only as part of the md5sum.c and sha256sum.c builds below"
+        continue
+        ;;
+    greeting-hello.c|greeting-goodbye.c)
+        # The members of the example library libgreeting.a
+        # (sdk/examples/CMakeLists.txt, axl_add_library): no main(). They
+        # reach the linker inside the greeting-demo.c link below.
+        check 0 "host: SKIP $base — a member of the example library libgreeting.a; linked only as part of the greeting-demo.c build below"
         continue
         ;;
     sshd-conf.c)
@@ -376,6 +383,12 @@ for src in "$PROJECT_DIR"/sdk/examples/*.c "$PROJECT_DIR"/tools/*.c; do
     md5sum.c|sha256sum.c)
         run_link "$log" "host links: $base (two-file tool: $base+sum.c)" \
             "$AXL_CC" "$src" "$dir/sum.c" -o "$out"
+        ;;
+    greeting-demo.c)
+        # The example library's image, with the library's members and its
+        # public include directory, as the CMake build gives it.
+        run_link "$log" "host links: $base (an image with the example library: $base+greeting-hello.c+greeting-goodbye.c, -I greeting/)" \
+            "$AXL_CC" -I"$dir/greeting" "$src" "$dir/greeting-hello.c" "$dir/greeting-goodbye.c" -o "$out"
         ;;
 
     # -----------------------------------------------------------------

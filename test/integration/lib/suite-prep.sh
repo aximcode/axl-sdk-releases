@@ -28,7 +28,9 @@
 #   RUN_INTEGRATION_DIR, RUN_PROJECT_DIR  the runner self-test's seams
 #
 # Exit: 0 prepared; 1 a build, the staging, or the stale-SDK check failed;
-# 2 it could not ask the build what it needed to.
+# 2 it could not ask the build what it needed to. Each failure states its
+# cause on a line starting `*** `: verify.sh's table quotes the first one as
+# the reason every test needing this fixture did not run (ctest-report.py).
 set -uo pipefail
 
 _SP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -70,7 +72,7 @@ mkdir -p "$LOGDIR"
 # goal would be skipped as pre-built, silently.
 if ! _NON_ARTIFACT=" $(AXL_LISTS_FILE="$PROJECT_DIR/scripts/axl-lists.conf" \
         "$_SP_DIR/../../../scripts/axl-list.sh" NON_ARTIFACT_GOALS 2>&1) "; then
-    echo "run-integration: cannot read the project's non-artifact goals:$_NON_ARTIFACT" >&2
+    echo "*** run-integration: cannot read the project's non-artifact goals:$_NON_ARTIFACT" >&2
     exit 2
 fi
 _artifacts() {   # _artifacts TARGET... -> the ones a later call may reuse
@@ -90,7 +92,7 @@ if [[ -z "${RUN_INTEGRATION_DIR:-}" && "${RUN_NO_BUILD:-0}" != "1" ]]; then
     # shellcheck disable=SC2086
     if ! "$PROJECT_DIR/scripts/axl-build.sh" ARCH="$MAKE_ARCH" $TEST_PREBUILT_TARGETS \
             > "$LOGDIR/_prebuild.log" 2>&1; then
-        echo "pre-build FAILED — see $LOGDIR/_prebuild.log"; exit 1
+        echo "*** pre-build FAILED — see $LOGDIR/_prebuild.log"; exit 1
     fi
     # shellcheck disable=SC2086
     printf '%s||%s|%s\n' "$MAKE_ARCH" "$(_artifacts $TEST_PREBUILT_TARGETS)" \
@@ -122,7 +124,7 @@ if [[ -z "${RUN_INTEGRATION_DIR:-}" && "${RUN_NO_BUILD:-0}" != "1" ]]; then
              "that read it (install.sh --arch all --cpp)..."
         if ! "$PROJECT_DIR/scripts/install.sh" --arch all --cpp \
                 > "$LOGDIR/_stage.log" 2>&1; then
-            echo "staging FAILED — see $LOGDIR/_stage.log"; exit 1
+            echo "*** staging FAILED — see $LOGDIR/_stage.log"; exit 1
         fi
     fi
 fi
@@ -197,7 +199,7 @@ while IFS='|' read -r _fx_vars _fx_tgts; do
     if ! "$PROJECT_DIR/scripts/axl-build.sh" ARCH="$_fx_arch" \
             ${_fx_pass[@]+"${_fx_pass[@]}"} $_fx_tgts \
             >> "$LOGDIR/_prebuild.log" 2>&1; then
-        echo "fixture pre-build FAILED (ARCH=$_fx_arch $_fx_tgts) — see $LOGDIR/_prebuild.log"
+        echo "*** fixture pre-build FAILED (ARCH=$_fx_arch $_fx_tgts) — see $LOGDIR/_prebuild.log"
         tail -12 "$LOGDIR/_prebuild.log" | sed 's/^/    /'
         exit 1
     fi
@@ -212,28 +214,13 @@ done < <(_fixture_targets)
 
 # A STALE STAGED SDK is a precondition, not a test result.
 #
-# Several tests assert that the staged include/axl-sdk/axl matches include/axl,
-# because they exercise the STAGED copy and an unstaged header edit means they
-# silently report on the previous one. That assertion is right, but as a
-# per-test failure it is diagnosis-hostile: editing one public header surfaces
-# as two unrelated-looking C++ tests failing at the END of a seven-minute run,
-# and the reader has to open a log to learn the cause is one missing command.
-# It happened twice in one evening, and cost a re-run each time.
-#
-# So it is checked ONCE, here, before anything runs. Same condition, same
-# remedy, stated when it is cheap to act on. The per-test assertions stay --
-# they are what protects a test run from a stage that goes stale MID-run, which
-# this cannot see.
-if [[ -z "${RUN_INTEGRATION_DIR:-}" \
-      && -d "$("$PROJECT_DIR/scripts/sdk-prefix.sh" --abs)/include/axl-sdk/axl" ]]; then
-    if ! diff -rq "$PROJECT_DIR/include/axl" \
-                  "$("$PROJECT_DIR/scripts/sdk-prefix.sh" --abs)/include/axl-sdk/axl" >"$LOGDIR/_stage.diff" 2>&1; then
-        echo
-        echo "*** STAGED SDK IS STALE — run: ./scripts/install.sh --arch all --cpp"
-        echo "    include/axl and the staged copy differ, so any test that"
-        echo "    exercises the staged SDK would report on the PREVIOUS build."
-        sed 's/^/      /' "$LOGDIR/_stage.diff" | head -8
-        echo
-        exit 1
-    fi
-fi
+# As a per-test failure it is diagnosis-hostile: editing one public header
+# surfaces as two unrelated-looking C++ tests failing at the END of a
+# seven-minute run, and the reader has to open a log to learn the cause is one
+# missing command. It happened twice in one evening, and cost a re-run each
+# time. So it is checked ONCE, here, before anything runs -- by the one copy of
+# the check (lib/sdk-stage.sh), which verify.sh also asks before it starts a
+# job that needs this fixture.
+# shellcheck source=sdk-stage.sh
+source "$_SP_DIR/sdk-stage.sh"
+sdk_stage_check "$PROJECT_DIR" || exit 1

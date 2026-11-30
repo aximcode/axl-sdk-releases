@@ -8,7 +8,8 @@
       axl-cc NetInfo.c -o NetInfo.efi
 
     Usage:
-      NetInfo.efi [-v] [-n] [-h] [list | ping <ip> [-c <count>] | list-bundle]
+      NetInfo.efi [-v] [-n] [-h] [list | ping <ip> [-c <count>] | list-bundle |
+                                  wait [-t <seconds>] [--nic <n>]]
 **/
 
 #include <axl.h>
@@ -609,6 +610,59 @@ do_config_verb(AxlArgs *a)
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// wait -- until a NIC has its address
+// ---------------------------------------------------------------------------
+
+static const AxlArgDesc wait_flags[] = {
+    { .name = "timeout", .short_name = 't', .type = AXL_ARG_U32, .base = 10, .min = 1,
+      .default_value = "10", .help = "Seconds to wait (default 10)" },
+    { .name = "nic", .type = AXL_ARG_U64, .default_value = AXL_NET_NIC_AUTO_STR,
+      .help = "NIC ordinal (default: auto)" },
+    {0}
+};
+
+/* What a script needs after `ifconfig -s eth0 dhcp`: to go on once the lease
+   is applied, not after a guessed `stall`. The wait idles (the library polls
+   with axl_msleep), returns at once when the address is already there, and
+   says how it ended. */
+static int
+do_wait_verb(AxlArgs *a)
+{
+    uint64_t        timeout_s = axl_args_get_uint(a, "timeout");
+    uint64_t        nic = axl_args_get_uint(a, "nic");
+    bool            any = nic == AXL_NET_NIC_AUTO;
+    AxlNetInterface ifs[16];
+    size_t          n = sizeof(ifs) / sizeof(ifs[0]);
+
+    /* A wait between a script's steps: no clean teardown verdict of its own,
+       which a harness would read as the program under test's (a leak report
+       still prints -- axl_mem_set_verdict_quiet). */
+    axl_mem_set_verdict_quiet(true);
+
+    /* A NIC that is not there gets no address: said at once, not after the
+       timeout (the wait itself refuses an index it cannot resolve). */
+    if (!any && (axl_net_list_interfaces(ifs, &n) != AXL_OK || nic >= n)) {
+        axl_printf("netinfo wait: no NIC %llu\n", (unsigned long long)nic);
+        return 1;
+    }
+    n = sizeof(ifs) / sizeof(ifs[0]);
+    if (axl_net_wait_ip_settled((size_t)nic, NULL, (size_t)(timeout_s * 1000u)) == AXL_OK
+        && axl_net_list_interfaces(ifs, &n) == AXL_OK) {
+        /* The address of the NIC waited for: the one named, or under auto
+           the first with an address. */
+        for (size_t i = 0; i < n; i++) {
+            if ((any || i == nic) && ifs[i].has_ipv4) {
+                axl_printf("netinfo wait: address %u.%u.%u.%u\n", ifs[i].ipv4[0],
+                           ifs[i].ipv4[1], ifs[i].ipv4[2], ifs[i].ipv4[3]);
+                return 0;
+            }
+        }
+    }
+    axl_printf("netinfo wait: no address within %llu s\n", (unsigned long long)timeout_s);
+    return 1;
+}
+
 static const AxlArgsNode verbs[] = {
     { .name = "list", .handler = do_list_verb,
       .help = "List network interfaces and their state" },
@@ -623,11 +677,15 @@ static const AxlArgsNode verbs[] = {
       .help = "Load one driver and report whether it brought a NIC up" },
     { .name = "diag", .handler = do_diag_verb,
       .help = "Composite report (firmware, PCI NICs, drivers, interfaces)" },
+    { .name = "wait", .handler = do_wait_verb, .flags = wait_flags,
+      .help = "Wait until a NIC has its IPv4 address (after DHCP), idle" },
     {0}
 };
 
 AXL_TOOL_MAIN(netinfo)
 {
+    /* Packed images load: its network bring-up loads drivers from disk. */
+    axl_driver_support_packed();
     return axl_args_run(argc, argv, &(AxlArgsNode){
         .name         = "NetInfo",
         .help         = "Network interface inventory and ICMP ping",

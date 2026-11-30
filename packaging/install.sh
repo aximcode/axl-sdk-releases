@@ -76,12 +76,16 @@ ensure() {
 }
 
 usage() {
-    cat <<EOF
+    # QUOTED DELIMITER: the text is literal. Unquoted, the backticked
+    # `axl use` / `axl uninstall` below were command substitutions, so
+    # `--help` RAN whatever axl and uninstall were on PATH
+    # (test-installer-cli.sh). Nothing here needs expanding.
+    cat <<'EOF'
 usage: sh install.sh [options]
 
   --version X.Y.Z     install this version (default: the latest release)
-  --prefix DIR        install root (default: \${XDG_DATA_HOME:-\$HOME/.local/share})
-  --bin-dir DIR       where to link the commands (default: \${XDG_BIN_HOME:-\$HOME/.local/bin})
+  --prefix DIR        install root (default: ${XDG_DATA_HOME:-$HOME/.local/share})
+  --bin-dir DIR       where to link the commands (default: ${XDG_BIN_HOME:-$HOME/.local/bin})
   --host-tools        install only the host tools (run-qemu and friends, no compiler)
   --toolchain ARCH    also install the cross toolchain: x64 | aa64 | all
   --uninstall         remove an installed version and its links
@@ -147,6 +151,11 @@ parse_args() {
         esac
     done
     case "$TOOLCHAIN" in ""|x64|aa64|all) ;; *) die "--toolchain wants x64, aa64 or all" ;; esac
+    # HERE, not in maybe_toolchain: refused there, a fresh install learned it
+    # only after the download and an installed one not at all.
+    if [ -n "$TOOLCHAIN" ] && [ "$COMPONENT" = "host-tools" ]; then
+        die "--toolchain needs the SDK component, not --host-tools"
+    fi
     PREFIX_ROOT="${PREFIX_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}}"
     # AXL_BIN_DIR is read HERE too, not only by `axl`. It used to be honoured
     # by the dispatcher alone, so `AXL_BIN_DIR=/x sh install.sh` installed into
@@ -537,6 +546,12 @@ do_use() {
         link_tree
     fi
     printf '\n  now using %s %s\n' "$LABEL" "$VERSION"
+    # THE TOOLCHAIN STEP, on both paths: --use returned before it, so
+    # `--use V --toolchain ARCH` (or `axl use V --toolchain ARCH`) never
+    # installed one. Asked first, as for an already-current --version, so a
+    # toolchain already in place costs no sudo (toolchain_in_place).
+    toolchain_in_place || maybe_toolchain
+    report_toolchain_failure use || return 1
 }
 
 # INSTALL THE MANAGER ALONGSIDE THE SDK (§20 M2).
@@ -653,10 +668,11 @@ advise_python() {
 }
 
 # THE ONE PLACE THE TOOLCHAIN STEP IS ANNOUNCED, and it is here rather than in
-# the caller because HERE is where the work actually happens. main() returns at
-# already_installed() well before this, so `axl update` announcing a download
-# before exec-ing this script promised one on the most common invocation there
-# is -- an update on an install that is already current -- and then did nothing.
+# the caller because HERE is where the work actually happens. On an install
+# that is already current main() reaches this only when the toolchain is not
+# in place (toolchain_in_place), so `axl update` announcing a download before
+# exec-ing this script promised one on the most common invocation there is --
+# an update on an install that is already current -- and then did nothing.
 # The size and the reason belong on the line that fires only when the fetch
 # does.
 #
@@ -673,7 +689,9 @@ TOOLCHAIN_FAILED=0
 maybe_toolchain() {
     [ -n "$TOOLCHAIN" ] || return 0
     _it="$PREFIX_ROOT/$DIR/bin/axl-install-toolchain"
-    [ -x "$_it" ] || die "--toolchain needs the SDK component, not --host-tools"
+    # --host-tools --toolchain is refused in parse_args; this is an SDK tree
+    # that is missing its installer.
+    [ -x "$_it" ] || die "--toolchain: $_it is missing from this SDK"
     # CALLER-NEUTRAL WORDING. This function serves BOTH `axl update` (which
     # computed the arch, so the user needs the reason) and a direct
     # `sh install.sh --toolchain aa64` first install (where they asked, and
@@ -687,6 +705,56 @@ maybe_toolchain() {
         TOOLCHAIN_FAILED=1
         warn "the $TOOLCHAIN cross toolchain did NOT install (see above)."
     fi
+}
+
+# Is the toolchain step already done? True with no --toolchain, or when the
+# SDK's own installer says every requested arch's pinned toolchain is in
+# place. Asked for an SDK that is ALREADY CURRENT, and by --use: there,
+# skipping the step without asking was the bug -- `--version X --toolchain
+# ARCH` on an installed X said "nothing to do" and installed no toolchain, and
+# --use never reached the step at all -- and running it without
+# asking would cost every repeat `axl update` (which carries --toolchain for
+# each arch already installed) a sudo prompt to re-mark a receipt under /opt.
+# `--check` is install-toolchain.sh's own skip test, so the two cannot
+# disagree. An installer too old to know --check fails it ("cannot tell"),
+# and the step then runs -- idempotent, but on such an SDK it re-marks the
+# receipt (sudo under /opt) on every update; a partial tree (gcc, no g++) is
+# "not in place" and is repaired on every update until the repair succeeds.
+# Both costs are deliberate: AXL-Distribution-Design.md §21a.6.
+toolchain_in_place() {
+    [ -n "$TOOLCHAIN" ] || return 0
+    _it="$PREFIX_ROOT/$DIR/bin/axl-install-toolchain"
+    [ -x "$_it" ] && "$_it" --check "$TOOLCHAIN" >/dev/null 2>&1
+}
+
+# SAY WHICH HALF DID NOT HAPPEN, after a failed maybe_toolchain; returns 1
+# then so main exits non-zero. The SDK banner a full install prints is true --
+# the SDK is installed -- and printing it alone after a failed toolchain step
+# would be the same silent-downgrade defect this whole feature exists to
+# remove, just relocated. aa64 has no host fallback at all
+# (AXL_TOOLCHAIN=axl), so a stale compiler there is a hard failure at the next
+# build, not a degradation.
+report_toolchain_failure() {
+    # $1 = "use" for the --use path: neither `axl update` nor a plain
+    # install.sh run is what that user typed, so the skip advice names the
+    # flag on the command they DID run (`axl use` or `install.sh --use`).
+    [ "$TOOLCHAIN_FAILED" -ne 0 ] || return 0
+    printf '\n  BUT the %s cross toolchain did NOT update.\n' "$TOOLCHAIN"
+    printf '    The SDK above is installed and usable; axl-cc will build\n'
+    printf '    with whatever toolchain is already on this machine.\n'
+    _axl="$(own_axl)"
+    printf '    Finish it with:  %s toolchain install %s\n' "$_axl" "$TOOLCHAIN"
+    # BOTH CALLERS AGAIN: `axl update --no-toolchain` is the answer for the
+    # verb, and omitting --toolchain is the answer for a direct run. Naming
+    # only the first told a first-time install.sh user to type a flag on a
+    # command they had not run.
+    if [ "${1:-}" = use ]; then
+        printf '    Skip it next time: omit --toolchain\n'
+    else
+        printf '    Skip it next time with:  %s update --no-toolchain\n' "$_axl"
+        printf '      (or, running install.sh directly, omit --toolchain)\n'
+    fi
+    return 1
 }
 
 # OFFERED, not absorbed. `axl prune` is a command in the SDK -- discoverable
@@ -756,7 +824,7 @@ cleanup() {
 # download" and "could not extract". With --prune --toolchain, an interrupt
 # during the toolchain step was absorbed as a failure and the REAL prune ran
 # anyway -- including a Ctrl-C during the prune's own --dry-run preview,
-# which resumed straight into the real deletion. See scripts/axl-common.sh's
+# which resumed straight into the real deletion. See scripts/axl-trap.sh's
 # axl_die_by_signal for the bash-side history of this bug class; this is
 # POSIX /bin/sh -- the one AXL script that must run before anything of ours
 # is installed, on a machine we know nothing about -- so it cannot source
@@ -818,18 +886,28 @@ main() {
     fi
 
     if [ -n "$USE_VERSION" ]; then
-        do_use
+        # Explicit, not left to set -e: a caller running main in a
+        # conditional context would otherwise turn a failed step into 0.
+        do_use || return 1
         return 0
     fi
 
     resolve_version
+    set_dir_for_version
     if already_installed; then
-        info "already at $VERSION -- nothing to do (--force to reinstall)"
+        # "Nothing to do" only when that is true: a requested toolchain that
+        # is not in place still gets its step (toolchain_in_place).
+        if toolchain_in_place; then
+            info "already at $VERSION -- nothing to do (--force to reinstall)"
+            return 0
+        fi
+        info "$LABEL $VERSION is already installed (--force to reinstall it)"
+        maybe_toolchain
+        report_toolchain_failure || return 1
         return 0
     fi
     # Before the download, not after it: a package's root is refused either
     # way (extract_tree checks again), but not after a 13 MB fetch.
-    set_dir_for_version
     refuse_package_root "$PREFIX_ROOT/$DIR" "replace"
     fetch_and_verify
     extract_tree
@@ -847,27 +925,7 @@ main() {
     printf '    %-26s host commands\n' "$(own_axl) --help"
     printf '    axl-cc hello.c -o hello.efi\n'
     printf '    sh install.sh --uninstall  remove it again\n'
-
-    # SAY WHICH HALF DID NOT HAPPEN. The banner above is true -- the SDK is
-    # installed -- and printing it alone after a failed toolchain step would be
-    # the same silent-downgrade defect this whole feature exists to remove,
-    # just relocated. aa64 has no host fallback at all (AXL_TOOLCHAIN=axl), so
-    # a stale compiler there is a hard failure at the next build, not a
-    # degradation.
-    if [ "$TOOLCHAIN_FAILED" -ne 0 ]; then
-        printf '\n  BUT the %s cross toolchain did NOT update.\n' "$TOOLCHAIN"
-        printf '    The SDK above is installed and usable; axl-cc will build\n'
-        printf '    with whatever toolchain is already on this machine.\n'
-        _axl="$(own_axl)"
-        printf '    Finish it with:  %s toolchain install %s\n' "$_axl" "$TOOLCHAIN"
-        # BOTH CALLERS AGAIN: `axl update --no-toolchain` is the answer for the
-        # verb, and omitting --toolchain is the answer for a direct run. Naming
-        # only the first told a first-time install.sh user to type a flag on a
-        # command they had not run.
-        printf '    Skip it next time with:  %s update --no-toolchain\n' "$_axl"
-        printf '      (or, running install.sh directly, omit --toolchain)\n'
-        return 1
-    fi
+    report_toolchain_failure || return 1
 }
 
 main "$@"

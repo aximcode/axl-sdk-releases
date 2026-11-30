@@ -1,0 +1,139 @@
+# The firmware a QEMU firmware descriptor search picks, per scenario and
+# arch: axlvmpool's golden test (DESIGN.md section 11, item 101), shared with
+# axl-sdk. This directory is canonical; a copy elsewhere follows it.
+#
+# Format: one pick a line, `<arch> <scenario> <pick>`, fields separated by
+# single spaces; `#` starts a comment line, and blank lines are ignored.
+#   <arch>      X64 or AARCH64
+#   <scenario>  a subdirectory of this one
+#   <pick>      the chosen descriptor's path relative to the scenario, or NONE
+#
+# A scenario is a filesystem root. Its search directories, most specific
+# first. Shadowing is by name, before any file is read: a basename in an
+# earlier directory hides that name in every later one, whatever it holds,
+# so a zero-length file, one that does not parse, or one the rule drops
+# hides it without offering one:
+#   data/axl-firmware/descriptors
+#                             $XDG_DATA_HOME/axl-firmware/descriptors: the
+#                             neutral path, where an axl-firmware release
+#                             installs (axl-firmware's
+#                             `build.sh install --from <release>`)
+#   data/axlvmpool/firmware/descriptors
+#                             $XDG_DATA_HOME/axlvmpool/firmware/descriptors:
+#                             axlvmpool's own edk2-stable202602 build, as its
+#                             former guest/build-firmware.sh --install put it
+#                             (the script has moved to axl-firmware); kept
+#                             for now so an existing install keeps working
+#   xdg/qemu/firmware         $XDG_CONFIG_HOME/qemu/firmware
+#   etc/qemu/firmware         /etc/qemu/firmware
+#   qemu/share/qemu/firmware  the in-use QEMU's <prefix>/share/qemu/firmware
+#   usr/share/qemu/firmware   /usr/share/qemu/firmware
+# Both data directories share one $XDG_DATA_HOME. $XDG_DATA_HOME and
+# $XDG_CONFIG_HOME count only when absolute; otherwise
+# (or unset) they are $HOME/.local/share and $HOME/.config.
+# Only `*.json` files are read. An image's absolute `filename` is resolved
+# under the scenario root.
+#
+# The rule: keep a descriptor whose
+#   - `interface-types` has `uefi`;
+#   - `targets` has one target whose `architecture` is the arch's
+#     (`x86_64` for X64, `aarch64` for AARCH64) and one of whose `machines`
+#     globs matches the machine family's own name, taken literally:
+#     `pc-q35-*` for X64, `virt-*` for AARCH64. In a glob only `*` (any run)
+#     and `?` (one character) are special; `[` and `\` are literal (in bash,
+#     quote them, and leave extglob off);
+#   - `mapping.device` is `flash`, `mapping.mode` is `split` (the default
+#     when absent), and `executable` and `nvram-template` both have format
+#     `raw` and name files that exist;
+#   - `features` have none of `secure-boot`, `enrolled-keys`,
+#     `requires-smm`, `intel-tdx`, `amd-sev-snp`, `host-uefi-vars`
+#     (`amd-sev` and `amd-sev-es` mean "can run under SEV", and are kept).
+# A descriptor that does not parse is skipped. Of those kept: on AARCH64
+# one with `verbose-static` first, whatever directory it is in (a verbose
+# /usr/share one beats a user's silent one); then the lowest basename in
+# byte order (`LC_ALL=C sort`, not the locale's).
+#
+# These picks are the descriptor rule's alone: the images here are
+# placeholders. Discovery then takes the first pick whose image has the
+# required drivers (../firmware-volumes/expected-drivers.txt), and prefers
+# one that is not known bad.
+
+# This host's (AlmaLinux 10): /usr/share/qemu/firmware as edk2 20260221
+# ships it, and a QEMU 10.0.0 source install's own descriptors (its bundled
+# edk2-stable202408.01, which lacks the VirtioRng fix) in its datadir.
+X64 host usr/share/qemu/firmware/50-edk2-ovmf-x64-nosb.json
+AARCH64 host usr/share/qemu/firmware/53-edk2-aarch64-verbose-raw.json
+
+# A secure-boot image with enrolled keys sorts first, and is excluded.
+X64 sb-enrolled-first usr/share/qemu/firmware/50-ovmf.json
+AARCH64 sb-enrolled-first NONE
+
+# The plain image lists amd-sev and amd-sev-es, and is still picked.
+X64 amd-sev-trap usr/share/qemu/firmware/50-edk2-ovmf-x64-nosb.json
+AARCH64 amd-sev-trap NONE
+
+# One descriptor per excluded feature, each sorting first.
+X64 excluded-features usr/share/qemu/firmware/90-ovmf.json
+AARCH64 excluded-features usr/share/qemu/firmware/90-aavmf.json
+
+# A device other than flash (with flash's images), memory-mapped,
+# stateless, combined, BIOS, no NVRAM template: excluded; a flash mapping
+# with no `mode` is split.
+X64 mapping usr/share/qemu/firmware/15-ovmf-mode-absent.json
+AARCH64 mapping NONE
+
+# qcow2, in either file: excluded (raw only).
+X64 formats NONE
+AARCH64 formats NONE
+
+# A verbose and a silent AARCH64 image at the same priority: verbose wins.
+# X64 has no verbose preference: its verbose-static image at 20 does not
+# beat the silent one at 10.
+X64 verbose-same-priority usr/share/qemu/firmware/10-ovmf.json
+AARCH64 verbose-same-priority usr/share/qemu/firmware/50-edk2-aarch64-verbose-raw.json
+
+# Descriptors for riscv64, arm and i386 sort first.
+X64 other-arch usr/share/qemu/firmware/50-edk2-x86_64.json
+AARCH64 other-arch usr/share/qemu/firmware/50-edk2-aarch64.json
+
+# Machines that are not q35 or virt; the arch and the glob must be one
+# target's.
+X64 wrong-machine NONE
+AARCH64 wrong-machine usr/share/qemu/firmware/20-multi-target.json
+
+# A descriptor whose executable or NVRAM template is missing is skipped.
+X64 missing-file usr/share/qemu/firmware/50-ovmf.json
+AARCH64 missing-file usr/share/qemu/firmware/50-aavmf.json
+
+# Shadowing. X64: /etc's unparsable 30 hides /usr/share's good 30, /etc's
+# secure-boot 50 hides /usr/share's 50, /etc's empty 60 hides /usr/share's
+# 60, and the XDG 70 hides /etc's secure-boot 70.
+# AARCH64: /etc's unparsable 30 hides /usr/share's good 30, /etc's
+# secure-boot 40 hides the datadir's and /usr/share's 40,
+# and the datadir's 50 hides /usr/share's secure-boot 50.
+X64 override xdg/qemu/firmware/70-ovmf.json
+AARCH64 override qemu/share/qemu/firmware/50-aavmf.json
+
+# Not JSON, no mapping, and not named *.json: skipped.
+X64 malformed usr/share/qemu/firmware/50-ovmf.json
+AARCH64 malformed usr/share/qemu/firmware/50-aavmf.json
+
+# axlvmpool's own edk2-stable202602 install, with no neutral path: its
+# descriptors are searched before QEMU's. Each arch's
+# own image sorts first at priority 10 (`10-axlvmpool-...` before the
+# distribution's `10-edk2-...`), and a same-named descriptor in /etc or
+# /usr/share is hidden by it. (That its image must still have the required
+# drivers is discovery's check, held by crates/axlvmpool-launch/tests/
+# discover.rs, not by this file.)
+X64 own-install data/axlvmpool/firmware/descriptors/10-axlvmpool-edk2-stable202602-x64.json
+AARCH64 own-install data/axlvmpool/firmware/descriptors/10-axlvmpool-edk2-stable202602-aarch64.json
+
+# The neutral path: an axl-firmware release's descriptors, searched first.
+# It holds DEBUG (10-) and RELEASE (20-) descriptors for both arches; the
+# pick is DEBUG on each (10- sorts before 20-; on AARCH64 only DEBUG lists
+# verbose-static). Same-named descriptors in the axlvmpool directory are
+# hidden by the neutral ones; the edk2-stable202602 install there and the
+# distribution's ranks after (`10-axl-firmware-` sorts before
+# `10-axlvmpool-` and `10-edk2-`).
+X64 neutral-install data/axl-firmware/descriptors/10-axl-firmware-edk2-stable202611-r1-x64.json
+AARCH64 neutral-install data/axl-firmware/descriptors/10-axl-firmware-edk2-stable202611-r1-aarch64.json

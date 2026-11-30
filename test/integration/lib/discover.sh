@@ -56,7 +56,7 @@
 #   guest       a class name        — `run-integration.sh --pool` runs the test
 #                                     on a pooled guest of this class
 #                                     (test/pool/classes.toml) under `axlpool
-#                                     run` instead of booting one. Requires a
+#                                     lease` instead of booting one. Requires a
 #                                     checked-in <TestName>.nsh run through
 #                                     test_use_nsh (common-test.sh, "Pooled
 #                                     mode"), a script reaching
@@ -71,6 +71,17 @@
 #                                     says why. `--lint` fails a test that
 #                                     launches a guest with NO guest=, so
 #                                     none stays booted undecided.
+#   leases      class[,class...]    — a guest=none test that leases pooled
+#                                     guests ITSELF (`axlvmpool lease`, or a
+#                                     nested run-one of a guest= test) names
+#                                     their classes. In a pooled run it then
+#                                     takes a slot of each (ctest's guest
+#                                     accounting), requires the pool check,
+#                                     and its skip cache is keyed by the
+#                                     pool's code. It reads the run's socket
+#                                     from AXL_IT_POOL_SOCK. `--lint`: only
+#                                     beside guest=none, and only classes
+#                                     that exist.
 #
 # A field may live on any `# test-meta:` line, not only the first: `builds=`
 # for a test with nine fixtures is longer than the rest of the header put
@@ -91,14 +102,26 @@ TEST_META_CPU_MAX=8
 # the suite (run-integration.sh, scripts/release-suite.sh). More slots than
 # CPUs, because a booted guest keeps about half a CPU busy: the suite's tests
 # averaged 0.48 CPU-seconds per second of wall, measured 2026-11-07
-# (docs/AXL-CI-Release-Speed-Design.md §15, which also has the -j sweep).
+# (docs/AXL-CI-Release-Speed-Design.md §15, which also has the -j sweeps):
+# nproc+4 until 2026-11-13, then nproc*2 -- two uncached suites each, 12
+# CPUs, the pool serving: -j16 563/634 s, -j24 439/447 s, all green.
 suite_cpu_slots() {
     local n; n=$(nproc 2>/dev/null || echo 1)
-    printf '%s\n' "$(( n + 4 ))"
+    printf '%s\n' "$(( n * 2 ))"
 }
 
 # Echo one `# test-meta:` field (or its default) for a test script.
 test_meta_field() {
+    local TEST_META_VALUE
+    test_meta_get "$1" "$2"
+    printf '%s\n' "$TEST_META_VALUE"
+}
+
+# test_meta_get <script> <field> -- test_meta_field's answer in
+# TEST_META_VALUE rather than on stdout, for a caller that asks many fields
+# of many tests: `$(test_meta_field ...)` is a subshell per field, and the
+# lint asked ~12 per test. Declare TEST_META_VALUE local before calling it.
+test_meta_get() {
     local script="$1" field="$2" l val="" re="(^|[[:space:]])${2}=([^ ]+)"
     # THE HEADER, NOT THE FILE. Dropping the stop at the first code line to
     # allow a second header line would otherwise scan every `^# test-meta:`
@@ -122,14 +145,13 @@ test_meta_field() {
             [[ "$l" == "# test-meta:"* && "$l" =~ $re ]] && { val="${BASH_REMATCH[2]}"; break; }
         done < "$script"
     fi
-    if [[ -n "$val" ]]; then printf '%s\n' "$val"; return; fi
+    if [[ -n "$val" ]]; then TEST_META_VALUE="$val"; return; fi
     case "$field" in
-        arch)       printf 'x64\n' ;;
-        needs)      printf '\n' ;;
-        est)        printf '20\n' ;;
-        cpu)        printf '1\n' ;;
-        local-only) printf '0\n' ;;
-        *)          printf '\n' ;;
+        arch)       TEST_META_VALUE=x64 ;;
+        est)        TEST_META_VALUE=20 ;;
+        cpu)        TEST_META_VALUE=1 ;;
+        local-only) TEST_META_VALUE=0 ;;
+        *)          TEST_META_VALUE="" ;;
     esac
 }
 
@@ -140,6 +162,21 @@ test_meta_field() {
 test_meta_pool_class() {
     local g; g=$(test_meta_field "$1" guest)
     [[ "$g" == none ]] || printf '%s\n' "$g"
+}
+
+# test_meta_leases <script> -- the classes a guest=none test leases guests
+# of ITSELF (`leases=standard,plain`), comma-separated, or nothing.
+test_meta_leases() {
+    test_meta_field "$1" leases
+}
+
+# test_runs_pooled <script> -- 0 when THIS run puts the test on the pool,
+# which keys its skip cache as pooled (lib/run-one.sh): a guest= test the
+# runner leases for (AXL_ONE_POOL_SOCK), or a leases= test in a pooled run
+# (AXL_IT_POOL_SOCK set and not empty -- empty says the run is not pooled).
+test_runs_pooled() {
+    [[ -n "${AXL_ONE_POOL_SOCK:-}" && -n "$(test_meta_pool_class "$1")" ]] && return 0
+    [[ -n "${AXL_IT_POOL_SOCK:-}" && -n "$(test_meta_leases "$1")" ]]
 }
 
 # test_meta_guest_none_reason <script> -- the text of the header's
@@ -173,14 +210,15 @@ test_sources() {
 # scripts/run-qemu.sh and the shipped scripts that wrap it (ssh-demo.sh,
 # axl-emulate, profile-qemu.sh, show-it.sh, console-visual.py) -- as a
 # "$DIR/scripts/<name>" word, or through a RUN_QEMU variable; not a path some
-# command merely writes or hashes, or a word in a list or a message -- QEMU
-# itself, and the pool's own case files, which start real guests through
-# axlpool. A superset of what lib/timing-report.py sorts a log by (it needs
-# only the instrumented launchers). A launcher counts wherever it is written
+# command merely writes or hashes, or a word in a list or a message -- and
+# QEMU itself. (The retired Python pool's case files, test/pool/*-cases.py,
+# started guests; what is left there at the P7 cutover -- classes-cases.py,
+# mark-cases.py -- starts none.) A superset of what lib/timing-report.py
+# sorts a log by (it needs only the instrumented launchers). A launcher counts wherever it is written
 # in a sourced lib, called or not: the guest=<class> branch's stricter
 # "reached function" rule is about WHICH way onto a lease, not whether a
 # guest is started at all.
-TEST_GUEST_LAUNCH_RE='(^|[^A-Za-z0-9_])(test_run_foreground|test_run_background|test_timing_begin)([^A-Za-z0-9_]|$)|"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/scripts/(run-qemu\.sh|ssh-demo\.sh|axl-emulate|profile-qemu\.sh|show-it\.sh|console-visual/console-visual\.py)"|\$\{?RUN_QEMU|qemu-system-|"\$\{TEST_QEMU_CMD\[@\]\}"|"\$TEST_QEMU_BIN"|"\$QEMU_BIN"|test/pool/[a-z]+-cases\.py'
+TEST_GUEST_LAUNCH_RE='(^|[^A-Za-z0-9_])(test_run_foreground|test_run_background|test_timing_begin)([^A-Za-z0-9_]|$)|"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/scripts/(run-qemu\.sh|ssh-demo\.sh|axl-emulate|profile-qemu\.sh|show-it\.sh|console-visual/console-visual\.py)"|\$\{?RUN_QEMU|qemu-system-|"\$\{TEST_QEMU_CMD\[@\]\}"|"\$TEST_QEMU_BIN"|"\$QEMU_BIN"'
 
 # test_launches_guest <file>... -- does any of these files (a test and the
 # libs it sources) start a guest?
@@ -189,15 +227,34 @@ test_launches_guest() {
     # discover.sh itself is skipped: the RE above would match its own
     # definition, making every test that sources it "launch".
     local f files=()
-    for f in "$@"; do [[ "$(basename "$f")" == discover.sh ]] || files+=("$f"); done
+    for f in "$@"; do [[ "${f##*/}" == discover.sh ]] || files+=("$f"); done
     [[ ${#files[@]} -gt 0 ]] || return 1
     grep -qE "$TEST_GUEST_LAUNCH_RE" < <(grep -hvE '^[[:space:]]*#' "${files[@]}")
+}
+
+# discover_csv_lines VALUE -- a header list (`a,b,,c`) one item per line,
+# empty items dropped. Pure bash: the lint asks it of every test, and the
+# `tr | grep -v` it replaced was two processes each time.
+discover_csv_lines() {
+    local item items
+    IFS=, read -ra items <<< "$1"
+    for item in "${items[@]}"; do
+        [[ -n "$item" ]] && printf '%s\n' "$item"
+    done
+    return 0
+}
+
+# _discover_has_line LIST WORD -- is WORD one whole line of LIST (grep -qxF,
+# without the process)?
+_discover_has_line() {
+    [[ $'\n'"$1"$'\n' == *$'\n'"$2"$'\n'* ]]
 }
 
 # size_gate_paths <script> -- its declared size-gate-paths= prefixes, one
 # per line.
 size_gate_paths() {
-    test_meta_field "$1" size-gate-paths | tr ',' '\n' | grep -v '^$' || true
+    local TEST_META_VALUE; test_meta_get "$1" size-gate-paths
+    discover_csv_lines "$TEST_META_VALUE"
 }
 
 # size_gate_covers <script> <repo-relative path> -- is the path under one of
@@ -222,7 +279,7 @@ size_gate_excluded() {
     while IFS= read -r g; do
         # shellcheck disable=SC2053  # $g is a glob on purpose
         [[ -n "$g" && "$2" == $g ]] && return 0
-    done < <(test_meta_field "$1" size-gate-exclude | tr ',' '\n')
+    done < <(discover_csv_lines "$(test_meta_field "$1" size-gate-exclude)")
     return 1
 }
 
@@ -291,7 +348,7 @@ TEST_META_ARCHES="x64 aa64 both none"
 # the failure mode this whole file exists to close, so `--lint` fails on it
 # and discover_tests says so loudly rather than guessing.
 test_meta_arch_bad() {
-    local a; a=$(test_meta_field "$1" arch)
+    local TEST_META_VALUE a; test_meta_get "$1" arch; a="$TEST_META_VALUE"
     case " $TEST_META_ARCHES " in *" $a "*) return 0 ;; esac
     printf '%s\n' "$a"
 }
@@ -300,7 +357,7 @@ test_meta_arch_bad() {
 # number from 1 to TEST_META_CPU_MAX; nothing when it is. The lint fails on
 # it by name; the emitter registers such a test with 1 (test_meta_cpu).
 test_meta_cpu_bad() {
-    local c; c=$(test_meta_field "$1" cpu)
+    local TEST_META_VALUE c; test_meta_get "$1" cpu; c="$TEST_META_VALUE"
     # One digit, compared as a number: a long digit string would wrap in
     # bash arithmetic and pass a `<=` test.
     if [[ "$c" =~ ^[1-9]$ ]] && (( c <= TEST_META_CPU_MAX )); then return 0; fi
@@ -316,9 +373,9 @@ test_meta_cpu() {
 # test_meta_builds <script> — the declared `builds=` build arguments, one per
 # line. Nothing when the test declares none.
 test_meta_builds() {
-    local v; v=$(test_meta_field "$1" builds)
+    local TEST_META_VALUE v; test_meta_get "$1" builds; v="$TEST_META_VALUE"
     [[ -n "$v" ]] || return 0
-    printf '%s\n' "$v" | tr ',' '\n' | grep -v '^$' || true
+    discover_csv_lines "$v"
 }
 
 # test_make_args <script> — the build arguments the script ACTUALLY passes,
@@ -348,47 +405,176 @@ test_meta_builds() {
 # deep, their builds= read as stale. Each file is read once, so a lib
 # that sources itself, or two that source each other, still ends.
 test_sourced_files() {
-    local script="$1" dir files=() f i=0 lf
-    dir="$(cd "$(dirname "$script")" && pwd)"
+    local script="$1" d dir files=() f i=0 lf
+    d="${script%/*}"
+    [[ "$script" == */* ]] || d=.
+    [[ -n "$d" ]] || d=/
+    dir="${_DISCOVER_ABSDIR[$d]:-}"
+    if [[ -z "$dir" ]]; then
+        dir="$(cd "$d" && pwd)"
+        _DISCOVER_ABSDIR[$d]="$dir"
+    fi
     files=("$script")
     while (( i < ${#files[@]} )); do
+        _discover_scan "${files[$i]}"
         while IFS= read -r f; do
+            [[ -n "$f" ]] || continue
             lf="$dir/lib/$f"
             [[ -f "$lf" ]] || continue
             [[ " ${files[*]} " == *" $lf "* ]] && continue
             files+=("$lf")
-        done < <(grep -E '(^|[[:space:];&|{(])(source|\.)[[:space:]]' "${files[$i]}" 2>/dev/null \
-                 | grep -vE '^[[:space:]]*#' \
-                 | grep -oE 'lib/[A-Za-z0-9._-]+\.sh' | sed 's|^lib/||' | sort -u)
+        done <<< "${_DISCOVER_SRC[${files[$i]}]}"
         i=$((i + 1))
     done
     printf '%s\n' "${files[@]}"
 }
 
+# What the lint reads off each file, computed for MANY files in one pass and
+# kept for the life of the process, keyed by the path as given:
+#   _DISCOVER_SRC     the lib/*.sh names a `source`/`.` line names (sorted -u)
+#   _DISCOVER_BUILDS  its `scripts/axl-build.sh` argument strings (sorted -u)
+#   _DISCOVER_MAKE    its lines that run make (test_calls_make, sorted -u)
+# Every file the lint reads used to cost ~36 short processes per test that
+# read it -- grep/sed/sort per pipeline, a lib re-read by every test sourcing
+# it -- ~38,000 forks and ~25 s per run of gate.check-test-meta. One awk, two
+# greps, two seds and two sorts now serve every file at once.
+#
+# Per PROCESS, so a caller inside `$(...)` gets the answer but cannot keep
+# it: --lint scans the whole directory up front in its own shell. Only the
+# lint reads these, and nothing in it rewrites a file it has scanned.
+declare -gA _DISCOVER_SRC=() _DISCOVER_BUILDS=() _DISCOVER_MAKE=() _DISCOVER_ABSDIR=()
+
+# _discover_tag -- a _discover_scan stream filter: a "\001N" line names the
+# file (the scan's Nth), every other line is printed as N\001LINE, so one sort
+# -u orders each file's lines among themselves exactly as a per-file sort -u
+# did.
+_discover_tag() {
+    awk -v M=$'\001' 'index($0, M) == 1 { f = substr($0, 2); next } { print f M $0 }'
+}
+
+# _discover_sort -- sort -u of a _discover_tag stream, by file index and then by
+# the LINE ALONE. A plain sort -u of "N\001LINE" collates the prefix with the
+# line, and in a locale that weighs a leading tab differently that reorders a
+# file's lines against what a per-file sort -u gave.
+_discover_sort() {
+    sort -u -t $'\001' -k1,1n -k2
+}
+
+# _discover_fill MAP FILES TAGGED -- append each "N\001LINE" of TAGGED to
+# MAP[FILES[N-1]] (MAP and FILES are names: an associative and an indexed
+# array).
+_discover_fill() {
+    local -n _df_map="$1" _df_files="$2"
+    local line n
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        n="${line%%$'\001'*}"
+        _df_map[${_df_files[n - 1]}]+="${line#*$'\001'}"$'\n'
+    done <<< "$3"
+}
+
+# _discover_scan FILE... -- fill the three maps for every FILE not yet
+# scanned. An unreadable file reads as empty, as the per-file greps it
+# replaced (2>/dev/null) did; so does an empty one, which is never read.
+_discover_scan() {
+    local f todo=() sep=$'\001' tagged
+    for f in "$@"; do
+        [[ -n "${_DISCOVER_SRC[$f]+x}" ]] && continue
+        _DISCOVER_SRC[$f]=""; _DISCOVER_BUILDS[$f]=""; _DISCOVER_MAKE[$f]=""
+        # Non-empty only: awk opens a file's part on its FIRST line, so an
+        # empty file would get no header and shift every later file's index.
+        [[ -f "$f" && -r "$f" && -s "$f" ]] && todo+=("$f")
+    done
+    (( ${#todo[@]} )) || return 0
+    # One stream for every file: a "\001N" line opens the Nth file's part --
+    # its INDEX, not its path. The make stages below blank quoted strings and
+    # rewrite `$(...)`, and a path line passing through them came out
+    # changed: a checkout under "it's the 'repo'" filed every make under a
+    # key nobody read, and the lint reported clean. A number has nothing in
+    # it for them to touch, and every file in the stream has one, so the
+    # greps below always match at least the headers (a pipeline that matched
+    # nothing would fail, and kill a `set -e` caller).
+    # SOURCES are read off the raw lines; everything else off the JOINED
+    # text -- comments dropped (a whole-line one, and a trailing one with no
+    # quote after its `#`), then backslash continuations joined, because a
+    # line-at-a-time reader sees no targets in a build that wraps. A
+    # continuation never joins across two files.
+    local stream
+    stream=$(awk -v M="$sep" '
+        function flush() { if (have) print "J" buf; have = 0; buf = "" }
+        # By POSITION in ARGV, not by count: a file truncated or made
+        # unreadable after the -s check gets no first line, and a counter
+        # would hand its number, and the numbers after it, to the next.
+        FNR == 1 { flush(); while (ARGV[++n] != FILENAME) ; print M n }
+        /(^|[[:space:];&|{(])(source|\.)[[:space:]]/ && !/^[[:space:]]*#/ {
+            s = $0
+            while (match(s, /lib\/[A-Za-z0-9._-]+\.sh/)) {
+                print "S" substr(s, RSTART + 4, RLENGTH - 4)
+                s = substr(s, RSTART + RLENGTH)
+            }
+        }
+        {
+            l = $0
+            sub(/^[[:space:]]*#.*/, "", l)
+            sub(/[[:space:]]#[^"\047]*$/, "", l)
+            if (have && buf ~ /\\$/) buf = substr(buf, 1, length(buf) - 1) l
+            else { flush(); buf = l; have = 1 }
+        }
+        END { flush() }' "${todo[@]}")
+    local joined
+    joined=$(sed -n -e "/^$sep/p" -e 's/^J//p' <<< "$stream")
+    tagged=$(sed -n -e "/^$sep/p" -e 's/^S//p' <<< "$stream" | _discover_tag | _discover_sort)
+    _discover_fill _DISCOVER_SRC todo "$tagged"
+    # scripts/axl-build.sh, by any path that ends in it, ANYWHERE on the
+    # line -- behind an flock prefix, in a command substitution -- read as
+    # the make-shaped line it is (test_make_args tokenizes it).
+    tagged=$(grep -oE "^$sep.*|scripts/axl-build\\.sh\"?[[:space:]]+[^|;&>]*" <<< "$joined" \
+             | sed -E 's/^scripts\/axl-build\.sh"?[[:space:]]+//' | _discover_tag | _discover_sort)
+    _discover_fill _DISCOVER_BUILDS todo "$tagged"
+    # The two shapes of a make (test_calls_make says which and why).
+    tagged=$( {
+        grep -E "^$sep|make +-C +\"?\\\$\\{?PROJECT_DIR\\}?\"?" <<< "$joined" | _discover_tag
+        sed -E "s/(\"[^\"]*\")|'[^']*'/\1/g" <<< "$joined" \
+            | awk '{ while (match($0, /\$\([^()]*\)/)) {
+                         print substr($0, RSTART + 2, RLENGTH - 3)
+                         $0 = substr($0, 1, RSTART - 1) "@S@" substr($0, RSTART + RLENGTH) }
+                     print }' \
+            | sed -E 's/"[^"]*"/""/g' \
+            | grep -E "^$sep"'|(^|\|\||&&|;|!|\(|(^|[[:space:]])(then|do|else))[[:space:]]*([-A-Za-z0-9_./="'"'"']+[[:space:]]+){0,3}([^[:space:]]*/)?g?make([[:space:];|&)]|$)' \
+            | _discover_tag
+    } | _discover_sort)
+    _discover_fill _DISCOVER_MAKE todo "$tagged"
+}
+
 test_make_args() {
-    local script="$1" files=() f joined line rest w vars tgts prebuilt
+    local script="$1" files=() f line rest w vars tgts prebuilt subst_re='\$\([^()]*\)'
     mapfile -t files < <(test_sourced_files "$script")
     for f in "${files[@]}"; do
-        # Backslash continuations are joined first, because most makes here
-        # wrap across two lines and a line-at-a-time reader sees no targets
-        # at all -- which reads as "clean". Comments go too: `make` in prose
-        # is not a build, and a trailing one used to swallow the real
-        # invocation whole.
+        # Each file's `scripts/axl-build.sh` argument strings, read off its
+        # JOINED text by _discover_scan: continuations joined, because most
+        # builds here wrap across two lines and a line-at-a-time reader sees
+        # no targets at all -- which reads as "clean"; comments dropped,
+        # because a build in prose is not a build, and a trailing one used to
+        # swallow the real invocation whole.
         #
-        # The `$(...)` collapse that used to sit HERE now runs per extracted
-        # invocation, below. Collapsing the file first erased
-        # `out=$(make -C … sneaky)` entirely -- an undeclared fixture the
-        # gate then reported clean. Collapsing afterwards keeps what the
-        # collapse is FOR (a tool built by PATH through a substitution that
-        # contains spaces, which a whitespace tokenizer would tear in two)
-        # and stops it hiding a make from the extractor.
-        joined=$(sed -e 's/^[[:space:]]*#.*//' -e 's/[[:space:]]#[^"'"'"']*$//' "$f" \
-                 | sed -e ':a' -e '/\\$/{N;s/\\\n//;ba}')
+        # The `$(...)` collapse runs per extracted invocation, below.
+        # Collapsing the file first erased `out=$(make -C … sneaky)` entirely
+        # -- an undeclared fixture the gate then reported clean. Collapsing
+        # afterwards keeps what the collapse is FOR (a tool built by PATH
+        # through a substitution that contains spaces, which a whitespace
+        # tokenizer would tear in two) and stops it hiding a build from the
+        # extractor.
+        _discover_scan "$f"
         while IFS= read -r line; do
             [[ -n "$line" ]] || continue
             # Collapse `$(...)` NOW, innermost first, so a substitution with
-            # spaces in it is one token rather than two unreadable ones.
-            rest=$(printf '%s\n' "$line" | sed -e ':s' -e 's/\$([^()]*)/@SUBST@/g' -e 'ts')
+            # spaces in it is one token rather than two unreadable ones. In
+            # bash, not a sed per line: the replacements commute, so the
+            # leftmost-first order reaches the same string.
+            rest="$line"
+            while [[ "$rest" =~ $subst_re ]]; do
+                rest="${rest/"${BASH_REMATCH[0]}"/@SUBST@}"
+            done
             # TWO INVOCATIONS THAT BUILD NOTHING the runner could pre-build,
             # skipped WHOLE and each for a reason, not because the parser
             # could not read them:
@@ -461,16 +647,10 @@ test_make_args() {
             [[ ${#tgts[@]} -gt 0 ]] || continue
             [[ ${#vars[@]} -gt 0 ]] && printf '%s\n' "${vars[@]}"
             printf '%s\n' "${tgts[@]}"
-        # scripts/axl-build.sh, by any path that ends in it, ANYWHERE on the
-        # line -- behind an flock prefix, in a command substitution -- read
-        # as the make-shaped line it is; its own --print-prefix and --abs are
-        # flags, skipped like any other, so a prefix query declares nothing.
-        # A bare `make` of this tree is no longer a build at all: the lint
-        # refuses one (test_calls_make).
-        done < <(printf '%s\n' "$joined" \
-                   | grep -oE 'scripts/axl-build\.sh"?[[:space:]]+[^|;&>]*' \
-                   | sed -E 's/^scripts\/axl-build\.sh"?[[:space:]]+//' \
-                   | sort -u)
+        # Its own --print-prefix and --abs are flags, skipped like any other,
+        # so a prefix query declares nothing. A bare `make` of this tree is
+        # no longer a build at all: the lint refuses one (test_calls_make).
+        done <<< "${_DISCOVER_BUILDS[$f]}"
     done
 }
 
@@ -490,22 +670,14 @@ test_make_args() {
 # ("built $(date); then make sure" is prose either side of the command).
 # NOT seen, by design: `$MAKE`, a quoted command word (`"make"`) and a
 # backtick substitution; still read as one: an unquoted `echo make ...`, a
-# probe such as `command -v make`, and make in a heredoc body.
+# probe such as `command -v make`, and make in a heredoc body. The reading
+# itself is _discover_scan's, done once per file for every test that sources
+# it.
 test_calls_make() {
-    local f joined
+    local f
     while IFS= read -r f; do
-        joined=$(sed -e 's/^[[:space:]]*#.*//' -e 's/[[:space:]]#[^"'"'"']*$//' "$f" \
-                 | sed -e ':a' -e '/\\$/{N;s/\\\n//;ba}')
-        {
-            grep -E 'make +-C +"?\$\{?PROJECT_DIR\}?"?' <<< "$joined"
-            sed -E "s/(\"[^\"]*\")|'[^']*'/\1/g" <<< "$joined" \
-                | awk '{ while (match($0, /\$\([^()]*\)/)) {
-                             print substr($0, RSTART + 2, RLENGTH - 3)
-                             $0 = substr($0, 1, RSTART - 1) "@S@" substr($0, RSTART + RLENGTH) }
-                         print }' \
-                | sed -E 's/"[^"]*"/""/g' \
-                | grep -E '(^|\|\||&&|;|!|\(|(^|[[:space:]])(then|do|else))[[:space:]]*([-A-Za-z0-9_./="'"'"']+[[:space:]]+){0,3}([^[:space:]]*/)?g?make([[:space:];|&)]|$)'
-        } | sort -u || true
+        _discover_scan "$f"
+        [[ -z "${_DISCOVER_MAKE[$f]}" ]] || printf '%s' "${_DISCOVER_MAKE[$f]}"
     done < <(test_sourced_files "$1")
 }
 
@@ -536,7 +708,7 @@ discover_tests() {
         # A glob that matches nothing is passed through as itself: an empty
         # directory must discover nothing, not a test named `test-*.sh`.
         [[ -e "$f" ]] || continue
-        base=$(basename "$f")
+        base="${f##*/}"
         # Skip the unit batch runner, the aggregate runner, and the self-tests.
         discover_is_test_name "$base" || continue
         arch=$(test_meta_field "$f" arch)
@@ -631,7 +803,7 @@ discover_drop_local_only() {
 }
 
 discover_emit_ctest() {
-    local want="$1" run_one="$2" prep="$3" f b arch lo needs guest est cpu labels n
+    local want="$1" run_one="$2" prep="$3" f b arch lo needs guest leases est cpu labels n
     local -a paths=() _needs=()
     local selected
     selected=$(discover_tree_tests --arch "$want" --include-local-only) || {
@@ -656,9 +828,16 @@ discover_emit_ctest() {
         # keeps the first attempt's log. NOT ctest's --repeat, which repeats
         # every test -- the unit ratchet and gate.qloop included.
         printf 'add_test([==[integration.%s]==] bash [==[%s]==] --retry [==[%s]==])\n' "$b" "$run_one" "$f"
+        # Every test, named once: the including script tells each the run's
+        # pool (AXL_IT_POOL_SOCK) once it has resolved it, after this include.
+        printf 'list(APPEND AXL_IT_ALL [==[integration.%s]==])\n' "$b"
         # A guest= test is recorded with its class: pool mode (AXL_IT_POOL),
         # applied by the including script at ctest time, gives it a slot.
         [[ -n "$guest" ]] && printf 'list(APPEND AXL_IT_GUEST [==[integration.%s=%s]==])\n' "$b" "$guest"
+        # ...and a test that leases for itself, with the classes it leases
+        # (leases=): pool mode gives it a slot of each, as it does a guest=.
+        leases=$(test_meta_leases "$f")
+        [[ -n "$leases" ]] && printf 'list(APPEND AXL_IT_LEASES [==[integration.%s=%s]==])\n' "$b" "$leases"
         printf 'set_tests_properties([==[integration.%s]==] PROPERTIES LABELS [==[%s]==] PROCESSORS %s TIMEOUT ${AXL_IT_TIMEOUT} ${AXL_IT_TERM} SKIP_RETURN_CODE 77 FIXTURES_REQUIRED [==[integration.prep;integration.tmp]==] ENVIRONMENT "${AXL_IT_ENV}" WORKING_DIRECTORY "${AXL_IT_WORKDIR}")\n' \
             "$b" "$labels" "$cpu"
         printf 'if(NOT [==[integration.%s]==] IN_LIST AXL_IT_COSTED)\n    set_tests_properties([==[integration.%s]==] PROPERTIES COST %s)\nendif()\n' \
@@ -712,9 +891,12 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--lint" ]]; then
     # embedded askpass script), which is skipped to its terminator.
     _discover_reaches_nsh_text() {
         local fn
+        # A call may stand behind environment assignments, a value quoted
+        # or bare (`WAIT="sleep.efi 3" sshd_boot ""`): still the call.
+        local env_re=$'([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|\'[^\']*\'|[^[:space:]"\'])*[[:space:]]+)*'
         while IFS= read -r fn; do
             [[ "$fn" == - ]] && return 0
-            grep -qE "^[[:space:]]*${fn}([[:space:]]|\$)" "$@" && return 0
+            grep -qE "^[[:space:]]*${env_re}${fn}([[:space:]]|\$)" "$@" && return 0
         done < <(awk '
             FNR == 1 { fn = ""; hd = "" }
             hd != "" {                 # inside a heredoc body: not shell code
@@ -731,12 +913,32 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--lint" ]]; then
                 gsub(/[ \t"\047]/, "", w); hd = w }' "$@")
         return 1
     }
-    _d="${TEST_LINT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+    _d="${TEST_LINT_DIR:-$(dirname "${BASH_SOURCE[0]}")/..}"
+    # Canonical, as test_sourced_files spells a lib (`cd && pwd`): a
+    # relative or trailing-slash TEST_LINT_DIR otherwise missed every
+    # prescanned answer and re-read each file in a subshell.
+    _d="$(cd "$_d" && pwd)" || {
+        echo "check-test-meta: cannot read the test directory ${TEST_LINT_DIR:-}" >&2
+        exit 2
+    }
     _classes="${TEST_LINT_CLASSES:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../pool" && pwd)/classes.toml}"
+    # A guest= class may be one only axlvmpool.toml defines (the off-network
+    # sshd boots, P6 slice 5): axlpool cannot serve it, so the registration
+    # boots the test there and says so (integration.pool-unserved).
+    # Beside an overridden classes file (a selftest's stub tree), not this
+    # tree's: the lint reads one tree's classes.
+    if [[ -n "${TEST_LINT_CLASSES:-}" ]]; then
+        _vmclasses="${TEST_LINT_VMCLASSES:-$(dirname "$TEST_LINT_CLASSES")/axlvmpool.toml}"
+    else
+        _vmclasses="${TEST_LINT_VMCLASSES:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/axlvmpool.toml}"
+    fi
     _miss=0
+    # Every test and lib read in ONE pass, in this shell, so the `$(...)`
+    # callers below find each file's answer instead of re-reading it.
+    _discover_scan "$_d"/test-*.sh "$_d"/lib/*.sh
     for _f in "$_d"/test-*.sh; do
         [[ -e "$_f" ]] || continue   # the unmatched glob itself (see discover_tests)
-        _b="$(basename "$_f")"
+        _b="${_f##*/}"
         case "$_b" in
             test-axl.sh|test-all.sh|test-*-selftest.sh) continue ;;
         esac
@@ -765,39 +967,43 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--lint" ]]; then
                 _miss=1
                 continue
             fi
-            grep -qxF "$_w" <<< "$_declared" \
+            _discover_has_line "$_declared" "$_w" \
                 || { echo "$_b builds $_w but does not declare it (add builds=... to its # test-meta: header)"; _miss=1; }
         done <<< "$_actual"
         while IFS= read -r _w; do
             [[ -n "$_w" ]] || continue
-            grep -qxF "$_w" <<< "$_actual" \
+            _discover_has_line "$_actual" "$_w" \
                 || { echo "$_b declares $_w but its build line does not build it (stale builds= entry)"; _miss=1; }
         done <<< "$_declared"
+        test_meta_get "$_f" size-gate; _sg="$TEST_META_VALUE"
+        _sgp=$(size_gate_paths "$_f")
         # A size gate on a target the test does not build would walk the
         # graph of an image nobody measures -- and a typo'd target name would
         # route nothing at all. Held to builds=, which is held to the build
         # line above, so the chain ends at what the script really builds.
         while IFS= read -r _w; do
             [[ -n "$_w" ]] || continue
-            grep -qxF "$_w" <<< "$_declared" \
+            _discover_has_line "$_declared" "$_w" \
                 || { echo "$_b size-gates $_w, which its builds= does not build"; _miss=1; }
-        done < <(test_meta_field "$_f" size-gate | tr ',' '\n')
+        done < <(discover_csv_lines "$_sg")
         # The two halves of a size gate go together: a size-gate= with no
         # paths routes nothing to it, and paths with no target name nothing
         # the drift check can derive.
-        if [[ -n "$(test_meta_field "$_f" size-gate)" && -z "$(size_gate_paths "$_f")" ]]; then
-            echo "$_b size-gates $(test_meta_field "$_f" size-gate) but declares no size-gate-paths="; _miss=1
+        if [[ -n "$_sg" && -z "$_sgp" ]]; then
+            echo "$_b size-gates $_sg but declares no size-gate-paths="; _miss=1
         fi
-        if [[ -z "$(test_meta_field "$_f" size-gate)" && -n "$(size_gate_paths "$_f")" ]]; then
+        if [[ -z "$_sg" && -n "$_sgp" ]]; then
             echo "$_b declares size-gate-paths= but no size-gate= target"; _miss=1
         fi
-        if [[ -z "$(test_meta_field "$_f" size-gate)" && -n "$(test_meta_field "$_f" size-gate-exclude)" ]]; then
+        test_meta_get "$_f" size-gate-exclude
+        if [[ -z "$_sg" && -n "$TEST_META_VALUE" ]]; then
             echo "$_b declares size-gate-exclude= but no size-gate= target"; _miss=1
         fi
         # build-backend= chose make or cmake for builds= until the Makefile
         # was retired (5.0.0): a test still declaring it names a build that
         # no longer exists.
-        if [[ -n "$(test_meta_field "$_f" build-backend)" ]]; then
+        test_meta_get "$_f" build-backend
+        if [[ -n "$TEST_META_VALUE" ]]; then
             echo "$_b: build-backend= is retired with the Makefile (5.0.0); remove it"
             _miss=1
         fi
@@ -815,7 +1021,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--lint" ]]; then
         # calls (its pooled mode, design §6.9) -- each way of getting that
         # wrong named here, not discovered at run time by a pooled guest
         # refusing it.
-        _g=$(test_meta_field "$_f" guest)
+        test_meta_get "$_f" guest; _g="$TEST_META_VALUE"
         mapfile -t _srcs < <(test_sources "$_f" "$_d")
         # Every guest is accounted for: a test that launches one names the
         # class it runs on, or says `guest=none` -- the boot is deliberate --
@@ -834,8 +1040,10 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--lint" ]]; then
         else
             if [[ ! -f "$_classes" ]]; then
                 echo "$_b: guest=$_g, but there is no $_classes"; _miss=1
-            elif ! grep -qE "^[[:space:]]*\[class\.${_g//./\\.}\][[:space:]]*(#.*)?$" "$_classes"; then
-                echo "$_b: guest=$_g is not a class in $_classes"; _miss=1
+            elif ! grep -qE "^[[:space:]]*\[class\.${_g//./\\.}\][[:space:]]*(#.*)?$" "$_classes" \
+                    && ! { [[ -f "$_vmclasses" ]] \
+                           && grep -qE "^[[:space:]]*\[class\.${_g//./\\.}\][[:space:]]*(#.*)?$" "$_vmclasses"; }; then
+                echo "$_b: guest=$_g is not a class in $_classes or $_vmclasses"; _miss=1
             fi
             # A GENERATED script counts when the test REACHES test_use_nsh_text:
             # called at the top level of the test or of a lib/*.sh it sources
@@ -848,10 +1056,37 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--lint" ]]; then
                     || { echo "$_b: guest=$_g but no ${_b%.sh}.nsh beside it"; _miss=1; }
             elif _discover_reaches_nsh_text "${_srcs[@]}"; then
                 :
-            elif ! grep -qE '^[^#]*(scripts/run-qemu\.sh|\$\{?RUN_QEMU)' "$_f"; then
+            elif ! grep -qE '^[^#]*(scripts/run-qemu\.sh|\$\{?RUN_QEMU)' "${_srcs[@]}"; then
+                # The test or a lib/*.sh it sources (console-device-lib.sh's
+                # run_scenario) runs run-qemu.sh.
                 echo "$_b: guest=$_g but runs no guest the pool can take (no test_use_nsh, no call reaching test_use_nsh_text, no scripts/run-qemu.sh call)"
                 _miss=1
             fi
+        fi
+        # leases=: a guest=none test that leases for itself names classes
+        # that exist. Beside guest=<class> it is wrong -- that test's one
+        # lease is the runner's -- and the slots would be counted twice.
+        test_meta_get "$_f" leases
+        if [[ -n "$TEST_META_VALUE" ]]; then
+            if [[ "$_g" != none ]]; then
+                if [[ -n "$_g" ]]; then _gw="guest=$_g"; else _gw="no guest="; fi
+                echo "$_b: leases= is for a guest=none test that leases for itself, not beside $_gw"
+                _miss=1
+            fi
+            IFS=',' read -r -a _lc <<< "$TEST_META_VALUE"
+            _lseen=" "
+            for _c in "${_lc[@]}"; do
+                # Twice is one group asking two slots of one class at once.
+                if [[ "$_lseen" == *" $_c "* ]]; then
+                    echo "$_b: leases=$_c is named twice"; _miss=1; continue
+                fi
+                _lseen+="$_c "
+                if [[ ! -f "$_classes" ]]; then
+                    echo "$_b: leases=$_c, but there is no $_classes"; _miss=1
+                elif ! grep -qE "^[[:space:]]*\[class\.${_c//./\\.}\][[:space:]]*(#.*)?$" "$_classes"; then
+                    echo "$_b: leases=$_c is not a class in $_classes"; _miss=1
+                fi
+            done
         fi
     done
     [[ $_miss -eq 0 ]] && echo "check-test-meta: clean ($(AXL_DISCOVER_DIR="$_d" discover_tests --include-local-only | wc -l) tests, builds= matches every build line)"

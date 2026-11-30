@@ -502,14 +502,16 @@ rows_check(
 
 /* Lines for the Shell's scroll-back, which keeps its own copy of the
    screen: 10 short ones, one exactly as wide as the narrowest ConOut device
-   (which wraps it where a wider first device does not), `SR-H-NEXT`, 20
-   more, `SR-H-END`. The test pages back and reads the copy off the
-   display. In all, a few rows more than a 31-row screen, so Page Up has
-   history to page to (it pages half a screen, or to the top) and the wide
-   line lands near the top of the redrawn page, nowhere near its edges. */
+   (which wraps it where a wider first device does not), `SR-H-NEXT`,
+   ROWS - 7 more, `SR-H-END <width>` naming the wide line's width (the
+   console's size is the firmware's choice, so the test cannot assume it).
+   The test pages back and reads the copy off the display. Sized from the
+   console's ROWS so about eight rows scroll off whatever the mode: Page Up
+   then has history to page to (it pages half a screen, or to the top), and
+   the page it returns to still holds the wide line, nowhere near its edges. */
 static int
 history_lines(
-    void
+    uint32_t rows
     )
 {
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *dev[8];
@@ -526,10 +528,10 @@ history_lines(
     }
     axl_printf("%s\n", wrap_text(line, "SR-H-WIDE", narrow));
     axl_print("SR-H-NEXT\n");
-    for (unsigned i = 11; i <= 30; i++) {
+    for (unsigned i = 11; i <= 10 + rows - 7; i++) {
         axl_printf("SR-H %02u\n", i);
     }
-    axl_print("SR-H-END\n");
+    axl_printf("SR-H-END %u\n", (unsigned)narrow);
     return 0;
 }
 
@@ -576,7 +578,12 @@ main(int argc, char **argv)
         return cross_stream();
     }
     if (argc > 1 && axl_strcmp(argv[1], "history") == 0) {
-        return history_lines();
+        uint32_t rows = 0;
+        if (argc < 3 || axl_str_to_u32(argv[2], 10, &rows, NULL) != AXL_OK || rows < 25) {
+            axl_print("SR-H usage: history ROWS (the console's rows, at least 25)\n");
+            return 1;
+        }
+        return history_lines(rows);
     }
     if (argc > 1 && axl_strcmp(argv[1], "rows") == 0) {
         return rows_check();

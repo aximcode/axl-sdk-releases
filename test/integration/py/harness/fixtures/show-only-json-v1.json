@@ -1,0 +1,322 @@
+{
+  "backtraceGraph": {
+    "commands": [
+      "add_test"
+    ],
+    "files": [
+      "/TREE/axl-integration-ctest.cmake"
+    ],
+    "nodes": [
+      {
+        "file": 0
+      }
+    ]
+  },
+  "kind": "ctestInfo",
+  "tests": [
+    {
+      "command": [
+        "/usr/bin/bash",
+        "/REPO/test/integration/lib/run-one.sh",
+        "--retry",
+        "/REPO/test/integration/test-9p-qemu.sh"
+      ],
+      "name": "integration.test-9p-qemu",
+      "properties": [
+        {
+          "name": "COST",
+          "value": 20.0
+        },
+        {
+          "name": "DEPENDS",
+          "value": [
+            "integration.pool",
+            "integration.prep",
+            "integration.tmp-setup"
+          ]
+        },
+        {
+          "name": "ENVIRONMENT",
+          "value": [
+            "AXL_ONE_LOGDIR=/TREE/integration-logs",
+            "AXL_ONE_ARCH=X64",
+            "AXL_ONE_PROJECT_DIR=/REPO",
+            "AXL_TEST_TIMEOUT=900",
+            "AXL_PREBUILT_MANIFEST=/TREE/integration-logs/_prebuilt",
+            "AXL_QEMU_TMPDIR=/dev/shm/axl-ct-0123456789",
+            "TMPDIR=/tmp/axl-012345",
+            "AXL_SHELL_LAUNCHER=1",
+            "AXL_TEST_CACHE=/REPO/test/integration/.test-cache",
+            "AXL_IT_POOL_SOCK="
+          ]
+        },
+        {
+          "name": "FIXTURES_REQUIRED",
+          "value": [
+            "integration.pool",
+            "integration.prep",
+            "integration.tmp"
+          ]
+        },
+        {
+          "name": "LABELS",
+          "value": [
+            "arch:both",
+            "guest:standard",
+            "integration"
+          ]
+        },
+        {
+          "name": "SKIP_RETURN_CODE",
+          "value": 77
+        },
+        {
+          "name": "TIMEOUT",
+          "value": 2736.0
+        },
+        {
+          "name": "TIMEOUT_SIGNAL_NAME",
+          "value": "SIGTERM"
+        },
+        {
+          "name": "TIMEOUT_SIGNAL_GRACE_PERIOD",
+          "value": 30.0
+        },
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "/REPO"
+        }
+      ]
+    },
+    {
+      "command": [
+        "/usr/bin/bash",
+        "/REPO/test/integration/lib/ctest-tmpbase.sh",
+        "setup",
+        "/dev/shm/axl-ct-0123456789",
+        "/TREE/integration-logs/.run-owner",
+        "--scratch",
+        "/tmp/axl-012345"
+      ],
+      "name": "integration.tmp-setup",
+      "properties": [
+        {
+          "name": "FIXTURES_SETUP",
+          "value": [
+            "integration.tmp"
+          ]
+        },
+        {
+          "name": "LABELS",
+          "value": [
+            "prep"
+          ]
+        },
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "/TREE/test/integration"
+        }
+      ]
+    },
+    {
+      "command": [
+        "/usr/bin/bash",
+        "/REPO/test/integration/lib/pool-or-boot.sh",
+        "--class",
+        "unit",
+        "--arch",
+        "X64",
+        "--tree",
+        "/REPO",
+        "--log",
+        "/TREE/integration-logs/unit-pool/AxlTestMem.log",
+        "--",
+        "bash",
+        "/REPO/test/integration/test-axl.sh",
+        "--arch",
+        "X64"
+      ],
+      "name": "unit.AxlTestMem",
+      "properties": [
+        {
+          "name": "COST",
+          "value": 10.0
+        },
+        {
+          "name": "DEPENDS",
+          "value": [
+            "integration.pool",
+            "integration.prep",
+            "integration.tmp-setup",
+            "unit.counts-reset"
+          ]
+        },
+        {
+          "name": "ENVIRONMENT",
+          "value": [
+            "AXL_ONE_LOGDIR=/TREE/integration-logs",
+            "AXL_ONE_ARCH=X64",
+            "AXL_ONE_PROJECT_DIR=/REPO",
+            "AXL_TEST_TIMEOUT=900",
+            "AXL_PREBUILT_MANIFEST=/TREE/integration-logs/_prebuilt",
+            "AXL_QEMU_TMPDIR=/dev/shm/axl-ct-0123456789",
+            "TMPDIR=/tmp/axl-012345",
+            "TEST_APPS_ONLY=AxlTestMem",
+            "TEST_SKIP_RATCHET=1",
+            "TEST_COUNT_FILE=/TREE/integration-logs/unit-counts/AxlTestMem",
+            "TEST_TIMEOUT_SCALE=2"
+          ]
+        },
+        {
+          "name": "FIXTURES_REQUIRED",
+          "value": [
+            "integration.pool",
+            "integration.prep",
+            "integration.tmp",
+            "unit.counts"
+          ]
+        },
+        {
+          "name": "LABELS",
+          "value": [
+            "arch:x64",
+            "unit"
+          ]
+        },
+        {
+          "name": "TIMEOUT",
+          "value": 300.0
+        },
+        {
+          "name": "TIMEOUT_SIGNAL_NAME",
+          "value": "SIGTERM"
+        },
+        {
+          "name": "TIMEOUT_SIGNAL_GRACE_PERIOD",
+          "value": 30.0
+        },
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "/REPO"
+        }
+      ]
+    },
+    {
+      "command": [
+        "/usr/bin/nice",
+        "-n",
+        "15",
+        "/usr/bin/python3.12",
+        "/REPO/scripts/check-output-ascii.py"
+      ],
+      "name": "gate.check-ascii",
+      "properties": [
+        {
+          "name": "DEPENDS",
+          "value": [
+            "integration.prep"
+          ]
+        },
+        {
+          "name": "LABELS",
+          "value": [
+            "check",
+            "gate",
+            "verify:gates"
+          ]
+        },
+        {
+          "name": "TIMEOUT",
+          "value": 1800.0
+        },
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "/REPO"
+        }
+      ]
+    },
+    {
+      "command": [
+        "/usr/bin/python3.12",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "--axl-arch=X64",
+        "--axl-retry=1",
+        "--axl-bundle",
+        "tools/test_tools.py"
+      ],
+      "name": "pytest.tools/test_tools.py",
+      "properties": [
+        {
+          "name": "COST",
+          "value": 36.0
+        },
+        {
+          "name": "DEPENDS",
+          "value": [
+            "integration.pool",
+            "pytest.prep"
+          ]
+        },
+        {
+          "name": "ENVIRONMENT",
+          "value": [
+            "AXL_PYTEST_PREBUILT=1",
+            "AXL_PYTEST_LOGDIR=/TREE/integration-logs",
+            "AXL_TEST_TIMEOUT=900",
+            "AXL_PYTEST_EST=36",
+            "AXL_PYTEST_CACHE=/REPO/test/integration/.test-cache",
+            "AXL_PYTEST_POOL_SOCK=",
+            "AXL_PYTEST_POOL_OFF=AXL_IT_POOL=off",
+            "AXL_POOL_CODE_ID="
+          ]
+        },
+        {
+          "name": "FIXTURES_REQUIRED",
+          "value": [
+            "integration.pool",
+            "pytest.prep"
+          ]
+        },
+        {
+          "name": "LABELS",
+          "value": [
+            "arch:both",
+            "bundle",
+            "bundle:tools",
+            "guest:plain",
+            "integration",
+            "pytest"
+          ]
+        },
+        {
+          "name": "SKIP_RETURN_CODE",
+          "value": 77
+        },
+        {
+          "name": "TIMEOUT",
+          "value": 900.0
+        },
+        {
+          "name": "TIMEOUT_SIGNAL_NAME",
+          "value": "SIGTERM"
+        },
+        {
+          "name": "TIMEOUT_SIGNAL_GRACE_PERIOD",
+          "value": 30.0
+        },
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "/REPO/test/integration/py"
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 1,
+    "minor": 0
+  }
+}

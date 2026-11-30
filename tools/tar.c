@@ -911,6 +911,7 @@ do_extract(
     if (interrupted) {
         axl_printerr("tar: interrupted\n");
         rc = 1;
+        axl_signal_reraise();   /* the Ctrl-C ended tar: stop the script that ran it */
     }
     if (report_archive_end(st) != 0) { rc = 1; }
     /* extract_file removes every temporary it creates, on every path; this

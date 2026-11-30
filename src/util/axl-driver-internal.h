@@ -3,7 +3,8 @@
 
 /*
  * axl-driver-internal.h — cross-TU internals shared between axl-driver.c
- * and axl-shared-driver.c. Not part of the public API.
+ * and its neighbours (axl-shared-driver.c, axl-driver-packed.c, the image
+ * and service loaders). Not part of the public API.
  *
  * Threads an AxlEmbeddedImageInfo through the embedded-driver load path
  * without breaking the public axl_driver_ensure_with_embedded signature:
@@ -17,6 +18,7 @@
 #include <stddef.h>
 
 #include <axl/axl-driver.h>   /* AxlEmbeddedImageInfo, AxlGuid */
+#include "../pack/axl-pack-format.h"   /* AxlPackStatus */
 
 /*
  * axl_driver_cleanup WITHOUT its last step, giving newlib's arena back to the
@@ -76,6 +78,29 @@ _axl_driver_load_buffer_at(
     const void      *buf,
     size_t           len,
     AxlDriverHandle *out);
+
+/*
+ * Unpack the payload of a packed image (the bytes of its .axlpack section)
+ * into a fresh axl_malloc buffer the caller frees: an axl_pack_unpack for
+ * this machine. AXL_PACK_OK with *out_raw / *out_raw_len set, else the pack
+ * status, with both NULL / 0.
+ */
+typedef AxlPackStatus (*AxlDriverUnpackFn)(
+    const void  *payload,
+    size_t       payload_len,
+    void       **out_raw,
+    size_t      *out_raw_len);
+
+/*
+ * Install the unpacker the loaders use for a packed image. Until something
+ * installs one, driver_load_from_buffer still DETECTS a packed image but
+ * refuses it. axl_driver_support_packed (axl-driver-packed.c) is the only
+ * caller, and the only reference from a loader to axl_pack_unpack: an image
+ * that never calls it never links the LZMA decoder (gate.check-pack-optin).
+ */
+void
+_axl_driver_set_unpack(
+    AxlDriverUnpackFn fn);
 
 /*
  * axl_driver_load without the refusal of the running image's own file: for

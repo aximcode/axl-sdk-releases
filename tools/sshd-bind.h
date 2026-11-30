@@ -3,27 +3,18 @@
 
 /**
  * @file sshd-bind.h
- * @brief The pure half of the `sshd` tool's console binding.
+ * @brief The pure, sshd-only half of the `sshd` tool's console binding.
  *
- * Everything here is arithmetic on bytes and a small table: no UEFI, no
- * I/O, no allocation, no clock of its own (every entry point is handed
- * "now" in milliseconds).  That is what lets it be unit-tested exactly.
+ * Everything here is arithmetic on bytes and small tables: no UEFI, no
+ * I/O, no clock of its own.  That is what lets it be unit-tested exactly.
  *
- * Three pieces:
- *
- *  - an input reassembler (SshdInput), which turns the arbitrary packet
- *    boundaries of an SSH channel into whole keystrokes for
- *    axl_console_input_inject_text(), which treats every call as
- *    self-contained and so mis-reads an escape sequence or a UTF-8
- *    character cut in two;
- *  - the session table (SshdSessions), the set of shell channels that are
- *    watching the console, each either live or BEHIND;
- *  - the rule for when a late joiner or a recovered session may be handed
- *    a repaint (sshd_bind_snapshot_allowed()), the repaint's own progress,
- *    and how one flush of console output reaches one session
- *    (sshd_fan_write());
- *  - a per-session pending-input queue (SshdPend) that holds what the
- *    console's 63-key ring cannot take yet, in order and in whole runs.
+ * The transport-independent pieces -- the input reassembler, the session
+ * table, the repaint and fan-out rules, the pending-input queue, the
+ * take-over state, the rate limiter and the terminal fit -- are
+ * AxlConsoleShare's (src/util/axl-console-share-internal.h).  What stays
+ * here is sshd's own policy: what the release of the console means for
+ * sshd's status, setup and goodbye lines; its log, banner, address list
+ * and host-key list.
  */
 
 #ifndef AXL_TOOLS_SSHD_BIND_H
@@ -32,327 +23,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-
-/** How long an incomplete trailing escape sequence or UTF-8 character is
- *  held waiting for its remainder before it is given up on.
- *
- *  The cost is paid by exactly one key: a bare Esc, which cannot be told
- *  from the start of a sequence and so reaches the Shell this much late.
- *  The benefit is a sequence split across two packets (an MTU boundary, a
- *  coalescing middlebox) being read as the arrow key it is, not as Esc,
- *  '[' and 'A'.
- *
- *  100 ms, from how other software that faces the same ambiguity is tuned:
- *  readline waits 500 ms (keyseq-timeout), tmux defaults to 500 ms
- *  (escape-time) and is routinely cut to 10-50 ms, vim's defaults.vim uses
- *  100 ms (ttimeoutlen), neovim 50 ms, fish 30 ms, zsh 400 ms (KEYTIMEOUT).
- *  Those are tuned for serial lines and slow links, where the bytes of one
- *  sequence really can be far apart.  Here an SSH client writes a whole
- *  sequence in one channel-data packet, so a split is the rare case and
- *  the gap inside it is network jitter, not a typing delay; 100 ms
- *  covers a slow WAN's jitter while a bare Esc stays under the roughly
- *  100 ms a person perceives as instant. */
-#define SSHD_ESC_TIMEOUT_MS    100
-
-/** Longest escape sequence the reassembler will hold: room for the longest
- *  key a terminal sends, modifyOtherKeys' ESC [ 27 ; 5 ; 9 ~ (10 bytes) and
- *  CSI-u's ESC [ 127 ; 5 u, with some to spare.  A longer one is malformed
- *  and is dropped. */
-#define SSHD_INPUT_PEND_MAX    16
-
-/** Most bytes of an overlong escape sequence that are swallowed before the
- *  reassembler gives up skipping and treats what follows as ordinary input,
- *  so a stream of parameter bytes cannot silence a session indefinitely. */
-#define SSHD_DISCARD_MAX       64
-
-/** Most shell sessions the table holds at once. */
-#define SSHD_SESSIONS_MAX      16
-
-/**
- * Per-session input reassembly state.  Zero-initialise before first use
- * (`SshdInput in = {0};`); there is no init function and nothing to free.
- */
-typedef struct {
-    uint8_t  pend[SSHD_INPUT_PEND_MAX]; ///< held bytes: an unfinished escape or UTF-8 sequence
-    size_t   npend;                     ///< bytes in pend[]
-    uint64_t pend_since_ms;             ///< when the last byte joined pend[] / was skipped, or the last CR was seen
-    bool     last_cr;                   ///< the previous byte was CR, so an LF now is its CRLF tail
-    bool     discarding;                ///< an overlong sequence is being skipped up to its final byte
-    uint8_t  ndiscard;                  ///< bytes skipped so far in this overlong sequence
-} SshdInput;
-
-/** What an emitted run is. */
-typedef enum {
-    SSHD_IN_TEXT,   ///< bytes for axl_console_input_inject_text(): whole sequences only
-    SSHD_IN_CTRL    ///< one control key; bytes[0] is the lower-case letter 'a'..'z'
-} SshdInKind;
-
-/**
- * Receives each run of reassembled input, in input order.
- *
- * @param kind   ///< SSHD_IN_TEXT or SSHD_IN_CTRL
- * @param bytes  ///< the run; NOT NUL-terminated, valid only during the call
- * @param len    ///< its length: >= 1; exactly 1 for SSHD_IN_CTRL
- * @param ud     ///< the pointer given to sshd_input_feed() / sshd_input_tick()
- *
- * A TEXT run is never split inside an escape sequence, an Alt chord or a
- * UTF-8 character, so each may be handed to inject_text() independently.
- * A CTRL run is meant for axl_console_input_inject_key_ex(0, letter, ...)
- * with the left-Control shift state (plus VALID) and the toggle state 0xC0
- * (AXL_CONSOLE_TOGGLE_KEYBOARD) -- the key inject_text() itself would make
- * of the control byte, as a USB keyboard reports it; it is a run of its own
- * only so the caller can order it (Ctrl-S) or let it jump the queue
- * (Ctrl-C).
- */
-typedef void (*SshdInEmit)(SshdInKind kind, const char *bytes, size_t len, void *ud);
-
-/**
- * @brief Feed one packet of channel data through the reassembler.
- *
- * Applies, in order of precedence per byte:
- *  - CR becomes CR; LF becomes CR; an LF directly after a CR (even in an
- *    earlier packet) is swallowed, so CRLF is one Enter (the Shell takes
- *    only CR as Enter).  A CRLF whose halves arrive more than
- *    SSHD_ESC_TIMEOUT_MS apart is two Enters;
- *  - 0x01..0x1A other than BS (0x08), TAB (0x09), LF and CR are control
- *    keys, emitted as SSHD_IN_CTRL with the letter 'a'..'z' (0x03 gives
- *    'c', 0x13 gives 's'); BS and TAB stay text, being keys the Shell
- *    already understands, and so do NUL (Ctrl-Space) and 0x1C..0x1F, which
- *    the decoder turns into their Ctrl chords;
- *  - ESC starts a sequence: ESC [ params final, or ESC O final, is held
- *    until complete and emitted whole.  One that outgrows
- *    SSHD_INPUT_PEND_MAX is dropped through its final byte, the skip ending
- *    early at a control byte, a byte >= 0x7f, SSHD_ESC_TIMEOUT_MS of
- *    silence or SSHD_DISCARD_MAX bytes.  A sequence broken off by a control
- *    or non-ASCII byte is emitted as the keys it was (the same as when it
- *    times out), and the byte is then processed afresh.  Its bytes end the
- *    run they join -- text earlier in the same packet coalesces with them
- *    -- so nothing typed after the break is glued onto the sequence.
- *    An Alt chord is ESC and its key IN THE SAME PACKET, as a terminal
- *    sends it: ESC and a control key (one of the bytes above that become
- *    SSHD_IN_CTRL) is one Alt chord, emitted whole as text; ESC ESC ending
- *    a packet is one run (Alt+Esc); ESC and any other byte ends the hold,
- *    and that byte is processed afresh in the same run (an LF still
- *    becoming CR), where the decoder reads ESC and that key as one Alt
- *    chord.  An ESC held from an earlier packet is a bare Esc, a run of its
- *    own, whatever the next packet starts with -- Esc then Ctrl-C is still
- *    the break, Esc then x is two keys -- except '[' or 'O', which continue
- *    a sequence split across packets;
- *  - a UTF-8 lead byte is held until its continuation bytes arrive.
- *    Only well-formed UTF-8 is passed on: overlong forms, surrogates and
- *    code points above U+10FFFF are dropped here, because the console
- *    input decoder does not validate and would turn them into bogus keys.
- *    A stray continuation byte is dropped too;
- *  - everything else is text.
- *
- * Adjacent text is coalesced into one run.  Anything held for
- * SSHD_ESC_TIMEOUT_MS or more is resolved first, exactly as
- * sshd_input_tick() would have, and as a run of its own: a stale ESC must
- * not be glued to a following '[' and read back as a sequence.
- *
- * @param in      ///< session state; must not be NULL
- * @param buf     ///< the packet bytes; may be NULL only when len is 0
- * @param len     ///< packet length
- * @param now_ms  ///< a monotonic millisecond clock
- * @param emit    ///< run sink; must not be NULL
- * @param ud      ///< passed through to emit
- */
-void sshd_input_feed(
-    SshdInput     *in,
-    const uint8_t *buf,
-    size_t         len,
-    uint64_t       now_ms,
-    SshdInEmit     emit,
-    void          *ud);
-
-/**
- * @brief Resolve held input that has waited long enough.
- *
- * Call from a periodic tick.  When something has been held for
- * SSHD_ESC_TIMEOUT_MS or more, a held escape prefix (a lone ESC, or ESC
- * with its introducer and no final byte) is emitted as text, as the keys
- * it would have been without reassembly; a held partial UTF-8 character
- * is dropped.  The "previous byte was CR" memory expires on the same
- * timeout, so an LF typed seconds after an Enter is a second Enter.  A
- * clock that has gone backwards counts as expired.
- *
- * @param in      ///< session state; must not be NULL
- * @param now_ms  ///< a monotonic millisecond clock
- * @param emit    ///< run sink; must not be NULL
- * @param ud      ///< passed through to emit
- */
-void sshd_input_tick(
-    SshdInput *in,
-    uint64_t   now_ms,
-    SshdInEmit emit,
-    void      *ud);
-
-/** One shell channel watching the console. */
-typedef struct {
-    void      *chan;    ///< the caller's channel handle; the lookup key, never dereferenced
-    SshdInput  in;      ///< this session's input reassembly state
-    bool       behind;  ///< fell behind on output: skipped by the fan-out until repainted
-    bool       used;    ///< slot is occupied (table internals)
-    uint32_t   seq;     ///< admission order (table internals)
-} SshdSession;
-
-/**
- * The session table.  Zero-initialise before first use
- * (`SshdSessions t = {0};`); there is nothing to free.  A removal leaves
- * the slot reusable and never moves another session, so a pointer to a
- * live session stays valid until that session is removed.
- */
-typedef struct {
-    SshdSession slots[SSHD_SESSIONS_MAX];  ///< storage
-    uint32_t    next_seq;                  ///< admission counter (table internals)
-} SshdSessions;
-
-/** Which sessions sshd_sessions_each() visits. */
-typedef enum {
-    SSHD_SESS_LIVE,     ///< not BEHIND: the ones a fan-out writes to
-    SSHD_SESS_BEHIND,   ///< BEHIND: the ones owed a repaint
-    SSHD_SESS_ANY       ///< all of them
-} SshdSessSel;
-
-/** Per-session callback for sshd_sessions_each().
- *  May call sshd_sessions_remove() on any session, including the one it
- *  was handed.  Must not use that pointer after removing it. */
-typedef void (*SshdSessFn)(SshdSession *s, void *ud);
-
-/**
- * @brief Admit a session.
- *
- * The new session starts BEHIND: it owes a snapshot before it may
- * receive live output, which is how a late join and a recovery are the
- * same path.  Its input state starts zeroed.
- *
- * @param t     ///< the table
- * @param chan  ///< the caller's channel handle; must not be NULL
- * @return the session, or NULL when chan is NULL, already present, or
- *         the table is full (SSHD_SESSIONS_MAX)
- */
-SshdSession *sshd_sessions_add(SshdSessions *t, void *chan);
-
-/**
- * @brief Remove a session.
- *
- * Safe from inside an sshd_sessions_each() callback; the session is
- * not visited afterwards if it had not been yet.
- *
- * @param t     ///< the table
- * @param chan  ///< the handle given to sshd_sessions_add()
- * @return true if a session was removed, false if chan is not present
- */
-bool sshd_sessions_remove(SshdSessions *t, void *chan);
-
-/**
- * @brief Look a session up by its channel handle.
- *
- * @param t     ///< the table
- * @param chan  ///< the handle given to sshd_sessions_add()
- * @return the session, or NULL
- */
-SshdSession *sshd_sessions_find(SshdSessions *t, void *chan);
-
-/**
- * @brief Mark a session BEHIND: skipped by SSHD_SESS_LIVE until cleared.
- *
- * @param t     ///< the table
- * @param chan  ///< the handle given to sshd_sessions_add()
- * @return true if the session exists
- */
-bool sshd_sessions_mark_behind(SshdSessions *t, void *chan);
-
-/**
- * @brief Clear BEHIND: the session is live again.
- *
- * @param t     ///< the table
- * @param chan  ///< the handle given to sshd_sessions_add()
- * @return true if the session exists
- */
-bool sshd_sessions_clear_behind(SshdSessions *t, void *chan);
-
-/**
- * @brief Visit the selected sessions in admission order.
- *
- * Removal during the walk is safe.  A session added during the walk is
- * not visited by it.  A session that changes state during the walk is
- * judged by its state when its turn comes.
- *
- * @param t    ///< the table
- * @param sel  ///< which sessions
- * @param fn   ///< called once per visited session
- * @param ud   ///< passed through to fn
- */
-void sshd_sessions_each(
-    SshdSessions *t,
-    SshdSessSel   sel,
-    SshdSessFn    fn,
-    void         *ud);
-
-/**
- * @brief How many sessions the table holds.
- *
- * @param t  ///< the table
- * @return the count, BEHIND ones included
- */
-size_t sshd_sessions_count(const SshdSessions *t);
-
-/**
- * @brief May a join or repaint snapshot be taken now?
- *
- * Snapshotting the screen model while a console operation is part-way
- * through changing it would capture a torn screen, so the caller counts
- * operations in flight and defers the snapshot to its next tick while any
- * are.
- *
- * @param in_op  ///< operations currently in flight on the console binding
- * @return true when in_op is 0
- */
-bool sshd_bind_snapshot_allowed(unsigned in_op);
-
-/**
- * A session's repaint in progress: the bookkeeping only.  The bytes are the
- * caller's (a snapshot of the screen model), handed back in on every
- * sshd_repaint_drain() call.  Zero-initialise; nothing to free.
- */
-typedef struct {
-    size_t   len;     ///< repaint length
-    size_t   off;     ///< bytes already accepted by the channel
-    uint64_t gen;     ///< the console's op generation when it was taken
-    bool     active;  ///< a repaint is being written
-} SshdRepaint;
-
-/** What a drain step decided. */
-typedef enum {
-    SSHD_RP_REJOIN,    ///< all written, and nothing changed since the snapshot:
-                       ///< the session may rejoin the live stream
-    SSHD_RP_RETAKE,    ///< all written, but the console changed meanwhile: the
-                       ///< repaint is stale, so take a fresh one
-    SSHD_RP_BLOCKED,   ///< the channel refused part-way; resume on writable
-    SSHD_RP_FAILED     ///< the channel refused for good, or is already closed
-} SshdRpResult;
-
-/** What one channel write did: all of it queued, none (try again after the
-    channel's writable), none because the channel is already closed, or none
-    ever for any other reason (the channel must be closed). */
-typedef enum {
-    SSHD_WR_OK,
-    SSHD_WR_BUSY,
-    SSHD_WR_FAILED,
-    SSHD_WR_GONE
-} SshdWrResult;
-
-/**
- * @brief Must a channel whose write was refused be closed by the caller?
- * Only a refusal for good that left the channel open: a BUSY channel owes
- * a writable and recovers, a GONE one is already closed (its close hook is
- * coming), and leaving a FAILED one open would leave the session skipped
- * for ever with its client still connected.
- * @param r  ///< the refused write's result
- * @return true for SSHD_WR_FAILED only
- */
-bool sshd_bind_close_on(SshdWrResult r);
 
 /** What giving the console back came to, once the Shell has exited. */
 typedef enum {
@@ -373,60 +43,13 @@ SshdRelease sshd_bind_release_of(int uninstall_rc);
  * @brief The line every session is sent when the Shell has exited, saying
  *        what became of the console.
  * @param r  ///< SSHD_REL_RELEASED or SSHD_REL_STUCK
- * @return a static line, unframed (sshd_bind_goodbye_text() frames it);
- *         NULL for SSHD_REL_RETRY (nothing to say yet)
+ * @return a static line, unframed (axl_console_share_farewell_text() frames
+ *         it); NULL for SSHD_REL_RETRY (nothing to say yet)
  */
 const char *sshd_bind_goodbye(SshdRelease r);
 
 /** The line every session is sent by `sshd stop` (or an unload). */
 #define SSHD_STOPPED_TEXT "[sshd] stopped"
-
-/**
- * @brief Assemble the last bytes a session is sent: a goodbye line.
- *
- * The line goes on a line of its own (CRLF before and after) and erases to
- * its end (ESC [ K), so no text the console left on that row trails it. A
- * session whose larger terminal is confined to a scroll region first has the
- * region reset (ESC [ r) so its user's own shell gets the whole terminal
- * back -- between DECSC and DECRC (ESC 7, ESC 8), because DECSTBM homes the
- * cursor and the line would otherwise land on row 2 over the console's
- * image instead of below it.
- *
- * @param buf     ///< receives the bytes, NUL-terminated
- * @param cap     ///< size of buf, in bytes
- * @param region  ///< the session's terminal is confined to a scroll region
- * @param text    ///< the line, unframed: sshd_bind_goodbye() or SSHD_STOPPED_TEXT
- * @return the length written (without the NUL); 0, with buf set to "", if
- *         it does not fit -- never a sequence cut short
- */
-size_t sshd_bind_goodbye_text(char *buf, size_t cap, bool region, const char *text);
-
-/** What the driver holds of the console take-over. */
-typedef enum {
-    SSHD_CON_NONE,    ///< nothing: never taken, or given back
-    SSHD_CON_TAKEN,   ///< taken, serving
-    SSHD_CON_STUCK    ///< an uninstall failed for good: the device is still
-                      ///< live, calling into this image and its encoder
-} SshdCon;
-
-/**
- * @brief Apply one uninstall attempt to the take-over's state.
- *
- * A busy device changes nothing.  AXL_OK gives the console back: the state
- * becomes SSHD_CON_NONE, and only then may the caller drop the device
- * handle and free the encoder.  Anything else is SSHD_CON_STUCK, and the
- * handle and the encoder must both be KEPT: the device still calls into
- * them, and a later attempt on the same handle resumes where this one
- * stopped.  Dropping the handle on a failure would make that later attempt
- * an uninstall of NULL -- which reports AXL_OK -- and the image would then
- * be unloaded under a live take-over.  Call only while the state is not
- * SSHD_CON_NONE: there is nothing to uninstall then.
- *
- * @param c   ///< [in,out] the state
- * @param rc  ///< what axl_console_device_uninstall() returned
- * @return the attempt's outcome, as sshd_bind_release_of() reads @a rc
- */
-SshdRelease sshd_bind_con_drop(SshdCon *c, int rc);
 
 /** What a setup that failed after taking the console must do. */
 typedef enum {
@@ -464,312 +87,6 @@ SshdSetupFail sshd_bind_setup_failed(SshdRelease r);
  *         is never a plain "running"
  */
 const char *sshd_bind_status(bool loaded, bool taken, bool stuck);
-
-/**
- * Write one piece, all or nothing.
- *
- * @param bytes  ///< the piece; valid only during the call
- * @param len    ///< its length, >= 1
- * @param ud     ///< passed through from sshd_repaint_drain()
- */
-typedef SshdWrResult (*SshdRpWrite)(const char *bytes, size_t len, void *ud);
-
-/**
- * @brief Start a repaint of @a len bytes taken at op generation @a gen.
- *
- * @param r    ///< the session's repaint state
- * @param len  ///< length of the snapshot the caller now holds
- * @param gen  ///< the console's op generation at the snapshot
- */
-void sshd_repaint_begin(SshdRepaint *r, size_t len, uint64_t gen);
-
-/**
- * @brief Write what is left of a repaint, and judge it once it is all out.
- *
- * Writes @a bytes from where the last call stopped, in pieces of at most
- * @a piece bytes, until all of it is accepted or a write is refused.  A
- * repaint refused part-way is RESUMED by the next call rather than started
- * over: one longer than the channel's queue could otherwise never finish.
- *
- * Resuming has a cost the verdict pays: the console kept changing while the
- * session was stalled, and the bytes being finished describe the screen as
- * it WAS.  So a repaint that is all out is judged against @a now_gen: equal
- * to its snapshot's generation, the session's screen is current
- * (SSHD_RP_REJOIN); different, it is stale and the caller must take a fresh
- * snapshot and begin again (SSHD_RP_RETAKE).  Either way the repaint is no
- * longer active.  So is it after SSHD_RP_FAILED.
- *
- * @param r        ///< state from sshd_repaint_begin(); must be active
- * @param bytes    ///< the snapshot, @a r->len bytes, the same every call
- * @param now_gen  ///< the console's op generation now
- * @param piece    ///< largest single write, >= 1
- * @param write    ///< the channel writer
- * @param ud       ///< passed through to write
- * @return the verdict; SSHD_RP_FAILED also for an inactive @a r
- */
-SshdRpResult sshd_repaint_drain(
-    SshdRepaint *r,
-    const char  *bytes,
-    uint64_t     now_gen,
-    size_t       piece,
-    SshdRpWrite  write,
-    void        *ud);
-
-/** What one flush did on one session. */
-typedef enum {
-    SSHD_FAN_SENT,      ///< queued whole, in one write
-    SSHD_FAN_BEHIND,    ///< refused BUSY, nothing queued: the session is BEHIND
-                        ///< and waits for its writable
-    SSHD_FAN_TOO_BIG,   ///< longer than the channel limit, nothing written: no
-                        ///< session can take it, so every one is repainted
-    SSHD_FAN_FAILED,    ///< refused for good, nothing queued (close it)
-    SSHD_FAN_GONE       ///< the channel is already closed
-} SshdFanResult;
-
-/**
- * @brief Hand one flush of console output to one session, whole or not at
- *     all.
- * A flush ends between console operations, so it is a sequence of whole
- * escape sequences and characters; the session's stream stays well-formed
- * only if each flush reaches it entirely or not at all.  So this makes ONE
- * write of all @a len bytes, or none: a flush longer than @a limit (the
- * channel's per-channel queue limit, which a single write may never exceed)
- * is not attempted, and a refused write queued nothing.  A session that
- * misses a flush is BEHIND and is repainted from the screen model, which
- * starts with a clear, so what it missed never shows as a torn sequence.
- * @param bytes  ///< the flush; may be NULL only when len is 0
- * @param len    ///< its length; 0 writes nothing and is SSHD_FAN_SENT
- * @param limit  ///< the most one write may carry
- * @param write  ///< the channel writer, all-or-nothing per call
- * @param ud     ///< passed through to write
- * @return the outcome
- */
-SshdFanResult sshd_fan_write(
-    const char  *bytes,
-    size_t       len,
-    size_t       limit,
-    SshdRpWrite  write,
-    void        *ud);
-
-/** Bytes of pending input one session may hold: a long paste that the
- *  console's key ring cannot take at once waits here.  Generous on purpose
- *  -- an operator's paste of a script must not drop -- and per session, so
- *  one client cannot spend another's. */
-#define SSHD_PEND_BYTES    (64u * 1024u)
-
-/**
- * A session's pending input: runs from the reassembler, kept whole and in
- * order, CTRL keys included, until the console takes them.  The record
- * framing keeps each run's boundary, because the console decoder treats
- * each call as self-contained: two runs glued into one call could read a
- * timed-out escape prefix and the next run's first byte as one sequence.
- * Zero-initialise.  The SSHD_PEND_BYTES buffer is allocated by the first
- * push, so a session that never has to wait costs only this header; free it
- * with sshd_pend_free().
- */
-typedef struct {
-    uint8_t *buf;                  ///< records: kind (1), length (2, LE), bytes;
-                                   ///< NULL until the first push
-    size_t   head;                 ///< offset of the oldest record
-    size_t   used;                 ///< bytes of records from head
-    uint64_t dropped;              ///< input bytes refused because they did not fit
-} SshdPend;
-
-/**
- * Takes the front of one pending run.
- * @param kind   ///< SSHD_IN_TEXT or SSHD_IN_CTRL (len 1, the letter)
- * @param bytes  ///< what is left of the run; valid only during the call
- * @param len    ///< its length, >= 1
- * @param ud     ///< passed through from sshd_pend_drain()
- * @return how many bytes it took, 0..len.  Less than len stops the drain
- *         and keeps the rest, which is offered again by the next drain --
- *         so a TEXT taker must stop only between whole characters and
- *         sequences, and a CTRL taker takes all or nothing.
- */
-typedef size_t (*SshdPendTake)(SshdInKind kind, const char *bytes, size_t len, void *ud);
-
-/**
- * @brief Queue a run behind whatever is pending.
- * All or nothing: a run that does not fit whole is refused, counted in
- * @a p->dropped, and none of it is queued -- a run cut short could end
- * inside an escape sequence.  The first push allocates the buffer; when
- * that fails the run is refused and counted the same way.
- * @param p     ///< the queue
- * @param kind  ///< the run's kind
- * @param bytes ///< the run; copied
- * @param len   ///< its length, 1..65535
- * @return true when queued
- */
-bool sshd_pend_push(SshdPend *p, SshdInKind kind, const char *bytes, size_t len);
-
-/**
- * @brief Is nothing pending?  New input must queue behind pending input,
- *     never overtake it.
- * @param p  ///< the queue
- * @return true when empty
- */
-bool sshd_pend_empty(const SshdPend *p);
-
-/**
- * @brief Offer the pending runs, oldest first, until one is not taken whole.
- * @param p     ///< the queue
- * @param take  ///< the taker
- * @param ud    ///< passed through to take
- * @return true when the queue is now empty
- */
-bool sshd_pend_drain(SshdPend *p, SshdPendTake take, void *ud);
-
-/**
- * @brief Does this control key act at once, ahead of input still waiting?
- *
- * Only Ctrl-C ('c'): the chord the Shell registers its break notify for,
- * acted on at the press as a pty's ISIG characters are.  Every other
- * control key is input like any other and keeps its place, as in a pty:
- * the UEFI editor reads ^S ^Q ^K ^U ^F as commands, and one that overtook a
- * paste would act part-way through it -- a ^Q could quit the editor and
- * type the rest of the paste at the prompt.
- *
- * @param letter  ///< the CTRL run's letter, 'a'..'z'
- * @return true for 'c' only
- */
-bool sshd_ctrl_bypasses(char letter);
-
-/**
- * @brief May this control key go into the console's key ring now?
- *
- * A key's notifies fire when it is PUSHED, not when the guest reads it, so
- * a chord pushed behind keys the guest has not read yet acts before them.
- * The Shell's Ctrl-S is the case that bites: its notify halts output, and
- * the next key READ resumes it and is consumed -- one of the keys typed
- * before the Ctrl-S ('echo abcdef' + ^S in one write read as 'eho abcdef').
- * So an ordered control key waits until the guest has read everything
- * ahead of it (@a unread_keys 0), as at a keyboard typed at human speed.
- * A key with no notify loses nothing by waiting: it was going to be read
- * after those keys anyway.  A bypassing key (sshd_ctrl_bypasses()) never
- * waits: Ctrl-C's break must reach a command that is not reading.
- *
- * @param letter       ///< the CTRL run's letter, 'a'..'z'
- * @param unread_keys  ///< keys in the console's ring the guest has not read
- * @return true when the key may be injected now
- */
-bool sshd_ctrl_may_enter(char letter, size_t unread_keys);
-
-/**
- * @brief Hand one reassembled run towards the console, in order.
- *
- * A bypassing control key (sshd_ctrl_bypasses()) is offered to @a take at
- * once and never queued, whatever @a take answers: its notify fires on
- * the press even when the key itself is refused, and a second offer would
- * fire it twice.  Anything else -- text, or any other control key -- is
- * offered now only when nothing is pending, and what @a take leaves is
- * queued behind; with input already pending it is queued without an
- * offer, so it never overtakes what waits.
- *
- * @param p     ///< the session's pending input
- * @param kind  ///< the run's kind
- * @param bytes ///< the run
- * @param len   ///< its length, >= 1 (1 for SSHD_IN_CTRL)
- * @param take  ///< the taker, as for sshd_pend_drain()
- * @param ud    ///< passed through to take
- * @return false when what had to be queued did not fit and was dropped
- *         (counted in @a p->dropped)
- */
-bool sshd_input_route(SshdPend *p, SshdInKind kind, const char *bytes, size_t len,
-                      SshdPendTake take, void *ud);
-
-/**
- * @brief Release the queue's buffer, dropping anything still pending.
- * The queue is then empty and may be used again.  NULL-safe, idempotent.
- * @param p  ///< the queue, or NULL
- */
-void sshd_pend_free(SshdPend *p);
-
-/** A one-line-per-period log limiter.  Zero-initialise. */
-typedef struct {
-    uint64_t last_ms;     ///< when the last line was let through
-    uint32_t suppressed;  ///< events held back since then
-    bool     ever;        ///< a line has been let through
-} SshdRateLimit;
-
-/**
- * @brief Should this event get a log line?
- * The first event always does; after it, at most one per @a period_ms.
- * Events held back are counted, and the count is handed to the next line
- * let through (then reset), so a burst is reported as a number rather than
- * lost.
- * @param r           ///< the limiter
- * @param now_ms      ///< a monotonic millisecond clock
- * @param period_ms   ///< the least time between lines
- * @param suppressed  ///< [out] events held back since the last line, when
- *                    ///< this returns true; may be NULL
- * @return true when the caller should log
- */
-bool sshd_ratelimit(SshdRateLimit *r, uint64_t now_ms, uint64_t period_ms,
-                    uint32_t *suppressed);
-
-/** How a session's terminal fits the console it shows. */
-typedef enum {
-    SSHD_FIT_EXACT,    ///< the console's size, or no size given (taken as the console's)
-    SSHD_FIT_LARGER,   ///< at least as large both ways and larger one way: confined
-    SSHD_FIT_SMALLER   ///< smaller either way: held behind a notice until it grows
-} SshdFit;
-
-/**
- * @brief How a terminal of @a term_cols x @a term_rows fits a console of
- * @a con_cols x @a con_rows.
- *
- * The console is never reshaped for a session: other sessions and the local
- * screen show it too. A terminal that gives no size (0 either way: no pty,
- * or `ssh -tt` reading a pipe) is taken to be the console's size.
- *
- * @param con_cols   ///< the console's width
- * @param con_rows   ///< the console's height
- * @param term_cols  ///< the terminal's width, from pty-req or window-change
- * @param term_rows  ///< the terminal's height
- * @return the fit
- */
-SshdFit sshd_fit(uint32_t con_cols, uint32_t con_rows, uint32_t term_cols,
-                 uint32_t term_rows);
-
-/**
- * @brief What a repaint must start with for a terminal of this fit.
- *
- * A LARGER terminal gets a scroll region of the console's rows (DECSTBM
- * `ESC[1;<rows>r`), so a line feed on the console's last row scrolls those
- * rows and not the whole terminal; the rows below stay blank (the repaint
- * clears them, and nothing is written there). A terminal back at the
- * console's size gets the region reset (`ESC[r`) when one was set. Wider
- * terminals need nothing more: the encoder wraps at the console's width.
- *
- * @param buf         ///< receives the bytes, NUL-terminated
- * @param cap         ///< its size
- * @param fit         ///< the session's fit
- * @param con_rows    ///< the console's height
- * @param region_set  ///< a region was set on this terminal earlier
- * @return the length written; 0 when there is nothing to write or @a cap is
- *         too small for it (then nothing is written)
- */
-size_t sshd_fit_prefix(char *buf, size_t cap, SshdFit fit, uint32_t con_rows,
-                       bool region_set);
-
-/**
- * @brief The screen a SMALLER terminal is shown instead of the console.
- *
- * Clears the terminal (resetting any scroll region) and says both sizes,
- * what to do, and that input still reaches the console. The session gets no
- * console output until a window-change makes it large enough; then it is
- * repainted.
- *
- * @param buf        ///< receives the bytes, NUL-terminated
- * @param cap        ///< its size
- * @param con_cols   ///< the console's width
- * @param con_rows   ///< the console's height
- * @param term_cols  ///< the terminal's width
- * @param term_rows  ///< the terminal's height
- * @return the length written; 0 when @a cap is too small (nothing written)
- */
-size_t sshd_held_notice(char *buf, size_t cap, uint32_t con_cols, uint32_t con_rows,
-                        uint32_t term_cols, uint32_t term_rows);
 
 /**
  * @brief Whether anyone could log in: a key with PubkeyAuthentication on,
@@ -903,69 +220,71 @@ typedef enum {
 SshdBannerRead sshd_bind_banner_text(const void *raw, size_t len, size_t max, char **out,
                                      size_t *out_len);
 
-/** AxlLogPort auto: the first serial port the console does not draw on. */
+/** AxlLogPort auto: the first serial port neither the console nor a holder uses. */
 #define SSHD_LOG_PORT_AUTO      ((uint64_t)-1)
 /** AxlLogPort auto, as AxlConfig parses it. */
 #define SSHD_LOG_PORT_AUTO_STR  "18446744073709551615"
 /** AxlLogPort none: no serial log while serving. */
 #define SSHD_LOG_PORT_NONE      ((uint64_t)-2)
+/** AxlLogPort console: the first serial port the console draws on. */
+#define SSHD_LOG_PORT_CONSOLE   ((uint64_t)-3)
+
+/** How a serial port may be used, as log_port_pick finds it. */
+typedef enum {
+    SSHD_PORT_FREE,          ///< nothing draws on it and nobody holds it
+    SSHD_PORT_CONSOLE,       ///< the console draws on it (axl_serial_is_console)
+    SSHD_PORT_HELD           ///< another agent holds it exclusively (axl_serial_is_held)
+} SshdPortUse;
 
 /** Where sshd's log goes while it serves. */
 typedef enum {
     SSHD_LOG_TO_PORT,        ///< to the port the pick names
     SSHD_LOG_OFF_NONE,       ///< nowhere: AxlLogPort none
     SSHD_LOG_OFF_CONSOLE,    ///< nowhere: auto, and the console draws on every port
-    SSHD_LOG_NO_SUCH_PORT    ///< refused: the number names a port the machine lacks
+    SSHD_LOG_OFF_HELD,       ///< nowhere: auto, every port the console or a holder's, one or more held
+    SSHD_LOG_NO_SUCH_PORT,   ///< refused: the number names a port the machine lacks
+    SSHD_LOG_HELD_PORT,      ///< refused: the number names a port another agent holds
+    SSHD_LOG_NO_CONSOLE_PORT ///< refused: console, and the console draws on no port
 } SshdLogPick;
 
 /**
  * @brief Pick the serial port sshd's log goes to while it serves.
  *
- * The console is never disturbed unasked: `auto` takes the first port no
- * console output device draws on, and with none such the log is not
- * written -- a serial terminal draws by absolute cursor position, so a line
- * it did not write puts everything it draws after it on the wrong row. A
- * number is the operator's explicit choice and is honoured even when the
- * console draws on that port.
+ * The console is never disturbed unasked: `auto` takes the first FREE port
+ * -- one no console output device draws on and no other agent holds -- and
+ * with none such the log is not written. A serial terminal draws by absolute
+ * cursor position, so a line it did not write puts everything it draws
+ * after it on the wrong row. A number is the operator's explicit choice and
+ * is honoured even when the console draws on that port -- but never on a
+ * held port: a holder's stream is not the operator's to write into.
+ * `console` takes the first port the console draws on, by what the port IS
+ * rather than where the firmware numbered it: a held port enumerated before
+ * it (a pool's guest agent, a Serial-Over-LAN redirector) moves its number,
+ * not this choice. With none such it is refused.
  *
- * @param want     ///< AxlLogPort: SSHD_LOG_PORT_AUTO, SSHD_LOG_PORT_NONE or a number
- * @param console  ///< for each serial port, in firmware order: the console draws on it
+ * @param want     ///< AxlLogPort: SSHD_LOG_PORT_AUTO, SSHD_LOG_PORT_NONE,
+ *                 ///< SSHD_LOG_PORT_CONSOLE or a number
+ * @param use      ///< for each serial port, in firmware order: how it may be used
  * @param n        ///< how many serial ports there are
  * @param index    ///< receives the port's ordinal on SSHD_LOG_TO_PORT
  * @return where the log goes
  */
-SshdLogPick sshd_bind_log_port_pick(uint64_t want, const bool *console, size_t n,
+SshdLogPick sshd_bind_log_port_pick(uint64_t want, const SshdPortUse *use, size_t n,
                                     size_t *index);
 
 /**
- * @brief Append one whole line to the kept log, dropping the oldest lines
- *     to make room.
- *
- * When @a line does not fit after the @a len bytes already kept, whole
- * lines are dropped from the front -- at least the older half of the
- * buffer -- so the newest lines survive and every kept line starts at a
- * line start. A line longer than @a cap is not kept. The result never
- * exceeds @a cap. Line breaks inside @a line (before its final '\\n')
- * become spaces, so one append is always one line of the text.
- *
- * @param buf   ///< the kept lines, @a cap bytes of room
- * @param cap   ///< sizeof @a buf
- * @param len   ///< bytes of whole lines now in @a buf (at most @a cap)
- * @param line  ///< the line, ending in '\\n'
- * @param n     ///< its length
- * @return the bytes kept after the append
- */
-size_t sshd_bind_log_append(char *buf, size_t cap, size_t len, const char *line, size_t n);
-
-/**
  * @brief Find the newest `[ERROR]` line among the last @a newest lines of
- *     a kept log.
+ *     the service's log (axl_service_log_text).
  *
- * Bounded by @a len; the last line need not end in '\\n'. Lines older than
- * the last @a newest are not considered: they were written before the
- * moment the caller asks about.
+ * A line is an error line when its level tag is `[ERROR] `, either at the
+ * line's start or right after a leading time field (the transcript format:
+ * `2026-11-18T16:20:02.000001 [ERROR] sshd: ...`); the tag inside a message
+ * does not count. @a line is set to the tag, so the reason printed is the
+ * line from the tag on. Bounded by @a len; the last line need not end in
+ * '\\n'. Lines older than the last @a newest are not considered: they were
+ * written before the moment the caller asks about.
  *
- * @param text      ///< the kept lines (need not be NUL-terminated)
+ * @param text      ///< the log's lines (need not be NUL-terminated)
  * @param len       ///< their length
  * @param newest    ///< how many lines at the end may be chosen
  * @param line      ///< receives the line's start

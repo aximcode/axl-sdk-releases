@@ -14,7 +14,7 @@ lines its test's processes wrote -- the formats are defined once, in the
     TIMING: test=...      common-test.sh, the test's summary
     TIMING: run-qemu ...  scripts/run-qemu.sh, one per guest
     TIMING: runner ...    lib/run-one.sh, the whole run (after it ends)
-    axlpool run: leased / released ...   the pooled run's wrapper
+    <client> lease: leased / released ... the lease client (axlvmpool's, axltest's)
 
 Columns, in seconds:
     TOTAL    the runner's wall (else the test summary's total)
@@ -61,8 +61,10 @@ DIRECT_RE = re.compile(r"qemu-system-|\"\$\{TEST_QEMU_CMD\[@\]\}\"|\"\$TEST_QEMU
 COMMENT_RE = re.compile(r"^\s*#.*$", re.M)
 SOURCE_RE = re.compile(r"""^\s*(?:source|\.)\s+["']?[^"'\s]*?/(lib/[A-Za-z0-9_.-]+\.sh)""", re.M)
 KV_RE = re.compile(r"(\S+?)=(\S*)")
-LEASED_RE = re.compile(r"^axlpool run: leased .* in ([0-9]+) ms$")
-RELEASED_RE = re.compile(r"^axlpool run: released .* in ([0-9]+) ms$")
+# `<client> lease: ...`: the default client's (axlvmpool), the pytest
+# framework's in-process one, or a knob's -- each says it with its own name.
+LEASED_RE = re.compile(r"^[A-Za-z0-9_.-]+ lease: leased .* in ([0-9]+) ms$")
+RELEASED_RE = re.compile(r"^[A-Za-z0-9_.-]+ lease: released .* in ([0-9]+) ms$")
 STATUS = {0: "PASS", 77: "SKIP", 124: "TIMEOUT"}
 
 

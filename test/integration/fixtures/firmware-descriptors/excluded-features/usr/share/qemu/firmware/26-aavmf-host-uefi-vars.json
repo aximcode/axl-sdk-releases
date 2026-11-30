@@ -1,0 +1,30 @@
+{
+    "description": "synthetic",
+    "interface-types": [
+        "uefi"
+    ],
+    "mapping": {
+        "device": "flash",
+        "mode": "split",
+        "executable": {
+            "filename": "/fw/a-host-uefi-vars-code.raw",
+            "format": "raw"
+        },
+        "nvram-template": {
+            "filename": "/fw/a-host-uefi-vars-vars.raw",
+            "format": "raw"
+        }
+    },
+    "targets": [
+        {
+            "architecture": "aarch64",
+            "machines": [
+                "virt-*"
+            ]
+        }
+    ],
+    "features": [
+        "host-uefi-vars"
+    ],
+    "tags": []
+}

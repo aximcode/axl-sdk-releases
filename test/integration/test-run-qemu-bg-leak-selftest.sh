@@ -38,6 +38,8 @@
 #      0. A probe that cannot see the guest fails the positive control rather
 #      than silently reporting a clean run.
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -76,7 +78,7 @@ harness_cleanup() {
     case_cleanup
     rm -f "$DUMMY"
 }
-trap harness_cleanup EXIT
+axl_trap_exit harness_cleanup
 
 # Processes still holding (fd or mapping) a file under this run's base: what
 # keeps tmpfs pages after the directory is gone. Empty = reclaimed.
@@ -109,8 +111,8 @@ bg_launch() {
     BASE=$(mktemp -d -p /dev/shm axlbgprobe.XXXXXXXX)
     out=$(AXL_QEMU_TMPDIR="$BASE" "$RUN_QEMU" --background \
               --timeout "$GUEST_TIMEOUT" "$DUMMY" 2>/dev/null) || rc=$?
-    HANDLE=$(sed -n 's/^QEMU_PID=//p' <<<"$out" | head -1)
-    TMPD=$(sed -n 's/^TMPDIR=//p' <<<"$out" | head -1)
+    HANDLE=$(sed -n 's/^QEMU_PID=//p' <<<"$out" | sed -n 1p)
+    TMPD=$(sed -n 's/^TMPDIR=//p' <<<"$out" | sed -n 1p)
     if [[ -z "$HANDLE" || -z "$TMPD" ]]; then
         say_fail "run-qemu --background did not report QEMU_PID/TMPDIR (rc=$rc)"
         return 1
@@ -146,7 +148,7 @@ probe_discriminates() {
         say_fail "probe blind: nothing references the live guest's state dir"
         return 1
     fi
-    if ! pgrep -af -- "$TMPD" 2>/dev/null | grep -q 'qemu-system'; then
+    if ! pgrep -af -- "$TMPD" 2>/dev/null | grep -qE 'qemu-system|qemu-(x64|aa64)/'; then
         say_fail "probe blind: no qemu-system process among the $n references"
         return 1
     fi

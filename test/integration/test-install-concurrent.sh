@@ -36,6 +36,8 @@
 #
 # Usage: ./test/integration/test-install-concurrent.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,7 +49,7 @@ cleanup() {
     [[ -n "${INST_PID:-}" ]]   && kill "$INST_PID"   2>/dev/null
     rm -rf "$WORK"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }

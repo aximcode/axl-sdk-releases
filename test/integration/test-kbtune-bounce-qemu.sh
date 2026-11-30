@@ -1,7 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=140 local-only=1 builds=ARCH=x64,kbprobe guest=none
-# guest=none: not converted yet (pool design §6.7 step 8 item 10): a held
-#   key and a screenshot, a machine no class gives yet.
+# test-meta: arch=x64 needs= est=140 local-only=1 builds=ARCH=x64,kbprobe guest=gpu_kbd
 # test-kbtune-bounce — reproduce the UEFI USB-keyboard typematic "bounce" in QEMU
 # (no hardware) and run the kbtune read-cadence A/B against it.
 #
@@ -17,13 +15,12 @@
 #   1. CONTROL: a short tap surfaces ~1 event (no bounce) — the harness isn't
 #      inventing repeats.
 #   2. GREEDY (shell): a held key surfaces a burst of typematic repeats (bounce).
-#   3. THROTTLE (an EXPLICIT slow reader): a slower per-key reader surfaces FEWER
-#      repeats than greedy — UsbKbDxe's bounded queue drops repeats when the
-#      consumer lags. This proves the CADENCE LEVER exists. It does NOT prove
-#      axedit's app-level immunity: the real apps (axedit/axcon/axterm) all
-#      render ~16 here because QEMU's GOP is too fast to supply axedit's real-HW
-#      slow-render throttle. So this asserts the mechanism via kbprobe's explicit
-#      --throttle knob, not that any real app's rendering is enough. See §7.
+#   3. SLOW READER (kbprobe --stall: gBS->Stall after each key, EDK2 edit's
+#      per-pass pause): surfaces the burst as the greedy reader does -- slowing
+#      the reader is NOT a cure in QEMU; UsbKbDxe's queue keeps the repeats. (An
+#      earlier --throttle arm "proved" the opposite, 5 against 16: its
+#      axl_msleep pause ran an AXL loop that, under a Shell, discarded every key
+#      while it waited. See the §7 correction.)
 #   4. DEBOUNCE (the render-independent filter): collapses same-key repeats. This
 #      is what "A" ships; it works regardless of render speed.
 #
@@ -65,7 +62,7 @@ if [[ ! -f "$KBPROBE" ]]; then
 fi
 
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # Run one A/B arm: launch kbprobe (with mode args) under run-qemu, hold KEY for
 # HOLD_MS via --holdkey, and read back kbprobe's per-event log from serial. Sets
@@ -79,8 +76,12 @@ run_arm() {
 
     # --screenshot is required for the --holdkey injection phase; the shot itself
     # is unused here (kbprobe renders to the console, which we read via serial).
+    # Held once kbprobe says it reads keys (--sendkey-after gates --holdkey
+    # too), not at a wall clock: booted that clock had to cover the boot, and
+    # on a leased guest there is none (SHOT_WAIT stays the fallback).
     SHOT_WAIT=18 timeout 90 "$RUN_QEMU" --arch X64 \
         --screenshot "$WORK/$label.png" --serial-log "$log" \
+        --sendkey-after 'kbprobe: press keys' \
         --holdkey "a:$hold_ms" --nsh "$nsh" "$KBPROBE" >/dev/null 2>&1 || true
 
     local clean
@@ -88,7 +89,7 @@ run_arm() {
     # failed pipeline abort the whole test under set -e -- fall through to the
     # never-started sentinel below, which records a FAIL.
     clean=$(sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$log" 2>/dev/null | tr -d '\r' || true)
-    if ! printf '%s\n' "$clean" | grep -q 'kbprobe: press keys'; then
+    if ! grep -q 'kbprobe: press keys' <<< "$clean"; then
         SHOWN=-1; DROP=-1   # sentinel: kbprobe never started
         return
     fi
@@ -119,17 +120,25 @@ else
     test_host_fail "greedy reader should surface a bounce burst (>=8), got $GREEDY"
 fi
 
-# 3. THROTTLE (an EXPLICIT slow kbprobe reader) — surfaces FEWER repeats than
-#    greedy: proves the cadence LEVER exists (bounded-queue drops). NOT a claim
-#    about any real app's render being enough (QEMU renders too fast) -- see §7.
+# 3. SLOW READER (EDK2 edit's cadence: gBS->Stall after each key, reading
+#    nothing meanwhile) -- the burst still surfaces: slowing the reader does not
+#    cure it. And an AXL program's own wait between keys (--throttle, an
+#    axl_msleep) must not eat the repeats either: under a Shell the AXL loop
+#    leaves the console's keys alone, so it surfaces them too. Both against the
+#    same >= 8 the greedy reader is held to.
+run_arm "stall" "--stall 80" 800
+echo "  stall 80ms (hold 800ms): shown=$SHOWN"
+if [[ $SHOWN -ge 8 ]]; then
+    test_host_pass "a slow reader (gBS->Stall per key) still surfaces the burst ($SHOWN) -- no cadence cure"
+else
+    test_host_fail "a slow reader (gBS->Stall per key) should surface the burst (>=8), got $SHOWN"
+fi
 run_arm "throttle" "--throttle 80" 800
 echo "  throttle 80ms (hold 800ms): shown=$SHOWN"
-# Lower bound 1 (not 0): a throttled reader that surfaced NOTHING is a broken
-# read, not cadence suppression -- that must FAIL, not masquerade as "fewer".
-if [[ $SHOWN -ge 1 && $SHOWN -lt $GREEDY ]]; then
-    test_host_pass "explicit throttle surfaces FEWER repeats than greedy ($SHOWN < $GREEDY) -- the cadence lever exists"
+if [[ $SHOWN -ge 8 ]]; then
+    test_host_pass "an AXL wait between keys (axl_msleep) does not eat the repeats ($SHOWN)"
 else
-    test_host_fail "throttled reader should surface 1..<greedy ($GREEDY), got $SHOWN"
+    test_host_fail "an AXL wait between keys ate the repeats: >=8 expected, got $SHOWN"
 fi
 
 # 4. DEBOUNCE (F2 axedit filter) — collapses same-key repeats (explicit drops).

@@ -32,6 +32,8 @@
 #
 # Host-only. Usage: ./test/integration/test-cmake-reconfigure-noop.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,7 +46,7 @@ source "$PROJECT_DIR/scripts/axl-cmake-pin.sh"
 axl_use_pinned_cmake || exit 1
 
 WORK="$(mktemp -d -t axl-cmkreconf.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 TREE="$WORK/tree"
 
 PASS=0

@@ -94,7 +94,7 @@ BODY=$(echo "$RESP" | sed '$d')
 [[ "$CODE" == "200" ]] \
     && pass "reloaded service serves :8080 (200)" \
     || fail "GET :8080/version after reload (got '$CODE')"
-echo "$BODY" | grep -q '"gen":1' \
+grep -q '"gen":1' <<< "$BODY" \
     && pass "served by the reloaded gen-1 on the reused port" \
     || fail "not gen-1 (body: $BODY)"
 

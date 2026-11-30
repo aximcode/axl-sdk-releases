@@ -1,5 +1,7 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=5 local-only=0
+# test-meta: arch=x64 needs= est=5 local-only=0 guest=none
+# guest=none: no guest boots -- its `axl-cc --run` case reaches a stub
+#   run-qemu.sh in a fake SDK, which only reports the TMPDIR it was handed.
 # test-axl-cc-flags.sh — axl-cc forwards compiler/linker flags it doesn't
 # consume itself, instead of mistaking them for source files.
 #
@@ -804,6 +806,147 @@ fi
 ma_rc=$?
 [[ "$ma_rc" -eq 0 ]] && ! grep -q "reads argv" "$MA/full.log"
 check "$?" "a default (full-runtime) build never asks about argv (rc=$ma_rc)"
+
+# 8. --archive: a static library from objects, with the toolchain's own ar.
+#    The archive is RECREATED, never updated in place, so an object dropped
+#    from the list leaves no member behind (`ar rcs` keeps it). Refuses what
+#    is not an object, and wants an output name.
+AR="$WORK/ar"
+mkdir -p "$AR"
+printf 'int ar_one(void);\nint ar_one(void) { return 1; }\n' > "$AR/one.c"
+printf 'int ar_two(void);\nint ar_two(void) { return 2; }\n' > "$AR/two.c"
+"$AXL_CC" -c "$AR/one.c" -o "$AR/one.o" >"$AR/c1.log" 2>&1 \
+    && "$AXL_CC" -c "$AR/two.c" -o "$AR/two.o" >"$AR/c2.log" 2>&1
+check "$?" "--archive: CONTROL: two objects compile"
+"$AXL_CC" --archive -o "$AR/libpair.a" "$AR/one.o" "$AR/two.o" >"$AR/a1.log" 2>&1
+ar_rc=$?
+[[ "$ar_rc" -eq 0 && "$(ar t "$AR/libpair.a" | tr '\n' ' ')" == "one.o two.o " ]]
+check "$?" "--archive: the archive holds exactly the objects given, in order (rc=$ar_rc)"
+"$AXL_CC" --archive -o "$AR/libpair.a" "$AR/one.o" >"$AR/a2.log" 2>&1
+ar_rc=$?
+[[ "$ar_rc" -eq 0 && "$(ar t "$AR/libpair.a" | tr '\n' ' ')" == "one.o " ]]
+check "$?" "--archive: rebuilding with fewer objects leaves no stale member (rc=$ar_rc)"
+"$AXL_CC" --archive -o "$AR/libbad.a" "$AR/one.c" >"$AR/a3.log" 2>&1
+ar_rc=$?
+[[ "$ar_rc" -ne 0 && "$(cat "$AR/a3.log")" == "ERROR: --archive takes object files (.o) only: $AR/one.c" \
+    && ! -e "$AR/libbad.a" ]]
+check "$?" "--archive: a source among the inputs is refused, by name, and no archive written (rc=$ar_rc)"
+"$AXL_CC" --archive "$AR/one.o" >"$AR/a4.log" 2>&1
+ar_rc=$?
+[[ "$ar_rc" -ne 0 && "$(cat "$AR/a4.log")" == "ERROR: --archive needs -o FILE.a" ]]
+check "$?" "--archive: no output name is refused (rc=$ar_rc)"
+"$AXL_CC" --archive -o "$AR/libnone.a" >"$AR/a5.log" 2>&1
+ar_rc=$?
+[[ "$ar_rc" -ne 0 && "$(cat "$AR/a5.log")" == "ERROR: --archive needs at least one object file" && ! -e "$AR/libnone.a" ]]
+check "$?" "--archive: no objects is refused, and no archive written (rc=$ar_rc)"
+"$AXL_CC" --archive -o "$AR/two.o" "$AR/one.o" >"$AR/a6.log" 2>&1
+ar_rc=$?
+[[ "$ar_rc" -ne 0 && "$(cat "$AR/a6.log")" == "ERROR: --archive -o must name a .a file: $AR/two.o" && -s "$AR/two.o" ]]
+check "$?" "--archive: an output that is not a .a is refused, and left as it was (rc=$ar_rc)"
+"$AXL_CC" --archive -O2 -o "$AR/libflag.a" "$AR/one.o" >"$AR/a7.log" 2>&1
+ar_rc=$?
+[[ "$ar_rc" -ne 0 && "$(cat "$AR/a7.log")" == "ERROR: --archive takes only --arch, -o and object files, not: -O2" && ! -e "$AR/libflag.a" ]]
+check "$?" "--archive: a compile or link flag is refused rather than ignored (rc=$ar_rc)"
+"$AXL_CC" --archive -o "$AR/liba.a" -o "$AR/libb.a" "$AR/one.o" >"$AR/a8.log" 2>&1
+ar_rc=$?
+[[ "$ar_rc" -ne 0 && "$(cat "$AR/a8.log")" == "ERROR: --archive takes one -o, not two: $AR/libb.a" \
+    && ! -e "$AR/liba.a" && ! -e "$AR/libb.a" ]]
+check "$?" "--archive: a second -o is refused rather than overriding the first (rc=$ar_rc)"
+"$(dirname "$AXL_CC")/axl-c++" --archive -o "$AR/libcxx.a" "$AR/one.o" "$AR/two.o" >"$AR/a9.log" 2>&1
+ar_rc=$?
+[[ "$ar_rc" -eq 0 && "$(ar t "$AR/libcxx.a" | tr '\n' ' ')" == "one.o two.o " ]]
+check "$?" "--archive: works through axl-c++ too (its -x c++ is accepted) (rc=$ar_rc)"
+# NO TEMPORARY DIRECTORY LEFT BEHIND, on any path. axl-cc makes its scratch
+# directory in $TMPDIR; each run here gets a fresh, empty one, which must be
+# empty again afterwards -- the archive path (it exec's ar), a compile that
+# succeeds, and a compile that FAILS, which leaked one directory per run in
+# /tmp when cleanup was by hand on each success path (set -e exits early).
+tmpchk() {   # tmpchk NAME CMD... -- "<entries left in a fresh TMPDIR> <pid>"
+    local name="$1"; shift
+    mkdir -p "$WORK/tmp-$name"
+    # exec keeps the pid, which named the scratch dir before (/tmp/axl-cc-PID):
+    # checked too, so a driver that ignores TMPDIR cannot pass by leaving
+    # its leftovers somewhere this does not look.
+    local pid
+    pid=$(TMPDIR="$WORK/tmp-$name" bash -c 'echo $$; exec "$@" >"$0" 2>&1' "$WORK/tmp-$name.log" "$@")
+    echo "$(ls -A "$WORK/tmp-$name" | wc -l | tr -d ' ') $pid"
+}
+leftover() {   # leftover PID -- "none", or the old-style dir it left
+    [[ -e "/tmp/axl-cc-$1" ]] && echo "/tmp/axl-cc-$1" || echo none
+}
+read -r n pid <<< "$(tmpchk ar "$AXL_CC" --archive -o "$AR/libtmp.a" "$AR/one.o")"
+[[ "$n" == 0 && "$(leftover "$pid")" == none && -s "$AR/libtmp.a" ]]
+check "$?" "--archive: leaves nothing behind ($n in TMPDIR, $(leftover "$pid"))"
+read -r n pid <<< "$(tmpchk ok "$AXL_CC" -v -c "$SRC" -o "$WORK/tmpok.o")"
+[[ "$n" == 0 && "$(leftover "$pid")" == none && -s "$WORK/tmpok.o" ]]
+check "$?" "a compile that succeeds leaves nothing behind ($n in TMPDIR, $(leftover "$pid"))"
+# The control: the scratch dir really was made in TMPDIR (-v echoes the
+# commands, which name it), so an empty TMPDIR above means it was removed.
+grep -qF "$WORK/tmp-ok/axl-cc." "$WORK/tmp-ok.log"
+check "$?" "control: axl-cc made its scratch directory in TMPDIR"
+printf 'int main(void) { this is not C; }\n' > "$WORK/broken.c"
+read -r n pid <<< "$(tmpchk bad "$AXL_CC" "$WORK/broken.c" -o "$WORK/broken.efi")"
+[[ "$n" == 0 && "$(leftover "$pid")" == none && ! -e "$WORK/broken.efi" ]] && grep -q 'error' "$WORK/tmp-bad.log"
+check "$?" "a compile that FAILS leaves nothing behind either ($n in TMPDIR, $(leftover "$pid"))"
+rm -rf "/tmp/axl-cc-$pid"   # the old driver's leftover, if this run made one
+
+# ...and a run KILLED mid-compile (a test's timeout, a Ctrl-C): with cleanup
+# only on its own exit paths, that is where the leftovers came from -- 120
+# /tmp/axl-cc-<pid> dirs, every ordinary exit path clean. A stand-in compiler
+# holds axl-cc mid-compile (it records that it started, then waits); the run
+# is then sent TERM, and must leave nothing.
+mkdir -p "$WORK/tmp-kill" "$WORK/fakecc"
+cat > "$WORK/fakecc/gcc" <<FAKE
+#!/bin/bash
+: > "$WORK/fakecc/started"
+exec sleep 30
+FAKE
+chmod +x "$WORK/fakecc/gcc"
+TMPDIR="$WORK/tmp-kill" AXL_X64_GCC="$WORK/fakecc/gcc" setsid "$AXL_CC" -c "$SRC" -o "$WORK/kill.o" >"$WORK/kill.log" 2>&1 &
+kpid=$!
+for _ in $(seq 1 300); do [[ -e "$WORK/fakecc/started" ]] && break; sleep 0.1; done   # 30 s: a loaded suite
+during=$(ls -A "$WORK/tmp-kill" | wc -l | tr -d ' ')
+kill -TERM "$kpid" 2>/dev/null; wait "$kpid" 2>/dev/null
+kill -TERM -- "-$kpid" 2>/dev/null   # the stand-in compiler, in its session
+[[ -e "$WORK/fakecc/started" && "$during" == 1 ]]
+check "$?" "control: killed mid-compile, axl-cc had its scratch directory in TMPDIR ($during there)"
+n=$(ls -A "$WORK/tmp-kill" | wc -l | tr -d ' ')
+[[ "$n" == 0 && "$(leftover "$kpid")" == none ]]
+check "$?" "a run killed mid-compile (TERM) leaves nothing behind ($n in TMPDIR, $(leftover "$kpid"))"
+rm -rf "/tmp/axl-cc-$kpid"
+
+# --run hands run-qemu.sh the CALLER's TMPDIR. axl-cc's scratch directory is
+# its TMPDIR variable, removed before the exec; handing that on pointed
+# run-qemu.sh's own mktemp at a directory that no longer exists. An SDK whose
+# scripts/run-qemu.sh is a stub that reports the TMPDIR it was given (a real
+# copy of axl-cc, so it resolves its own root there; everything else linked).
+FAKE="$WORK/fakesdk"; mkdir -p "$FAKE/bin" "$FAKE/scripts"
+SDKROOT="$(dirname "$(dirname "$AXL_CC")")"
+for e in "$SDKROOT"/*; do [[ "$(basename "$e")" == bin ]] || ln -s "$e" "$FAKE/"; done
+for e in "$SDKROOT"/bin/*; do ln -s "$e" "$FAKE/bin/"; done
+rm -f "$FAKE/bin/axl-cc"; cp "$AXL_CC" "$FAKE/bin/axl-cc"
+cat > "$FAKE/scripts/run-qemu.sh" <<'STUB'
+#!/bin/bash
+echo "RUNTMP=[${TMPDIR-unset}] $([[ -d "${TMPDIR:-/nonexistent}" ]] && echo exists || echo missing)"
+STUB
+chmod +x "$FAKE/scripts/run-qemu.sh"
+mkdir -p "$WORK/tmp-run"
+# (--run comes last: everything after it is run-qemu.sh's.)
+TMPDIR="$WORK/tmp-run" "$FAKE/bin/axl-cc" "$SRC" -o "$WORK/run.efi" --run > "$WORK/run.log" 2>&1
+grep -qxF "RUNTMP=[$WORK/tmp-run] exists" "$WORK/run.log"
+check "$?" "--run hands run-qemu.sh the caller's TMPDIR, still there ($(grep '^RUNTMP=' "$WORK/run.log"))"
+(unset TMPDIR; "$FAKE/bin/axl-cc" "$SRC" -o "$WORK/run2.efi" --run) > "$WORK/run2.log" 2>&1
+grep -qxF "RUNTMP=[unset] missing" "$WORK/run2.log"
+check "$?" "...and leaves TMPDIR unset when the caller had none ($(grep '^RUNTMP=' "$WORK/run2.log"))"
+# ...and if that exec FAILS (run-qemu.sh not executable), axl-cc exits with
+# TMPDIR already the caller's again: its cleanup must remove its OWN scratch
+# directory, never the caller's TMPDIR and what is in it.
+chmod -x "$FAKE/scripts/run-qemu.sh"
+mkdir -p "$WORK/tmp-execfail"; : > "$WORK/tmp-execfail/callers-file"
+TMPDIR="$WORK/tmp-execfail" "$FAKE/bin/axl-cc" "$SRC" -o "$WORK/run3.efi" --run > "$WORK/run3.log" 2>&1
+rc3=$?
+[[ $rc3 -ne 0 && -f "$WORK/tmp-execfail/callers-file" && "$(ls -A "$WORK/tmp-execfail")" == callers-file ]]
+check "$?" "a failed --run exec leaves the caller's TMPDIR and its files alone, and no scratch (rc=$rc3; left: $(ls -A "$WORK/tmp-execfail" 2>/dev/null | paste -sd' '))"
 
 echo "--- results ---"
 echo "axl-cc flag passthrough: $pass passed, $fail failed"

@@ -62,7 +62,7 @@ PY
 
 python3 "$COLLECTOR" "$PORT" "$TARBALL" &
 COLL_PID=$!
-trap 'kill "$COLL_PID" 2>/dev/null || true; rm -f "$TARBALL" "$COLLECTOR"' EXIT
+axl_trap_exit 'kill "$COLL_PID" 2>/dev/null || true; rm -f "$TARBALL" "$COLLECTOR"'
 sleep 1
 
 echo "=== mkfixture URL mode → POST tarball to host collector ==="
@@ -73,7 +73,7 @@ if grep -qE "POSTed .* tarball .* \(HTTP 2[0-9][0-9]\)" <<< "$POST_OUT"; then
     pass "mkfixture reports a successful POST (HTTP 2xx)"
 else
     fail "mkfixture did not report a successful POST" \
-         "$(grep -iE 'mkfixture:|POST|fail' <<< "$POST_OUT" | head)"
+         "$(grep -m10 -iE 'mkfixture:|POST|fail' <<< "$POST_OUT")"
 fi
 
 # Give the collector a moment to flush, then stop it.

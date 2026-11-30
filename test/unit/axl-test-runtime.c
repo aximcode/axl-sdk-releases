@@ -18,6 +18,9 @@
 #include <axl/axl-runtime.h>
 #include <axl/axl-signal.h>
 #include <axl/axl-sort.h>
+#if defined(__x86_64__)
+#include <cpuid.h>          /* the guest's paravirtual-clock offer */
+#endif
 #include <axl/axl-task.h>
 
 /* Internal backend header (test build passes -Isrc/backend): the exit-status
@@ -312,6 +315,135 @@ test_signal_install_accepts_handler_and_null(void)
 // never above it, and never more than 2 % below it.
 // ---------------------------------------------------------------------------
 
+/* The TSC frequency from KVM's paravirtual clock and from CPUID 0x15/0x16.
+   The pvclock vectors are (mul, shift) pairs made by KVM's own
+   kvm_get_time_scale(NSEC_PER_SEC, f) for each frequency f; the inverse must
+   give f back exactly. */
+static void
+test_tsc_hz_exact_sources(void)
+{
+    static const struct {
+        uint32_t mul;
+        int8_t   shift;
+        uint64_t hz;
+    } pv[] = {
+        { 2867900170u, -1, 2995200000ull },
+        { 2147483648u,  1, 1000000000ull },
+        { 2386092942u, -1, 3600000000ull },
+        { 4090445043u, -1, 2100000000ull },
+        { 2962046411u, -2, 5800000000ull },
+        { 2684354560u,  1,  800000000ull },
+        { 2684354560u,  6,   25000000ull },
+    };
+    bool ok = true;
+
+    for (size_t i = 0; i < sizeof(pv) / sizeof(pv[0]); i++) {
+        if (axl_backend_tsc_hz_from_pvclock(pv[i].mul, pv[i].shift) != pv[i].hz) {
+            ok = false;
+        }
+    }
+    test_check(ok, "tsc hz: KVM's (mul, shift) for 25 MHz .. 5.8 GHz inverts to the exact "
+                   "frequency");
+    test_check(axl_backend_tsc_hz_from_pvclock(0, -1) == 0
+                   && axl_backend_tsc_hz_from_pvclock(2867900170u, 33) == 0
+                   && axl_backend_tsc_hz_from_pvclock(2867900170u, -33) == 0,
+               "tsc hz: a zero multiplier or a shift outside -32..32 is not a frequency");
+
+    test_check(axl_backend_tsc_hz_from_cpuid15(2, 176, 24000000u) == 2112000000ull,
+               "tsc hz: CPUID 0x15 with a 24 MHz crystal, 176/2 -> 2.112 GHz");
+    test_check(axl_backend_tsc_hz_from_cpuid15(1, 125, 38400000u) == 4800000000ull,
+               "tsc hz: CPUID 0x15 with a 38.4 MHz crystal, 125/1 -> 4.8 GHz (no "
+               "32-bit overflow)");
+    test_check(axl_backend_tsc_hz_from_cpuid15(2, 216, 0) == 0,
+               "tsc hz: CPUID 0x15 without the crystal states nothing -- a crystal "
+               "inferred from 0x16 is not exact");
+    test_check(axl_backend_tsc_hz_from_cpuid15(0, 300, 24000000u) == 0
+                   && axl_backend_tsc_hz_from_cpuid15(2, 0, 24000000u) == 0,
+               "tsc hz: CPUID 0x15 states nothing without both ratio terms");
+}
+
+#if defined(__x86_64__)
+/* KVM offering its paravirtual clock (signature, CLOCKSOURCE2) and no
+   hypervisor TSC leaf: what the test guests are. */
+static bool
+kvmclock_offered(void)
+{
+    unsigned a, b, c, d;
+
+    __cpuid(1, a, b, c, d);
+    if ((c & (1u << 31)) == 0) {
+        return false;
+    }
+    __cpuid(0x40000000u, a, b, c, d);
+    if (b != 0x4b4d564bu || c != 0x564b4d56u || d != 0x4du || a < 0x40000001u
+        || a >= 0x40000010u) {
+        return false;
+    }
+    __cpuid(0x40000001u, a, b, c, d);
+    return (a & (1u << 3)) != 0;
+}
+#endif
+
+/* The frequency in use: exact where the platform states it. A 20 ms Stall
+   can only overshoot, so the least of five measures at or above the truth;
+   an exact frequency sits at most a little under it. */
+static void
+test_counter_hz_source(void)
+{
+    uint64_t hz = axl_backend_counter_hz();
+    AxlCounterSource src = axl_backend_counter_hz_source();
+
+    test_check(hz != 0 && src != AXL_COUNTER_SRC_NONE,
+               "counter hz: a frequency, and where it came from, are known");
+#if defined(__x86_64__)
+    uint64_t least = 0;
+
+    for (int i = 0; i < 5; i++) {
+        uint64_t t0 = axl_backend_counter_ticks();
+        axl_backend_stall(20000);
+        uint64_t n = axl_backend_counter_ticks() - t0;
+        if (least == 0 || n < least) {
+            least = n;
+        }
+    }
+    uint64_t measured = least * 50u;   /* ticks per 20 ms -> per second */
+    if (kvmclock_offered()) {
+        /* The first lookup published a value (or found one): a second looks
+           again with it in place, and the stated frequency still wins over
+           whatever was published -- a calibration frozen into a restored
+           VM snapshot must not outlive the restore. */
+        axl_backend_counter_hz_forget();
+        uint64_t again = axl_backend_counter_hz();
+        test_check(src == AXL_COUNTER_SRC_KVMCLOCK && again == hz
+                       && axl_backend_counter_hz_source() == AXL_COUNTER_SRC_KVMCLOCK,
+                   "counter hz: a KVM guest offering its paravirtual clock takes the "
+                   "frequency from it, ahead of a published value");
+        /* Its time page is registered only for the read, and the MSR put
+           back as it was -- unregistered here, as the firmware registers
+           none: left registered, KVM would go on writing into this image's
+           memory after it is unloaded. */
+        uint32_t lo;
+        uint32_t hi;
+        __asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x4b564d01u));
+        test_check((lo & 1u) == 0,
+                   "counter hz: the paravirtual clock's time page is unregistered "
+                   "after the read");
+    } else {
+        test_skip_n(2, "counter hz: not a KVM guest offering kvmclock");
+    }
+    /* At most a little over it (a Stall never returns early), and well
+       within a factor of two under it: a load that stretched all five Stalls
+       by a quarter is not this test's to judge, a shift error of one is. */
+    test_check(hz <= measured + measured / 200u && hz >= measured - measured / 4u,
+               "counter hz: the frequency in use agrees with a 20 ms Stall (at most "
+               "0.5 % over it, 25 % under)");
+#else
+    test_check(src == AXL_COUNTER_SRC_ARCH,
+               "counter hz: aarch64 reads the architectural frequency");
+    test_skip_n(2, "counter hz: kvmclock and the Stall cross-check are x64's");
+#endif
+}
+
 static void
 test_counter_freq_from_samples(void)
 {
@@ -370,7 +502,8 @@ test_counter_freq_from_samples(void)
     static const uint64_t l_all_over[5] = {
         11900000, 11900000, 11900000, 11900000, 11900000
     };
-    /* 100 GHz, the ceiling the published value is bounded by: no overflow. */
+    /* 100 GHz: the differencing itself does not overflow (the frequency in
+       use is bounded lower, at 18 GHz, before it is trusted). */
     static const uint64_t s_fast[1] = { 10000000ull };
     static const uint64_t l_fast[1] = { 190000000ull };
 
@@ -977,6 +1110,8 @@ test_runtime_main(
     test_signal_install_accepts_handler_and_null();
     test_exit_status_resolver();
     test_counter_freq_from_samples();
+    test_tsc_hz_exact_sources();
+    test_counter_hz_source();
 
     test_app_argv0_is_stable();
     test_app_image_path_is_canonical();

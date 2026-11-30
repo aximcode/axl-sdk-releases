@@ -146,8 +146,16 @@ axl_console_mirror_install(
  * `gST->ConIn`/`ConOut`/`StdErr` and the `ConsoleInHandle`
  * SimpleTextInputEx are the originals again and the mirror handle is
  * freed.
+ *
+ * Refused, changing nothing, from inside a key-notify callback registered on
+ * the mirror's console (see @ref axl_console_tap_uninstall); call again once
+ * it has returned.
+ *
+ * @return #AXL_OK (also for NULL); #AXL_BUSY from inside a key-notify callback
+ *     (the mirror is untouched); #AXL_INVALID when @p m is not the installed
+ *     mirror.
  */
-void
+int
 axl_console_mirror_uninstall(
     AxlConsoleMirror *m  ///< mirror handle (NULL-safe)
 );

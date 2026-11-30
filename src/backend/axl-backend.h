@@ -219,7 +219,12 @@ typedef struct {
 /**
  * @brief Get the current date/time from firmware.
  *
- * @return AXL_OK on success, AXL_ERR on error.
+ * Nested inside another RTC call, or above TPL_CALLBACK (where the RTC
+ * services may not be called), it is served from the last completed
+ * reading advanced by the monotonic time since -- see axl_time_realtime().
+ *
+ * @return AXL_OK on success, AXL_ERR on a firmware error, or when a
+ *     served read finds no completed reading.
  */
 int
 axl_backend_get_time(
@@ -329,12 +334,76 @@ axl_backend_counter_ticks(void);
  * @brief Counter ticks per second for axl_backend_counter_ticks(), or 0
  *     when unknown.
  *
- * On x64 the first call in a process may calibrate (a ~10 ms gBS->Stall)
- * or read the calibration another image published, so call it at
- * TPL_APPLICATION, never from a notify.
+ * On x64 the first call in a process reads the frequency where the
+ * platform states it (axl_backend_counter_hz_source), and otherwise adopts
+ * what another image published or calibrates (a ~10 ms gBS->Stall), so
+ * call it at TPL_APPLICATION, never from a notify.
  */
 uint64_t
 axl_backend_counter_hz(void);
+
+/** Where axl_backend_counter_hz() took the frequency from. */
+typedef enum {
+    AXL_COUNTER_SRC_NONE = 0,     ///< not known yet (or no usable counter)
+    AXL_COUNTER_SRC_ARCH,         ///< architectural (aarch64 CNTFRQ_EL0)
+    AXL_COUNTER_SRC_HV_LEAF,      ///< hypervisor CPUID leaf 0x40000010
+    AXL_COUNTER_SRC_KVMCLOCK,     ///< KVM's paravirtual clock scale
+    AXL_COUNTER_SRC_CPUID,        ///< CPUID 0x15 with its crystal (bare-metal Intel)
+    AXL_COUNTER_SRC_PUBLISHED,    ///< another image's published value
+    AXL_COUNTER_SRC_CALIBRATED,   ///< measured against gBS->Stall
+} AxlCounterSource;
+
+/**
+ * @brief Where the frequency axl_backend_counter_hz() returns came from;
+ *     AXL_COUNTER_SRC_NONE before its first call, and after a call that
+ *     found no usable counter.
+ */
+AxlCounterSource
+axl_backend_counter_hz_source(void);
+
+/**
+ * @brief Forget the frequency this process found, so the next
+ *     axl_backend_counter_hz() looks again. A test seam: it is how a test
+ *     sees which source wins once another image has published one.
+ */
+void
+axl_backend_counter_hz_forget(void);
+
+/**
+ * @brief The TSC frequency KVM's paravirtual clock implies: the inverse of
+ *     the scale (tsc_to_system_mul, tsc_shift) that turns TSC ticks into
+ *     nanoseconds, as Linux's pvclock_tsc_khz computes it, in Hz.
+ *
+ * Pure arithmetic, testable anywhere.
+ *
+ * @return ticks per second; 0 when @a mul is 0 or @a shift is outside
+ *     -32..32.
+ */
+uint64_t
+axl_backend_tsc_hz_from_pvclock(
+    uint32_t mul,    ///< pvclock tsc_to_system_mul
+    int8_t   shift   ///< pvclock tsc_shift
+);
+
+/**
+ * @brief The TSC frequency CPUID leaf 0x15 states: crystal x num / den.
+ *
+ * Only when the leaf gives the crystal itself (ECX) -- what Linux's
+ * native_calibrate_tsc treats as a known frequency. A crystal inferred from
+ * leaf 0x16's base frequency is not exact (a 24 MHz crystal at 216/2 is
+ * 2592 MHz where 0x16 says 2600), so it is not used; calibration is closer.
+ *
+ * Pure arithmetic, testable anywhere.
+ *
+ * @return ticks per second; 0 when the leaf does not state it (a ratio
+ *     term or the crystal 0).
+ */
+uint64_t
+axl_backend_tsc_hz_from_cpuid15(
+    uint32_t eax_den,     ///< 0x15 EAX: TSC / crystal ratio denominator
+    uint32_t ebx_num,     ///< 0x15 EBX: TSC / crystal ratio numerator
+    uint32_t ecx_crystal  ///< 0x15 ECX: crystal clock, Hz (0 = not given)
+);
 
 /**
  * @brief The cycle-counter frequency a set of calibration samples gives.
@@ -947,6 +1016,10 @@ axl_backend_shell_chdir(
 /**
  * @brief Execute a shell command string.
  *
+ * As POSIX system(3) for a Ctrl-C: one that ends the line is the line's,
+ * taken here rather than left to end the caller; one already pending for the
+ * caller is set aside while the line runs and pending again afterwards.
+ *
  * @return AXL_OK on success, AXL_ERR on error.
  */
 int
@@ -955,14 +1028,16 @@ axl_backend_shell_execute(
     );
 
 /**
- * @brief Backend of axl_timer_resolution_begin(): arguments already checked
- *     (@p period_us in range, @p out_id non-NULL).
+ * @brief Backend of axl_timer_resolution_begin() and (@p relax)
+ *     axl_timer_resolution_relax(): arguments already checked (@p period_us
+ *     in range, @p out_id non-NULL).
  *
  * @return AXL_OK, AXL_UNSUPPORTED or AXL_ERR, as the public call.
  */
 int
 axl_backend_timer_resolution_begin(
     uint32_t  period_us,       ///< wanted tick, microseconds
+    bool      relax,           ///< a relax (slower while no begin is held), not a begin
     uint32_t *out_id,          ///< [out] the request
     uint32_t *out_granted_us   ///< [out, optional] the tick afterwards
     );
@@ -992,7 +1067,8 @@ axl_backend_timer_period_us(void);
  * sentinel and @p written says whether `Execute` overwrote it -- EDK2's
  * nested mode always writes it (the nested Shell's exit code), a `-nonest`
  * Shell only when the command ran. @p execute_status is
- * `Execute`'s own return.
+ * `Execute`'s own return. A Ctrl-C that ends the line is handled as by
+ * axl_backend_shell_execute, and @p interrupted says whether there was one.
  *
  * @return AXL_OK when `Execute` was called (whatever it returned); AXL_ERR
  *     when there is no `EFI_SHELL_PROTOCOL` or an argument is NULL.
@@ -1002,7 +1078,8 @@ axl_backend_shell_execute_status(
     const unsigned short  *command,         ///< UCS-2 command line
     uint64_t              *status,          ///< [out] the StatusCode Execute wrote (valid when *written)
     bool                  *written,         ///< [out] whether Execute wrote it
-    uint64_t              *execute_status   ///< [out] Execute's own return
+    uint64_t              *execute_status,  ///< [out] Execute's own return
+    bool                  *interrupted      ///< [out] the line's break was pending after it
     );
 
 /**
@@ -1550,6 +1627,22 @@ axl_backend_tpl_raise(
 );
 
 /**
+ * @brief Raise straight to @c TPL_HIGH_LEVEL, returning the level to restore.
+ *
+ * One @c RaiseTPL, no clamp: a raise to the ceiling is legal from every
+ * level, so this is the cheapest critical section the firmware offers (the
+ * @c gEventQueueLock pattern of EDK2's DXE core). Interrupts are masked
+ * until @ref axl_backend_tpl_restore, so the body may make NO firmware
+ * call -- no pool allocation, no console write, no protocol call; plain
+ * memory updates and @c SignalEvent only. The returned level doubles as
+ * the caller's TPL, for a body that must refuse work above some level.
+ *
+ * @return the previous level, for @ref axl_backend_tpl_restore.
+ */
+uintptr_t
+axl_backend_tpl_raise_high(void);
+
+/**
  * @brief Restore the level returned by @ref axl_backend_tpl_raise.
  */
 void
@@ -1714,6 +1807,19 @@ axl_backend_shell_break_event(
     void
     );
 
+/**
+ * @brief Signal the shell's ExecutionBreak event: the Ctrl-C that this
+ *        image observed (and, reading it, consumed) is the Shell's again.
+ *
+ * The Shell's script runner checks the event after each line, so a script
+ * that ran this image stops; the interactive Shell clears it before each
+ * command it reads. No-op without a shell.
+ */
+void
+axl_backend_shell_break_raise(
+    void
+    );
+
 // ===================================================================
 // App termination
 // ===================================================================
@@ -1867,6 +1973,23 @@ typedef void (EFIAPI *AxlApProc)(void *arg);
  * axl-task-pool.c's tunables for the measurements behind it.
  */
 #define AXL_AP_ANSWER_TIMEOUT_US  10000000u
+
+/**
+ * @brief The spin-wait hint for a loop waiting on another processor.
+ *
+ * x64's PAUSE, aa64's YIELD: tells the core (and, under KVM, the
+ * hypervisor's pause-loop exiting) that this is a busy-wait. Also a
+ * compiler memory barrier on aa64; callers re-read volatile state anyway.
+ */
+static inline void
+axl_backend_cpu_pause(void)
+{
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ volatile("yield" ::: "memory");
+#endif
+}
 
 /**
  * @brief Initialize MP services and enumerate available APs.

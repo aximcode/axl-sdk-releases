@@ -328,6 +328,11 @@ test_strbuf_size_overflow_guards(void)
                "strbuf: resize refuses an unrepresentable length");
     test_check(axl_string_reserve(b, (size_t)-1) == AXL_ERR,
                "strbuf: reserve refuses an unrepresentable capacity");
+    /* SIZE_MAX - 1 passes grow()'s own guard and reaches axl_realloc with
+       SIZE_MAX, which until 2026-11-16 wrapped to a header-sized block and
+       succeeded -- a short buffer. axl_malloc now refuses it. */
+    test_check(axl_string_reserve(b, (size_t)-1 - 1) == AXL_ERR,
+               "strbuf: reserve(SIZE_MAX-1) refuses, not a short block");
     test_check(axl_string_insert_len(b, 1, "z", (size_t)-1) == AXL_ERR,
                "strbuf: insert_len refuses an unrepresentable length");
     test_check(axl_string_prepend_len(b, "z", (size_t)-1) == AXL_ERR,

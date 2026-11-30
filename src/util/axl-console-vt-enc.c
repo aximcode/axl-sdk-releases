@@ -41,7 +41,8 @@ AXL_LOG_DOMAIN("console");
    normally holds well under one screen of output, but a redraw between ticks (or
    a consumer that forgets to flush) must not grow it without bound. At the cap the
    buffer auto-flushes mid-turn — a bounded extra frame, not a leak. Kept under the
-   WS single-frame budget (WS_OUT_MAX_BYTES, 512 KB) so a flush is always sendable. */
+   WS outbound budget (AXL_WS_OUT_MAX_BYTES, 512 KB) so a flush fits an idle
+   connection -- and under AXL_WS_WRITABLE_ROOM, one that just reported room. */
 #define VT_ENC_COALESCE_CAP  (128u * 1024u)
 
 struct AxlConsoleVtEnc {
@@ -80,6 +81,13 @@ struct AxlConsoleVtEnc {
        switch -- re-emits it last. */
     char               sgr[64];
     size_t             sgr_len;
+
+    /* The far terminal is known to be writing with `sgr`, so the same SGR again
+       is dropped. A SIMPLE_TEXT_OUTPUT producer re-sets its attribute around
+       every character (the Shell does): sent each time, that was ~21 bytes of
+       SGR per byte of text. False until the first SGR, after reset(), and after
+       text that carried a raw ESC (which can change the pen behind our back). */
+    bool               pen_known;
 };
 
 // ---------------------------------------------------------------------------
@@ -233,6 +241,9 @@ vt_output_text(void *user, const char *utf8, size_t len)
         if (i < seq_end) {
             continue;   /* a continuation byte of a codepoint already counted */
         }
+        if (c == 0x1B) {
+            e->pen_known = false;   /* what follows may set the pen itself */
+        }
         if (c >= 0x80 && c < 0xC0) {
             /* A continuation byte with no lead: one '?', one cell. */
             emit(e, utf8 + from, i - from);
@@ -311,11 +322,16 @@ vt_output_text(void *user, const char *utf8, size_t len)
     emit(e, utf8 + from, len - from);
 }
 
-/* Emit an SGR and remember it as the console's pen (see AxlConsoleVtEnc.sgr). */
+/* Emit an SGR and remember it as the console's pen (see AxlConsoleVtEnc.sgr),
+   unless the terminal already has that pen (AxlConsoleVtEnc.pen_known). */
 static void
 vt_emit_sgr(AxlConsoleVtEnc *e, const char *sgr, size_t len)
 {
-    if (len < sizeof(e->sgr)) {
+    if (e->pen_known && len == e->sgr_len && axl_memcmp(e->sgr, sgr, len) == 0) {
+        return;
+    }
+    e->pen_known = len < sizeof(e->sgr);   /* one we cannot keep is never matched */
+    if (e->pen_known) {
         axl_memcpy(e->sgr, sgr, len);
         e->sgr_len = len;
     }
@@ -442,6 +458,8 @@ vt_emit_alt_screen(AxlConsoleVtEnc *e, bool enter)
         emit(e, axl_string_str(shown.buf), axl_string_len(shown.buf));
         axl_string_free(shown.buf);
         emit(e, e->sgr, e->sgr_len);   /* back to the console's pen */
+    } else {
+        e->pen_known = false;   /* 1049l restores the pen 1049h saved (DECRC) */
     }
 }
 
@@ -594,7 +612,8 @@ void
 axl_console_vt_enc_reset(AxlConsoleVtEnc *e)
 {
     if (e != NULL) {
-        vt_cursor_unknown(e);   /* forget the dedup baseline */
+        vt_cursor_unknown(e);   /* forget the dedup baselines */
+        e->pen_known = false;
     }
 }
 

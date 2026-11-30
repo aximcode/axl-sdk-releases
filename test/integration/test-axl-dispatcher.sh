@@ -42,7 +42,7 @@ set -uo pipefail
 
 AXL_SRC="$PROJECT_DIR/scripts/axl"
 
-WORK="$(mktemp -d -t axl-dispatch.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-dispatch.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 echo "=== axl dispatcher ==="
 echo ""
@@ -271,7 +271,7 @@ else
     # axl-common.sh, profile-qemu.sh runs $SCRIPT_DIR/gdb-syms.py, axl-emulate
     # execs run-qemu.sh from Path(__file__).parent. Renaming them in libexec
     # would leave each one correct and unable to find the others.
-    for f in rsod-decode.py run-qemu.sh axl-emulate axl-common.sh; do
+    for f in rsod-decode.py run-qemu.sh axl-emulate axl-common.sh axl-trap.sh; do
         if [[ -e "$IPFX/libexec/axl/$f" ]]; then
             test_host_pass "libexec/axl/$f is staged under its real name"
         else

@@ -26,6 +26,8 @@
 #              no-load check is reading a log the marker does reach
 #
 # Usage: ./test/integration/test-net-no-ipxe-autoload-qemu.sh [--arch X64|AARCH64]
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 ARCH="X64"
 while [[ $# -gt 0 ]]; do case "$1" in --arch) ARCH="$2"; shift 2;; *) echo "bad arg $1"; exit 2;; esac; done
@@ -41,7 +43,7 @@ MARKER_EFI="$PREFIX/hello-minimal-c.efi"
 for f in "$PREFIX/tools/netinfo.efi" "$MARKER_EFI"; do
     [[ -f "$f" ]] || { echo "ERROR: $f not built"; exit 1; }
 done
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); axl_trap_exit 'rm -rf "$TMP"'
 NSH="$TMP/startup.nsh"; LOG="$TMP/serial.log"
 
 {

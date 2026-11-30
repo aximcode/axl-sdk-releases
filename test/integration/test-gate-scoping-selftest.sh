@@ -29,6 +29,8 @@
 # scripts/run-selftests.sh runs it once, in its tree lane
 # (never beside itself or the runner self-test), and CI runs that after the
 # suite. lint.sh itself is test-lint-gate-selftest.sh's, which owns build/x64-lint.
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 # Hermetic against the runner: CI (set by GitHub Actions) makes a pool
 # registration with no service SAY so, which verify then quotes -- the
@@ -36,10 +38,22 @@ set -uo pipefail
 unset CI
 cd "$(dirname "$0")" || exit 1
 REPO="$(cd ../.. && pwd)"
+# Hermetic against the caller's harness knobs too: verify.sh scrubs every one
+# it inherits (`-u VAR` in its ctest env), so the golden --print-ctest matrix
+# pinned below would read a caller's knob as a moved environment. CI exports
+# TEST_MAX_DURATION=190 to the whole release suite, which is exactly that.
+# Cleared by verify's own list (cts_inherited), so the two cannot drift.
+source "$REPO/test/integration/lib/ctest-session.sh"
+while IFS= read -r _v; do unset "$_v"; done < <(cts_inherited)
 # The CMake CI and the release use, run alone or under the suite
 # (scripts/axl-cmake-pin.sh): a local pass must be the one CI would see.
 source "$REPO/scripts/axl-cmake-pin.sh"
 axl_use_pinned_cmake || exit 1
+# Hermetic against the REAL stage: verify.sh refuses a stale one up front
+# (block 1a4), so these selection checks would otherwise depend on whether
+# the developer ran install.sh after their last header edit. A prefix with
+# no stage in it is "nothing to compare"; 1a4 hands verify its own stages.
+export AXL_SDK_PREFIX="/nonexistent/axl-gate-scoping-no-stage"
 
 # COUNTS, not a flag. Each block below reports its verdict by comparing $fail
 # against its own entry value, and with a flag that saturates at 1 every block
@@ -71,37 +85,46 @@ echo ""
 # Cleanup on EXIT (which still runs when INT or TERM kills the script); the
 # signals only EXIT -- a handler that cleans up and returns RESUMES the script
 # (scripts/run-selftests.sh rejects one).
-vstub=$(mktemp -d); trap 'rm -rf "$vstub"' EXIT
+vstub=$(mktemp -d); sp=$(mktemp -d); axl_trap_exit 'axl_rm_tree "$vstub" "$sp"'
 trap 'exit 130' INT
 trap 'exit 143' TERM
-mkdir -p "$vstub/scripts" "$vstub/test/integration/lib" "$vstub/test/pool/axlpool"
+mkdir -p "$vstub/scripts" "$vstub/test/integration/lib" "$vstub/test/pool"
 cp "$REPO/scripts/verify.sh" "$REPO/scripts/qloop-verdict.sh" "$REPO/scripts/axl-common.sh" \
+   "$REPO/scripts/axl-trap.sh" "$REPO/scripts/axl-run-retention.sh" \
    "$REPO/scripts/axl-cmake-pin.sh" "$REPO/scripts/ci-cmake.sh" "$vstub/scripts/"
 cp "$REPO/test/integration/lib/pool-or-boot.sh" "$REPO/test/integration/lib/fwd-signal.sh" \
-   "$vstub/test/integration/lib/"
-# A stub `axlpool` for the quiet slot's pooled runs (1k3): `settle` answers as
-# AXL_STUB_SETTLE says (ok | busy), `run` leases (AXL_POOL_AGENT, a QEMU pid)
-# or misses (AXL_STUB_POOL=miss before the command runs; =harness-miss after
-# it ran and printed, as a miss the harness meets on the guest); each call is
-# recorded, in order.
-: > "$vstub/test/pool/axlpool/__init__.py"
-cat > "$vstub/test/pool/axlpool/__main__.py" <<'PY'
-"""Stub axlpool for test-gate-scoping-selftest.sh's quiet-slot cases."""
+   "$REPO/test/integration/lib/sdk-stage.sh" "$vstub/test/integration/lib/"
+cp "$REPO/scripts/sdk-prefix.sh" "$vstub/scripts/"
+# A stub DEFAULT pool client (`axlvmpool` first on PATH, the harness's client
+# since the P7 cutover) for the quiet slot's pooled runs (1k3): `settle`
+# answers as AXL_STUB_SETTLE says (ok | busy), `lease` leases
+# (AXL_POOL_AGENT, a QEMU pid) or misses (AXL_STUB_POOL=miss before the
+# command runs; =harness-miss after it ran and printed, as a miss the harness
+# meets on the guest); each call is recorded, in order.
+mkdir -p "$vstub/bin"
+{ printf '#!%s\n' "$(command -v python3)"; cat <<'PY'; } > "$vstub/bin/axlvmpool"
+"""Stub axlvmpool for test-gate-scoping-selftest.sh's quiet-slot cases."""
 import os
 import subprocess
 import sys
-with open(os.environ["AXL_STUB_CALLS"], "a", encoding="utf-8") as f:
-    f.write(f"axlpool {sys.argv[1]}\n")
+if os.environ.get("AXL_STUB_CALLS"):
+    with open(os.environ["AXL_STUB_CALLS"], "a", encoding="utf-8") as f:
+        f.write(f"axlvmpool {sys.argv[1]}\n")
+if sys.argv[1] == "status":
+    # A socket with no service behind it, as the real client says it.
+    sock = sys.argv[sys.argv.index("--socket") + 1] if "--socket" in sys.argv else "?"
+    print(f"axlvmpool: no pool service on {sock}: stub: no answer", file=sys.stderr)
+    sys.exit(1)
 if sys.argv[1] == "settle":
     if os.environ.get("AXL_STUB_SETTLE") == "traceback":
         print("Traceback (most recent call last):\n  File x\nboom: the last line", file=sys.stderr)
         sys.exit(1)
     if os.environ.get("AXL_STUB_SETTLE", "ok") == "busy":
-        print("axlpool settle: not settled after 60 s: g1 resetting")
+        print("axlvmpool settle: not settled after 60 s: g1 resetting")
         sys.exit(1)
-    print("axlpool settle: settled after 12 ms")
+    print("axlvmpool settle: settled after 12 ms")
     sys.exit(0)
-if sys.argv[1] == "run":
+if sys.argv[1] == "lease":
     if os.environ.get("AXL_STUB_POOL") == "miss":
         print("AXLPOOL-MISS: no guest: miss (no-slot): stub", file=sys.stderr)
         sys.exit(77)
@@ -114,6 +137,7 @@ if sys.argv[1] == "run":
     sys.exit(rc)
 sys.exit(2)
 PY
+chmod +x "$vstub/bin/axlvmpool"
 cat > "$vstub/test/integration/test-axl.sh" <<'STUB'
 #!/bin/bash
 # Stub test-axl.sh: records what it was handed, then reports a plausible
@@ -231,7 +255,10 @@ chmod +x "$vstub/test/integration/test-axl.sh"
 # one never reaches the caller. Output goes to a file and is read back.
 vrun() {   # vrun <args...>; sets VRC, leaves output in $vstub/out.txt
     : > "$vstub/calls.txt"
-    AXL_STUB_CALLS="$vstub/calls.txt" "$vstub/scripts/verify.sh" "$@" \
+    # TMPDIR in the stub: a stub verify run that starts and fails keeps its
+    # logs, marked as the STUB tree's -- which no real run would ever prune.
+    mkdir -p "$vstub/tmp"
+    TMPDIR="$vstub/tmp" AXL_STUB_CALLS="$vstub/calls.txt" "$vstub/scripts/verify.sh" "$@" \
         > "$vstub/out.txt" 2>&1
     VRC=$?
 }
@@ -291,6 +318,268 @@ mkdir -p "$vt/probe" && TMPDIR="$vt/probe" bash -c 'mktemp -d -t axl-verify.XXXX
 [[ -n "$(ls -A "$vt/probe")" ]] || bad "control: mktemp -t did not use TMPDIR, so the leak check sees nothing"
 [[ $fail -eq $before ]] && pass "a refusal or --print-ctest leaves no /tmp/axl-verify.* behind"
 
+# --- 1a4. A STALE STAGE is refused BEFORE anything runs (observed 2026-11-14:
+# a public-header edit without install.sh cost ~3 minutes of lint, gates and
+# docs, then a table of 50 FAILED unit names per arch -- the prep had refused
+# the stage, and said so only in the ctest log). The same check as the prep's
+# (lib/sdk-stage.sh, one copy), the same message, exit 2, and no run started.
+# Only jobs whose tests REQUIRE the prep refuse: the registration says which.
+# Stages of our own (AXL_SDK_PREFIX), never the real stage/.
+before=$fail
+RP="$(cd "$REPO" && pwd -P)"
+mkdir -p "$sp/fresh/include/axl-sdk" "$sp/stale/include/axl-sdk"
+cp -r "$RP/include/axl" "$sp/fresh/include/axl-sdk/axl"
+cp -r "$RP/include/axl" "$sp/stale/include/axl-sdk/axl"
+echo "/* an edit install.sh has not staged */" >> "$sp/stale/include/axl-sdk/axl/axl-mem.h"
+STALE_MSG="
+*** STAGED SDK IS STALE — run: ./scripts/install.sh --arch all --cpp
+    include/axl and the staged copy differ, so any test that
+    exercises the staged SDK would report on the PREVIOUS build.
+      Files $RP/include/axl/axl-mem.h and $sp/stale/include/axl-sdk/axl/axl-mem.h differ
+"
+vs() {   # vs PREFIX ARGS... -> VSO (output), VSR (exit); TMPDIR kept apart
+    mkdir -p "$sp/tmp"
+    VSO=$(TMPDIR="$sp/tmp" AXL_SDK_PREFIX="$1" "$RP/scripts/verify.sh" "${@:2}" 2>&1); VSR=$?
+}
+# --print-ctest refuses at the same point a real run does, and never reaches
+# the tree's busy check or a real unit run if the refusal regresses.
+vs "$sp/stale" --print-ctest --only=x64
+[[ "$VSR" == 2 ]] || bad "a stale stage: verify --print-ctest --only=x64 exited $VSR, expected 2"
+[[ "$(tail -n 7 <<<"$VSO")" == "$STALE_MSG
+verify.sh: refusing to run -- x64 needs the integration.prep fixture, which refuses a stale stage; restage as above" ]] \
+    || bad "a stale stage: verify's refusal is not the prep's message plus the jobs it blocks (got: $(tail -n 7 <<<"$VSO"))"
+nonope '^(verify: running|x64-ctest:)' "$VSO" "a stale stage: verify started (or printed) a run"
+[[ -z "$(ls -A "$sp/tmp")" ]] || bad "a stale-stage refusal left $(ls "$sp/tmp" | paste -sd' ') in TMPDIR"
+# The remedy names what can still run, from the selection, not a list here.
+vs "$sp/stale" --print-ctest --only=x64,aa64,lint,gates,imggates,docs
+[[ "$VSR" == 2 ]] || bad "a stale stage: --print-ctest exited $VSR, expected 2 (it shows what verify would do)"
+[[ "$(tail -n 1 <<<"$VSO")" == "verify.sh: refusing to run -- x64 aa64 imggates need the integration.prep fixture, which refuses a stale stage; restage as above, or run only what does not need it: --only=lint,gates,docs" ]] \
+    || bad "a stale stage, every job: the refusal does not name x64 aa64 imggates and the rest (got: $(tail -n 1 <<<"$VSO"))"
+nonope '^x64-ctest:' "$VSO" "a stale stage: --print-ctest printed a run it would refuse"
+# CONTROLS -- without them the refusal could be refusing everything.
+vs "$sp/fresh" --print-ctest --only=x64,aa64,imggates
+[[ "$VSR" == 0 ]] || bad "control: a FRESH stage was refused (exit $VSR): $(tail -n 3 <<<"$VSO")"
+need '^x64-ctest:' "$VSO" "control: a fresh stage printed no x64 run"
+nonope 'STAGED SDK IS STALE' "$VSO" "control: a fresh stage was called stale"
+vs "$sp/stale" --print-ctest --only=lint,gates,docs
+[[ "$VSR" == 0 ]] || bad "a stale stage refused jobs that never read it (--only=lint,gates,docs, exit $VSR)"
+nonope 'STAGED SDK IS STALE' "$VSO" "a stale stage was reported to jobs that never read it"
+vs "$sp/none" --print-ctest --only=x64
+[[ "$VSR" == 0 ]] || bad "no stage at all (nothing to compare) was refused (exit $VSR)"
+# The prep's own seam, kept in the one copy: the runner self-test's stub
+# project (RUN_INTEGRATION_DIR) has no SDK, so it compares nothing.
+o=$(AXL_SDK_PREFIX="$sp/stale" RUN_INTEGRATION_DIR=/x bash -c \
+      'source "$1/test/integration/lib/sdk-stage.sh" && sdk_stage_check "$1"' _ "$RP"); rc=$?
+[[ "$rc|$o" == "0|" ]] || bad "sdk_stage_check compared a stage under RUN_INTEGRATION_DIR (rc=$rc: $o)"
+o=$(AXL_SDK_PREFIX="$sp/stale" bash -c \
+      'source "$1/test/integration/lib/sdk-stage.sh" && sdk_stage_check "$1"' _ "$RP"); rc=$?
+[[ "$rc|$o
+" == "1|$STALE_MSG" ]] || bad "control: sdk_stage_check without the seam did not refuse the stale stage (rc=$rc)"
+# A diff that could not RUN is not "stale" -- the same empty answer and an
+# opposite fact. It still refuses, saying what failed.
+mkdir -p "$sp/unread/include/axl-sdk"
+cp -r "$RP/include/axl" "$sp/unread/include/axl-sdk/axl"
+chmod 000 "$sp/unread/include/axl-sdk/axl/axl-mem.h"
+o=$(AXL_SDK_PREFIX="$sp/unread" bash -c \
+      'source "$1/test/integration/lib/sdk-stage.sh" && sdk_stage_check "$1"' _ "$RP"); rc=$?
+chmod 644 "$sp/unread/include/axl-sdk/axl/axl-mem.h"
+[[ "$rc|$o" == "1|
+*** CANNOT COMPARE THE STAGED SDK -- diff failed (exit 2): diff: $sp/unread/include/axl-sdk/axl/axl-mem.h: Permission denied" ]] \
+    || bad "a diff that could not run was not refused as CANNOT COMPARE (rc=$rc: $o)"
+# ONE LEVEL DOWN: a selected test needing a fixture whose SETUP needs the prep
+# needs the prep too. A stub tree (a hand-written CTestTestfile, listed by
+# --print-ctest, never run): unit.one-boot -> unit.fx, whose setup requires
+# integration.prep. The control drops that requirement.
+st="$sp/repo"
+mkdir -p "$st/scripts" "$st/test/integration/lib" "$st/build/x64-debug" "$st/include/axl"
+cp "$RP/scripts/verify.sh" "$RP/scripts/axl-cmake-pin.sh" "$RP/scripts/ci-cmake.sh" \
+   "$RP/scripts/axl-common.sh" "$RP/scripts/axl-trap.sh" "$RP/scripts/sdk-prefix.sh" "$st/scripts/"
+cp "$RP/test/integration/lib/ctest-session.sh" "$RP/test/integration/lib/sdk-stage.sh" \
+   "$st/test/integration/lib/"
+echo "/* tree */" > "$st/include/axl/axl-x.h"
+mkdir -p "$sp/repo-stage/include/axl-sdk/axl"
+echo "/* staged before an edit */" > "$sp/repo-stage/include/axl-sdk/axl/axl-x.h"
+stub_ctest() {   # stub_ctest SETUP-REQUIRES
+    cat > "$st/build/x64-debug/CTestTestfile.cmake" <<EOF
+add_test(integration.prep "true")
+set_tests_properties(integration.prep PROPERTIES FIXTURES_SETUP "integration.prep")
+add_test(unit.fx-setup "true")
+set_tests_properties(unit.fx-setup PROPERTIES FIXTURES_SETUP "unit.fx" FIXTURES_REQUIRED "$1")
+add_test(unit.one-boot "true")
+set_tests_properties(unit.one-boot PROPERTIES LABELS "unit-boot;verify:x64" FIXTURES_REQUIRED "unit.fx")
+EOF
+}
+stub_ctest "integration.prep"
+o=$(TMPDIR="$sp/tmp" AXL_SDK_PREFIX="$sp/repo-stage" AXL_VERIFY_POOL=0 \
+      "$st/scripts/verify.sh" --print-ctest --only=x64 2>&1); rc=$?
+[[ "$rc|$(tail -n 1 <<<"$o")" == "2|verify.sh: refusing to run -- x64 needs the integration.prep fixture, which refuses a stale stage; restage as above" ]] \
+    || bad "a test needing the prep through its fixture's setup was not refused (rc=$rc: $(tail -n 3 <<<"$o"))"
+stub_ctest "unit.other"
+o=$(TMPDIR="$sp/tmp" AXL_SDK_PREFIX="$sp/repo-stage" AXL_VERIFY_POOL=0 \
+      "$st/scripts/verify.sh" --print-ctest --only=x64 2>&1); rc=$?
+[[ "$rc" == 0 ]] \
+    || bad "control: with no prep anywhere below it, the stub tree was refused (rc=$rc: $(tail -n 3 <<<"$o"))"
+need '^x64-ctest-test: unit.one-boot$' "$o" "control: the stub tree did not select unit.one-boot"
+[[ $fail -eq $before ]] && pass "verify.sh refuses a stale stage up front, only for jobs that need the prep, and runs nothing"
+
+# --- 1a4. THE GOLDEN --print-ctest MATRIX (docs/AXL-Test-Phase2-Design.md
+# §4.2.4, S12): every job set's environment and argv, exact, and its test
+# selection held to the pre-S12 rule -- verify picked tests by NAME and the
+# `artifact` label then; the registration's verify:<job> labels must give the
+# same set. ORACLE below is that rule, kept here on purpose as the second
+# answer. $O is the run's log directory, $R the checkout, $J and $L the
+# -j and --test-load verify derives from nproc, $N a socket with no service.
+before=$fail
+oracle() {   # oracle TREE JOBS-CSV [APPS] -> the test names the pre-S12 rule selects
+    local tree="$1" jobs=",$2," apps=" ${3//,/ } "
+    ctest --test-dir "$REPO/build/$tree-debug" --show-only=json-v1 --output-junit /dev/null 2>/dev/null \
+        | AXL_IT_POOL=auto jq -r --arg jobs "$jobs" --arg apps "$apps" --arg tree "$tree" '
+            .tests[] | . as $t | ([.properties[]? | select(.name == "LABELS") | .value[]]) as $l
+            | select(
+                (($jobs | contains("," + $tree + ",")) and $apps == "  "
+                    and ($t.name == "unit.one-boot" or (($t.name | startswith("unit-mp."))
+                         and $t.name != "unit-mp.counts-reset" and $t.name != "unit-mp.balance")))
+                or (($jobs | contains("," + $tree + ",")) and $apps != "  "
+                    and ($t.name == "unit.inventory"
+                         or ((($t.name | startswith("unit.")) or ($t.name | startswith("unit-mp.")))
+                             and ($apps | contains(" " + ($t.name | sub("^unit(-mp)?[.]"; "")) + " ")))))
+                or ($tree == "x64" and ($jobs | contains(",lint,")) and $t.name == "gate.lint")
+                or ($tree == "x64" and ($jobs | contains(",docs,")) and $t.name == "gate.docs")
+                or (($jobs | contains(",gates,")) and ($t.name | startswith("gate.check-")) and (($l | index("artifact")) == null))
+                or (($jobs | contains(",imggates,")) and ($t.name | startswith("gate.check-")) and (($l | index("artifact")) != null)))
+            | .name' | sort
+}
+vgolden() {   # vgolden WANT ARGS... -- verify's --print-ctest for ARGS (no pool), exact
+    local want="$1" got raw jobs apps="" t
+    shift
+    raw=$( { AXL_POOL_DEFAULT_SOCK="$vstub/golden-none/pool.sock" "$V" --print-ctest "$@"; echo "rc=$?"; } 2>&1 \
+           | sed -E -e "s|/tmp/axl-verify\.[A-Za-z0-9]{6}|\$O|g" -e "s|$vstub/golden-none/pool.sock|\$N|g" \
+                 -e "s|$REPO|\$R|g" -e "s| -j $(( ($(nproc) + 4) / 2 )) | -j \$J |" \
+                 -e "s| --test-load $(( $(nproc) - 2 )) | --test-load \$L |")
+    got=$(grep -v -- '-ctest-test: ' <<<"$raw")
+    if [[ "$got" != "$want" ]]; then
+        bad "golden verify --print-ctest $*: the environment or argv moved"
+        diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed 's/^/      /'
+    fi
+    jobs="x64,aa64,lint,gates,imggates,qloop,docs"
+    for a in "$@"; do
+        case "$a" in --only=*) jobs="${a#--only=}" ;; --no-docs) jobs="x64,aa64,lint,gates,imggates,qloop" ;;
+                     --apps=*) apps="${a#--apps=}" ;; esac
+    done
+    for t in x64 aa64; do
+        [[ "$(sed -n "s/^$t-ctest-test: //p" <<<"$raw" | sort)" == "$(oracle "$t" "$jobs" "$apps")" ]] \
+            || bad "golden verify --print-ctest $*: the $t selection is not the pre-S12 rule's"
+    done
+    [[ "$(sed -n 's/^qloop-ctest-test: //p' <<<"$raw")" == "$( [[ ",$jobs," == *,qloop,* ]] && echo gate.qloop)" ]] \
+        || bad "golden verify --print-ctest $*: the qloop selection moved"
+}
+V="$REPO/scripts/verify.sh"
+vgolden 'verify: x64 units: one boot (pool: none (no service at $N) -- guest= tests boot)
+verify: aa64 units: one boot (pool: none (no service at $N) -- guest= tests boot)
+x64-ctest-env: AXL_IT_LOGDIR=$O/x64
+x64-ctest-env: AXL_PREP_TESTS=
+x64-ctest-env: AXL_IT_POOL=auto
+x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2
+x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+aa64-ctest-env: AXL_IT_LOGDIR=$O/aa64
+aa64-ctest-env: AXL_PREP_TESTS=
+aa64-ctest-env: AXL_IT_POOL=auto
+aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2
+aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
+aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+qloop-ctest-env: AXL_IT_LOGDIR=$O/qloop
+qloop-ctest-env: AXL_PREP_TESTS=
+qloop-ctest-env: AXL_IT_POOL=auto
+qloop-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit $O/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+rc=0'
+vgolden 'verify: x64 units: one boot (pool: none (no service at $N) -- guest= tests boot)
+verify: aa64 units: one boot (pool: none (no service at $N) -- guest= tests boot)
+x64-ctest-env: AXL_IT_LOGDIR=$O/x64
+x64-ctest-env: AXL_PREP_TESTS=
+x64-ctest-env: AXL_IT_POOL=auto
+x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2
+x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+aa64-ctest-env: AXL_IT_LOGDIR=$O/aa64
+aa64-ctest-env: AXL_PREP_TESTS=
+aa64-ctest-env: AXL_IT_POOL=auto
+aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2
+aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
+aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+qloop-ctest-env: AXL_IT_LOGDIR=$O/qloop
+qloop-ctest-env: AXL_PREP_TESTS=
+qloop-ctest-env: AXL_IT_POOL=auto
+qloop-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit $O/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+rc=0' --no-docs
+vgolden 'x64-ctest-env: AXL_IT_LOGDIR=$O/x64
+x64-ctest-env: AXL_PREP_TESTS=
+x64-ctest-env: AXL_IT_POOL=auto
+x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+rc=0' --only=docs
+vgolden 'x64-ctest-env: AXL_IT_LOGDIR=$O/x64
+x64-ctest-env: AXL_PREP_TESTS=
+x64-ctest-env: AXL_IT_POOL=auto
+x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+rc=0' --only=lint
+vgolden 'x64-ctest-env: AXL_IT_LOGDIR=$O/x64
+x64-ctest-env: AXL_PREP_TESTS=
+x64-ctest-env: AXL_IT_POOL=auto
+x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+aa64-ctest-env: AXL_IT_LOGDIR=$O/aa64
+aa64-ctest-env: AXL_PREP_TESTS=
+aa64-ctest-env: AXL_IT_POOL=auto
+aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
+aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+rc=0' --only=gates
+vgolden 'x64-ctest-env: AXL_IT_LOGDIR=$O/x64
+x64-ctest-env: AXL_PREP_TESTS=
+x64-ctest-env: AXL_IT_POOL=auto
+x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+aa64-ctest-env: AXL_IT_LOGDIR=$O/aa64
+aa64-ctest-env: AXL_PREP_TESTS=
+aa64-ctest-env: AXL_IT_POOL=auto
+aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
+aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+rc=0' --only=imggates
+vgolden 'qloop-ctest-env: AXL_IT_LOGDIR=$O/qloop
+qloop-ctest-env: AXL_PREP_TESTS=
+qloop-ctest-env: AXL_IT_POOL=auto
+qloop-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit $O/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+rc=0' --only=qloop
+vgolden 'verify: x64 units: one boot (pool: none (no service at $N) -- guest= tests boot)
+x64-ctest-env: AXL_IT_LOGDIR=$O/x64
+x64-ctest-env: AXL_PREP_TESTS=
+x64-ctest-env: AXL_IT_POOL=auto
+x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+rc=0' --only=x64
+vgolden 'verify: aa64 units: one boot (pool: none (no service at $N) -- guest= tests boot)
+aa64-ctest-env: AXL_IT_LOGDIR=$O/aa64
+aa64-ctest-env: AXL_PREP_TESTS=
+aa64-ctest-env: AXL_IT_POOL=auto
+aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1
+aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+rc=0' --only=aa64
+vgolden 'x64-ctest-env: AXL_IT_LOGDIR=$O/x64
+x64-ctest-env: AXL_PREP_TESTS=
+x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2
+x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1
+x64-ctest-env: AXL_UNIT_NO_WRITE=1
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+aa64-ctest-env: AXL_IT_LOGDIR=$O/aa64
+aa64-ctest-env: AXL_PREP_TESTS=
+aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2
+aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1
+aa64-ctest-env: AXL_UNIT_NO_WRITE=1
+aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+rc=0' --only=x64,aa64 --apps=AxlTestMem,AxlTestString
+[[ $fail -eq $before ]] && pass "every verify job set's --print-ctest is the golden one, its selection the pre-S12 rule's"
+
 # --- 1b-1e. WHAT EACH JOB SELECTS, on the REAL trees (verify.sh is a front
 # end over CTest since slice 5a step 6). --print-ctest prints each run's
 # environment, tests and argv, and runs nothing. What these blocks pinned
@@ -320,8 +609,13 @@ fx=$(ctest --test-dir "$REPO/build/x64-debug" --tests-from-file "$vstub/sel.txt"
 [[ "$fx" == 2 ]] || bad "ctest does not bring in the ratchet and its reset as fixtures ($fx)"
 # A FULL unit job is the one-boot run, alone: every binary in one guest with
 # its ratchet and budget. Per-binary tests there would be 49 boots per arch.
-pv=$(XDG_RUNTIME_DIR="$vstub/xdg-none" "$V" --print-ctest --only=x64,aa64 2>&1)
-check_sel x64 "unit.one-boot" "no --apps: x64 runs the one-boot unit run, and only it"
+# ...and on x64, in every form, the unit-mp pass: the MP-sensitive binaries
+# again on four vCPUs (test-axl.sh --list-apps-mp; aa64 has no MP services).
+# --apps keeps only the named ones -- AxlTestMem and AxlTestString are none.
+MP_SEL=$("$REPO/test/integration/test-axl.sh" --list-apps-mp | sed 's/^/unit-mp./' | sort | paste -sd' ')
+[[ -n "$MP_SEL" ]] || bad "test-axl.sh --list-apps-mp named no binary"
+pv=$(AXL_POOL_DEFAULT_SOCK="$vstub/xdg-none/pool.sock" "$V" --print-ctest --only=x64,aa64 2>&1)
+check_sel x64 "$MP_SEL unit.one-boot" "no --apps: x64 runs the one-boot unit run and the unit-mp pass, and only them"
 check_sel aa64 "unit.one-boot" "no --apps: aa64 runs the one-boot unit run, and only it"
 # POOLED (design §6.7): when the registration pools the units, a full unit
 # job is the per-binary unit.<App> tests -- each on a leased `unit` guest,
@@ -332,35 +626,39 @@ check_sel aa64 "unit.one-boot" "no --apps: aa64 runs the one-boot unit run, and 
 # with no service behind it is NOT a pool -- verify used to decide from the
 # socket's existence and said "pooled" while every binary booted.
 units_line() { grep -m1 "^verify: $1 units:" <<<"$2"; }
-[[ "$(units_line x64 "$pv")" == "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))" ]] \
+# (AXL_IT_POOL=auto asked for by name: the registration's check says why, and
+# verify shows its line -- since S8, docs/AXL-Test-Phase2-Design.md §4.2.1.)
+[[ "$(units_line x64 "$pv")" == "verify: x64 units: one boot (pool: none (no service at $vstub/xdg-none/pool.sock) -- guest= tests boot)" ]] \
     || bad "no pool service: the one boot is not said, with why ($(units_line x64 "$pv"))"
 [[ "$(grep -cx "x64-ctest-env: AXL_IT_POOL=auto" <<<"$pv")" == 1 ]] \
     || bad "verify did not hand the x64 run AXL_IT_POOL=auto (the registration's to decide)"
-mkdir -p "$vstub/xdg-none" "$vstub/xdg-pool/axlpool"
-python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$vstub/xdg-pool/axlpool/pool.sock"
-pf=$(XDG_RUNTIME_DIR="$vstub/xdg-pool" "$V" --print-ctest --only=x64,aa64 2>&1)
+mkdir -p "$vstub/xdg-none" "$vstub/xdg-pool"
+python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$vstub/xdg-pool/pool.sock"
+pf=$(PATH="$vstub/bin:$PATH" AXL_POOL_DEFAULT_SOCK="$vstub/xdg-pool/pool.sock" "$V" --print-ctest --only=x64,aa64 2>&1)
 check_sel_in() {   # check_sel_in TEXT RUN EXPECTED WHAT
     local got; got=$(sed -n "s/^$2-ctest-test: //p" <<<"$1" | sort | paste -sd' ')
     [[ "$got" == "$3" ]] || bad "$4 (got: $got)"
 }
-check_sel_in "$pf" x64 "unit.one-boot" "a socket with NO service: x64 boots once, not 'pooled'"
+check_sel_in "$pf" x64 "$MP_SEL unit.one-boot" "a socket with NO service: x64 boots once (and the unit-mp pass), not 'pooled'"
 check_sel_in "$pf" aa64 "unit.one-boot" "a socket with NO service: aa64 boots once, not 'pooled'"
-[[ "$(units_line x64 "$pf")" == "verify: x64 units: one boot (pool: unavailable (axlpool: no pool service on $vstub/xdg-pool/axlpool/pool.sock: [Errno 111] Connection refused) -- guest= tests boot)" ]] \
+[[ "$(units_line x64 "$pf")" == "verify: x64 units: one boot (pool: unavailable (axlvmpool: no pool service on $vstub/xdg-pool/pool.sock: stub: no answer) -- guest= tests boot)" ]] \
     || bad "a socket with no service: the registration's reason is not said ($(units_line x64 "$pf"))"
 # An explicit socket pools without asking (as AXL_IT_POOL=<socket> does for
 # the runner); its integration.pool check would refuse at run time.
-pp=$(AXL_VERIFY_POOL="$vstub/explicit.sock" XDG_RUNTIME_DIR="$vstub/xdg-none" "$V" --print-ctest --only=x64,aa64 2>&1)
+pp=$(AXL_VERIFY_POOL="$vstub/explicit.sock" AXL_POOL_DEFAULT_SOCK="$vstub/xdg-none/pool.sock" "$V" --print-ctest --only=x64,aa64 2>&1)
 nbin=$("$REPO/test/integration/test-axl.sh" --list-apps | grep -c .)
 for r in x64 aa64; do
     [[ "$(grep -c "^$r-ctest-test: unit\.AxlTest" <<<"$pp") $(grep -cx "$r-ctest-test: unit.inventory" <<<"$pp") $(grep -cx "$r-ctest-test: unit.one-boot" <<<"$pp")" == "$nbin 1 0" ]] \
         || bad "pooled: $r does not run the $nbin per-binary unit tests + inventory instead of the one boot"
+    [[ "$(sed -n "s/^$r-ctest-test: \(unit-mp\..*\)/\1/p" <<<"$pp" | sort | paste -sd' ')" == "$([[ $r == x64 ]] && echo "$MP_SEL")" ]] \
+        || bad "pooled: $r does not run exactly its unit-mp pass (x64: $MP_SEL; aa64: none)"
     [[ "$(grep -cx "$r-ctest-env: AXL_IT_POOL=$vstub/explicit.sock" <<<"$pp")" == 1 ]] \
         || bad "pooled: $r's run is not handed AXL_VERIFY_POOL's socket as AXL_IT_POOL"
     [[ "$(units_line "$r" "$pp")" == "verify: $r units: pooled, one leased guest per binary (AXL_IT_POOL=$vstub/explicit.sock)" ]] \
         || bad "pooled: $r does not say so ($(units_line "$r" "$pp"))"
 done
 po=$(AXL_VERIFY_POOL=0 "$V" --print-ctest --only=x64 2>&1)
-check_sel_in "$po" x64 "unit.one-boot" "AXL_VERIFY_POOL=0: the units boot, pool or not"
+check_sel_in "$po" x64 "$MP_SEL unit.one-boot" "AXL_VERIFY_POOL=0: the units boot, pool or not"
 [[ "$(units_line x64 "$po")" == "verify: x64 units: one boot (pool: off (AXL_IT_POOL=0) -- guest= tests boot)" ]] \
     || bad "AXL_VERIFY_POOL=0: not said ($(units_line x64 "$po"))"
 # WHAT A CALLER DECLARES (release-suite.sh's unit step, owner decision 3):
@@ -473,7 +771,7 @@ before=$fail
 qrun() {   # qrun [args...]; sets QRC, output in $vstub/qout.txt
     : > "$vstub/calls.txt"
     rm -rf "${vstub:?}/qtmp"; mkdir -p "$vstub/qtmp"
-    TMPDIR="$vstub/qtmp" AXL_STUB_CALLS="$vstub/calls.txt" \
+    PATH="$vstub/bin:$PATH" TMPDIR="$vstub/qtmp" AXL_STUB_CALLS="$vstub/calls.txt" \
         AXL_ONE_POOL_SOCK="${QSOCK:-}" \
         "$vstub/scripts/qloop-verdict.sh" "$@" > "$vstub/qout.txt" 2>&1
     QRC=$?
@@ -588,7 +886,7 @@ before=$fail
 QSOCK=/stub.sock qrun
 qv 0 "^qloop-verdict: AxlTestLoop alone on x64 \(quiet slot\): 2 passed, 0 failed \(X64\) in 3s; on a leased guest; vCPU starvation not measured$" \
    "a pooled judged run"
-[[ "$(paste -sd, "$vstub/calls.txt")" == "axlpool settle,axlpool run,ARCH=X64 APPS=AxlTestLoop RATCHET=1 BSCALE=<unset> SCALE=<unset> POOLED" ]] \
+[[ "$(paste -sd, "$vstub/calls.txt")" == "axlvmpool settle,axlvmpool lease,ARCH=X64 APPS=AxlTestLoop RATCHET=1 BSCALE=<unset> SCALE=<unset> POOLED" ]] \
     || bad "a pooled qloop did not settle, THEN lease, THEN run AxlTestLoop on the guest ($(paste -sd, "$vstub/calls.txt"))"
 QSOCK=/stub.sock AXL_STUB_STARVE=6 qrun
 qv 0 "; on a leased guest; the guest.s QEMU waited 6 ms for a CPU$" "a pooled run carries the witness"
@@ -693,7 +991,7 @@ need '^cover=test/integration/test-ssh-hostile-qemu\.sh$' "$po" \
 # consumer ends up regexing the output after all.
 while read -r l; do
     [[ -z "$l" ]] && continue
-    grep -qE '^(jobs|cover|vague|missing|note)=' <<<"$l" \
+    grep -qE '^(jobs|cover|vague|missing|note|ctest|unlisted)=' <<<"$l" \
         || bad "porcelain emitted a non key=value line: $l"
 done <<<"$po"
 [[ $fail -eq $before ]] && pass "which-gates --porcelain --files is machine-readable"
@@ -733,6 +1031,93 @@ nonope '^jobs=.*imggates' "$("$WG" --porcelain --files scripts/lint.sh 2>&1)" \
 need '^jobs=gates,imggates$' "$("$WG" --porcelain --files test/integration/lib/discover.sh 2>&1)" \
     "discover.sh (gate.check-test-meta's implementation) was not routed to the gates"
 [[ $fail -eq $before ]] && pass "which-gates routes every CMakeLists.txt and names the image comparison"
+
+# --- 3a1. CTest names: every covering test as each arch tree registers it,
+# bash and pytest (docs/AXL-Test-Phase2-Design.md §4.1.5) -- the list
+# `run-integration.sh --for` writes. EXACT porcelain for a tool edit (its
+# tool's pytest cases), a framework edit (every pytest test, each file as its
+# bundle) and a test-file edit (that file's bundle, beside the bash test that
+# names it). These pin today's trees: a new pytest file changes them.
+before=$fail
+G='pytest.tools/test_tools.py::test_tool'
+# pytest_bundles ARCH: the ctest= lines for every pytest FILE (bundle) the arch's
+# tree registers -- what a change to the framework or the build reaches. Read
+# from the tree's own registration, never typed in: a new harness or test
+# file must not break this golden (P1 added five, and it did).
+pytest_bundles() {   # pytest_bundles X64|AARCH64
+    local tree=x64; [[ "$1" == AARCH64 ]] && tree=aa64
+    AXL_IT_POOL=off ctest --test-dir "$REPO/build/$tree-debug" --show-only=json-v1 2>/dev/null \
+        | jq -r '.tests[].name | select(test("^pytest\\.[^:]+\\.py$"))' | LC_ALL=C sort -u \
+        | sed "s/^/ctest=$1:/"
+}
+PYB_X64=$(pytest_bundles X64)
+PYB_AA64=$(pytest_bundles AARCH64)
+# CONTROL: the registration was read (it holds the two files that predate the port).
+[[ $(grep -cE ':pytest\.(harness/test_axltest|tools/test_tools)\.py$' <<< "$PYB_X64") == 2 ]] \
+    || bad "the x64 tree's pytest bundles were not read (got: $PYB_X64)"
+want_po() {   # want_po PATH WANT
+    local got; got=$("$WG" --porcelain --files "$1" 2>&1)
+    [[ "$got" == "$2" ]] || { bad "porcelain for $1 is not exact:"; diff <(printf '%s\n' "$2") <(printf '%s\n' "$got") | sed 's/^/      /'; }
+}
+want_po tools/grep.c "jobs=x64,aa64,lint,gates,imggates
+cover=test/integration/test-gate-scoping-selftest.sh
+ctest=X64:$G[grep_badargs]
+ctest=X64:$G[grep_count]
+ctest=X64:$G[grep_match]
+ctest=X64:$G[grep_missing]
+ctest=X64:$G[grep_nomatch]
+ctest=AARCH64:$G[grep_badargs]
+ctest=AARCH64:$G[grep_count]
+ctest=AARCH64:$G[grep_match]
+ctest=AARCH64:$G[grep_missing]
+ctest=AARCH64:$G[grep_nomatch]"
+# A framework file reaches every pytest test on both trees; the bash tests
+# that NAME it are its covering tests (test-test-cache.sh's control names it).
+want_po test/integration/py/axltest/plugin.py "jobs=
+cover=test/integration/fixtures/ctest-report/make-pytest-fixtures.sh
+cover=test/integration/test-gate-scoping-selftest.sh
+cover=test/integration/test-test-cache.sh
+ctest=X64:integration.test-test-cache
+$PYB_X64
+$PYB_AA64"
+# (The path assembled from pieces: written out whole, it would make THIS
+# file one of its covering tests.)
+want_po "test/integration/py/tools/test_$(echo tools).py" "jobs=
+cover=test/integration/test-tools-qemu.sh
+ctest=X64:integration.test-tools-qemu
+ctest=X64:pytest.tools/test_tools.py
+ctest=AARCH64:pytest.tools/test_tools.py"
+# A library source reaches every tool's cases (each tool links libaxl) --
+# all of the file's, so named as its bundle.
+want_po src/data/axl-str.c "jobs=x64,aa64,lint,gates,imggates
+cover=test/integration/test-efi-pack-release-qemu.sh
+cover=test/integration/test-gate-scoping-selftest.sh
+ctest=X64:integration.test-efi-pack-release-qemu
+ctest=X64:pytest.tools/test_tools.py
+ctest=AARCH64:integration.test-efi-pack-release-qemu
+ctest=AARCH64:pytest.tools/test_tools.py"
+# The pool agent reaches every guest case (no record holds it), a public
+# header every tool case, the build system every pytest test.
+for c in "tools/agent.c|ctest=X64:pytest.tools/test_tools.py" \
+         "include/axl/axl-str.h|ctest=X64:pytest.tools/test_tools.py" \
+         "CMakeLists.txt|$(paste -sd' ' <<< "$PYB_X64")"; do
+    got=$("$WG" --porcelain --files "${c%%|*}" 2>&1 | grep '^ctest=X64:pytest\.' | paste -sd' ')
+    [[ "$got" == "${c#*|}" ]] || bad "${c%%|*} reached the pytest tests [$got], want [${c#*|}]"
+done
+# CONTROLS: a tool no pytest file runs reaches no pytest test; prose names no
+# ctest; and a tree that cannot be LISTED is said (unlisted=), never read as
+# "no covering test" -- a jq that fails stands in for a listing that does.
+nonope '^ctest=.*pytest' "$("$WG" --porcelain --files tools/mkrd.c 2>&1)" \
+    "a tool no pytest file stages (mkrd) reached a pytest test"
+nonope '^ctest=' "$("$WG" --files tools/grep.c 2>&1)" "the prose mode leaked ctest= lines"
+need "^    \./test/integration/run-integration\.sh --only='pytest\.tools/test_tools\.py::test_tool\[grep_badargs\],pytest\.tools/test_tools\.py::test_tool\[grep_count\]," \
+    "$("$WG" --files tools/grep.c 2>&1)" "the prose does not name the tool's pytest tests as one --only"
+fakejq=$(mktemp -d); printf '#!/bin/bash\nexit 1\n' > "$fakejq/jq"; chmod +x "$fakejq/jq"
+po=$(PATH="$fakejq:$PATH" "$WG" --porcelain --files tools/grep.c 2>&1)
+need '^unlisted=X64 \(the listing of build/x64-debug could not be read\)$' "$po" "a tree whose listing failed was not said"
+nonope '^ctest=' "$po" "a tree whose listing failed still named ctest tests"
+rm -rf "$fakejq"
+[[ $fail -eq $before ]] && pass "which-gates names each covering test by its CTest name per arch: a tool's cases, the framework's bundles, a test file's bundle"
 
 # --- 3a2. `--files` with no paths must not silently answer a DIFFERENT
 # question. It fell through to the git-diff branch and reported on the
@@ -780,8 +1165,9 @@ before=$fail
 pr=$("$WG" --files scripts/install-toolchain.sh 2>&1)
 # Up to the DO NOT: section, whose own ./test/... line is advice, not a result.
 listed=$(sed '/^DO NOT/q' <<<"$pr" | grep -E '^    \./test/integration/' | sed 's|^    \./||')
+# (--list prints CTest names; a bash test's is integration.<script name>.)
 runlist=$("$REPO/test/integration/run-integration.sh" --list 2>/dev/null \
-          | sed "s|^$REPO/||")
+          | sed -n 's|^integration\.\(test-.*\)$|test/integration/\1.sh|p')
 need 'test/integration/test-toolchain-prefix\.sh' "$listed" \
      "CONTROL: a real covering test vanished from the runnable list"
 nonope 'release-fixture' "$listed" "a helper is listed as a covering TEST"
@@ -816,6 +1202,79 @@ t0=$SECONDS
 pr=$("$WG" --files scripts/install-toolchain.sh 2>&1)
 need "test-axl\\.sh is verify\\.sh's" "$pr" "the not-runnable explanation is not the runner's wording"
 [[ $fail -eq $before ]] && pass "discover_is_test_name is shared, agrees with discovery, and which-gates stays fast"
+
+# --- 3c2b. AN UNTRACKED FILE IS PART OF THE CHANGE (S12 review): `verify.sh
+# --affected` routes its gate and docs jobs from which-gates' list, which
+# read only `git diff` -- a new, not yet added doc or script reached nothing.
+# A probe .rst under docs/sphinx/ (untracked, not ignored) must route docs;
+# the control is the same tree without it.
+before=$fail
+probe="$REPO/docs/sphinx/zz-which-gates-untracked-probe.rst"
+# Judged by the file list which-gates prints (the jobs may already include
+# docs on a dirty tree), and by routing when the tree's own diff does not.
+had=$("$WG" --porcelain 2>/dev/null | sed -n 's/^jobs=//p')
+printf 'probe\n' > "$probe"
+got=$("$WG" --porcelain 2>/dev/null | sed -n 's/^jobs=//p')
+listed=$("$WG" 2>/dev/null | grep -cxF "    docs/sphinx/zz-which-gates-untracked-probe.rst")
+rm -f "$probe"
+[[ "$listed" == 1 ]] || bad "an untracked file is not in which-gates' list of the change"
+[[ ",$had," == *,docs,* || ",$got," == *,docs,* ]] \
+    || bad "an untracked doc under docs/sphinx/ did not route docs (jobs=$got)"
+[[ $fail -eq $before ]] && pass "which-gates counts an untracked file as part of the change"
+
+# --- 3c3. A SOURCE change names the byte-judged selection, both arches,
+# with the pre-build estimate (docs/AXL-Test-Selection-Design.md §4.5) --
+# and the suite size it warns against is discovery's, not a number typed in.
+before=$fail
+pr=$("$WG" --files src/fv/axl-fv.c 2>&1)
+# THE ONE COMMAND (docs/AXL-Test-Phase2-Design.md §4.6): one line, both
+# arches, units, integration and pytest tests and gates -- not the three
+# commands it replaced.
+[[ $(grep -cxF -- "    ./scripts/verify.sh --affected    # THE ONE COMMAND: the units, integration" <<< "$pr") == 1 ]] \
+    || bad "a source change does not lead with the one command: ./scripts/verify.sh --affected"
+# ...and every change does: a harness edit too (it then selects everything).
+[[ $(grep -c '^    ./scripts/verify.sh --affected  ' <<< "$("$WG" --files scripts/verify.sh 2>&1)") == 1 ]] \
+    || bad "a harness change does not lead with the one command"
+for l in "    ./scripts/verify.sh --only=x64,aa64 --affected" \
+         "    ./test/integration/run-integration.sh --affected" \
+         "    ./test/integration/run-integration.sh --arch AARCH64 --affected"; do
+    [[ $(grep -cxF -- "$l" <<< "$pr") == 0 ]] || bad "a source change still prints a command the one command replaced: $l"
+done
+need '^    # estimate \(no build\): ~[0-9]+ unit binaries, ~[0-9]+ tests$' "$pr" \
+    "a source change prints no pre-build estimate"
+# CONTROL: a unit test's own source estimates ITS binary, not all of them.
+# Every unit object exports _AxlEntry and every tool main; a name more than
+# one object defines says nothing about which image linked THIS one.
+pr=$("$WG" --files test/unit/axl-test-mem.c 2>&1)
+need '^    # estimate \(no build\): ~1 unit binaries, ' "$pr" \
+    "a unit test's source does not estimate exactly its own binary"
+# ...a tool linked straight into its image is followed through the LINK, not
+# by its `main` (the pool agent reaches every pooled test, never ~0)...
+pr=$("$WG" --files tools/agent.c 2>&1)
+need '^    # estimate \(no build\): ~0 unit binaries, ~[1-9][0-9]{2,} tests$' "$pr" \
+    "the pool agent's source does not estimate the pooled tests it reaches"
+# ...a stub the WRAP command links straight into each packed .efi (no .so
+# between them) reaches the tests staging those images...
+pr=$("$WG" --files src/pack/axl-pack-stub.c 2>&1)
+need '^    # estimate \(no build\): ~0 unit binaries, ~([2-9][0-9]{2}|[1-9][0-9]{3,}) tests$' "$pr" \
+    "the pack stub's source does not estimate the packed images' tests (>= 200)"
+# ...and a file in an archive no image links (the stand-in C library's weak
+# leaves) reaches nothing, not every image keeping a memcpy.
+pr=$("$WG" --files src/mem/axl-intrinsics.c 2>&1)
+need '^    # estimate \(no build\): ~0 unit binaries, ~0 tests$' "$pr" \
+    "a source linked by no image does not estimate nothing"
+pr=$("$WG" --files include/axl/axl-fv.h 2>&1)
+need '^    # estimate unavailable: include/axl/axl-fv\.h is not compiled in x64-debug ' "$pr" \
+    "a header's estimate is not said to be unavailable, with why"
+pr=$("$WG" --files README.md 2>&1)
+# (every change leads with the one command now; only a source change gets
+# the image-bytes note and the estimate)
+[[ $(grep -cE -- 'judges this change by image bytes|# estimate' <<< "$pr") == 0 ]] \
+    || bad "CONTROL: a README change prints the source-change selection note or an estimate"
+n=$("$REPO/test/integration/run-integration.sh" --list 2>/dev/null | grep -c '^integration\.test-')
+[[ $(grep -cxF "    ./test/integration/run-integration.sh   # full suite: $n tests. Only when verify.sh --affected selects everything, a release, or Mike asks." <<< "$pr") == 1 ]] \
+    || bad "the DO NOT line does not give discovery's suite size ($n)"
+[[ $fail -eq $before ]] && pass "which-gates names --affected for a source change, with an estimate, and the real suite size"
 
 # --- 3c4. SIZE GATES: a change that can grow a size-capped image names the
 # test that caps it, though that test names none of the files. A loop change
@@ -944,14 +1403,15 @@ before=$fail
 fo=$(cd "$REPO" && ./test/integration/run-integration.sh \
         --for=src/net/axl-ssh-server.c --list 2>&1); rc=$?
 [[ $rc -eq 0 ]] || bad "--for --list exited $rc"
-need 'test-ssh-hostile-qemu\.sh' "$fo" "--for did not derive the covering test"
+need '^integration\.test-ssh-hostile-qemu$' "$fo" "--for did not derive the covering test"
 need 'which-gates' "$fo" "--for did not say where the selection came from"
 # NARROWED: the full discovery is 200+ tests. If --for ever widened to the
 # suite this count is the assertion that notices.
-# Count only the SELECTED list -- --list prints it as absolute paths. The
-# DROPPED list names covering files by repo-relative path, and a dropped
-# *-selftest.sh matches test-*.sh too; counting it read 4 selected as 6.
-nsel=$(grep -c '^/.*/test/integration/test-[^/]*\.sh$' <<<"$fo")
+# Count only the SELECTED list -- --list prints it as CTest names, flush
+# left. The DROPPED list names covering files indented, by repo-relative path,
+# and a dropped *-selftest.sh matches test-*.sh too; counting it read 4
+# selected as 6.
+nsel=$(grep -c '^integration\.test-' <<<"$fo")
 [[ "$nsel" -ge 1 && "$nsel" -le 5 ]] \
     || bad "--for selected $nsel test(s) -- it widened instead of narrowing"
 [[ $fail -eq $before ]] && pass "--for derives a narrow set and names its source"
@@ -998,7 +1458,7 @@ else
             --for="$uncovered" --list 2>&1); rc=$?
     [[ $rc -ne 0 ]] || bad "--for that resolves to nothing exited 0"
     needi 'no covering test' "$fo2" "--for's empty resolution does not say so"
-    nonope 'test-cpu-spike-qemu\.sh' "$fo2" "--for widened to the whole suite on an empty resolution"
+    nonope '^integration\.test-cpu-spike-qemu$' "$fo2" "--for widened to the whole suite on an empty resolution"
 fi
 [[ $fail -eq $before ]] && pass "--for fails on an empty resolution instead of widening ($uncovered)"
 
@@ -1098,7 +1558,7 @@ before=$fail
 for flag in --for= --only=; do
     fo7=$(cd "$REPO" && ./test/integration/run-integration.sh "$flag" --list 2>&1); rc=$?
     [[ $rc -ne 0 ]] || bad "an empty $flag exited 0"
-    n=$(grep -c 'test/integration/test-.*\.sh$' <<<"$fo7")
+    n=$(grep -cE '^(integration|pytest)\.' <<<"$fo7")
     [[ "$n" -eq 0 ]] || bad "an empty $flag selected $n test(s) -- it widened to the suite"
     needi 'empty|no value' "$fo7" "the refusal for an empty $flag does not say what was wrong"
 done
@@ -1115,13 +1575,14 @@ done
 # it, its absence from the --for run would prove nothing at all.
 before=$fail
 rstub=$(mktemp -d)
-trap 'rm -rf "$vstub" "$rstub"' EXIT
+axl_trap_exit 'axl_rm_tree "$vstub" "$sp" "$rstub"'
 printf '#!/bin/bash\nexit 0\n' > "$rstub/test-pass-qemu.sh"
 printf '#!/bin/bash\nexit 0\n' > "$rstub/test-other-qemu.sh"
 cat > "$rstub/wg-stub.sh" <<STUBWG
 #!/bin/bash
 echo "jobs=x64"
 echo "cover=$rstub/test-pass-qemu.sh"
+echo "ctest=X64:integration.test-pass-qemu"
 STUBWG
 chmod +x "$rstub"/*.sh
 stamp="$rstub/stamp.txt"

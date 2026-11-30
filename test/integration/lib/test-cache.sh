@@ -42,8 +42,9 @@
 #                (FW_CODE/FW_VARS are recorded like any other input), the test
 #                script and every other test script it names, the harness
 #                (_tc_harness_files below: all of scripts/ and test/pool/, and
-#                every test/integration file that is not a test script), and
-#                the arch. A toolchain change is covered TRANSITIVELY: it changes
+#                every test/integration file that is not a test script, and
+#                the runner the scripts/ shims run: py/axltest/runner/ and
+#                py/axltest/__init__.py), and the arch. A toolchain change is covered TRANSITIVELY: it changes
 #                the artifacts. AXL_TLS was here too, when it selected which
 #                sources compiled; mbedTLS is unconditional now, so keying on
 #                it would only let a stray variable cause pointless misses.
@@ -51,7 +52,19 @@
 #                test it names) spells as a literal $PROJECT_DIR/... path
 #                (_tc_literal_inputs), the products of its builds= targets
 #                (lib/build-products.sh), and for a POOLED run the code the
-#                pool service runs (AXL_POOL_CODE_ID, in cache_key). A test
+#                pool service runs (AXL_POOL_CODE_ID, in cache_key) and the
+#                MACHINE of each class the test's header names (guest=,
+#                leases=): its class key as the service would boot it NOW
+#                (the file AXL_POOL_CLASS_KEYS names: `axlvmpool class-keys`
+#                asked once per run after the prep's build, lib/pool-keys.sh)
+#                -- firmware, Shell, launcher, QEMU, none in the tree. A
+#                recorded firmware path does not cover that: the old
+#                release's files stay on disk unchanged, so a key naming them
+#                read FRESH after a new one was installed (2026-11-26). And a
+#                green run whose lease was another machine than the run
+#                decided under (cache_record_lease: every lease the runner
+#                holds, and each one common-test.sh enters) is not
+#                committed. A test
 #                is still cacheable only once it records something: these
 #                add to a key, they never make one.
 #   held by a gate  what none of that sees -- a tree file copied into the
@@ -97,6 +110,18 @@ _tc_harness_files() {
             [[ -d "$d" ]] || continue
             find "$d" -type f ! -name '.*' ! -path '*/__pycache__/*' || rc=1
         done
+        # The runner (axltest.runner): a scripts/ shim runs it --
+        # scripts/ctest-report.py is axltest.runner.report -- and importing
+        # it imports the package's __init__.py, so both are the harness the
+        # shim was. The rest of py/ is the pytest framework, which selection
+        # and the pytest cache judge on their own. Absent in a fixture tree.
+        if [[ -f test/integration/py/axltest/__init__.py ]]; then
+            printf '%s\n' test/integration/py/axltest/__init__.py
+        fi
+        if [[ -d test/integration/py/axltest/runner ]]; then
+            find test/integration/py/axltest/runner -type f ! -name '.*' \
+                ! -path '*/__pycache__/*' || rc=1
+        fi
         exit "$rc"
       } | LC_ALL=C sort )
 }
@@ -213,6 +238,17 @@ cache_record_input() {
 cache_begin_inputs() {
     _tc_active || return 0
     : > "$(_tc_inputs_file "$1")"
+    : > "$(_tc_inputs_file "$1").leased"
+}
+
+# cache_record_lease <test> <class> <key> -- called as a pooled test takes a
+# lease: the key of the guest it was given (AXL_POOL_CLASS_KEY). cache_commit
+# refuses a run any of whose leases is another machine than the run decided
+# under -- a service restarted or revalidated mid-run (a firmware install).
+cache_record_lease() {
+    _tc_active || return 0
+    [[ -n "$2" && -n "$3" ]] || return 0
+    printf '%s %s\n' "$2" "$3" >> "$(_tc_inputs_file "$1").leased"
 }
 
 # --- the runner side --------------------------------------------------------
@@ -222,25 +258,94 @@ cache_begin_inputs() {
 # Prints NOTHING when the input list is missing or names a file that no longer
 # exists. Both mean "cannot prove this unchanged", and the caller runs the test.
 # A cache that guesses in this situation is worse than no cache.
+# The key is the sha256 of cache_key_text's lines, exactly as printed. A
+# FAILED cache_key_text (a recorded input gone: its lines end in MISSING) is
+# no key at all -- hashing those lines would key a run over a file it cannot
+# see, and the next run with the file still gone would read FRESH.
 cache_key() {
+    local text
+    text=$(cache_key_text "$1") || return 0
+    [[ -n "$text" ]] || return 0
+    printf '%s\n' "$text" | sha256sum | cut -d' ' -f1
+}
+
+# _tc_class_key <class> -- <class>'s key in the run's class-keys file
+# (AXL_POOL_CLASS_KEYS names it: `class key` lines, the `axlvmpool class-keys`
+# answer lib/pool-keys.sh wrote after the prep's build); fails when there is
+# none -- a key over less would be a false hit.
+_tc_class_key() {
+    local c k
+    [[ -n "${AXL_POOL_CLASS_KEYS:-}" && -f "$AXL_POOL_CLASS_KEYS" ]] || return 1
+    while read -r c k; do
+        [[ "$c" == "$1" && -n "$k" ]] && { printf '%s\n' "$k"; return 0; }
+    done < "$AXL_POOL_CLASS_KEYS"
+    return 1
+}
+
+# cache_key_text <test> -- the lines cache_key hashes (nothing: no key). Its
+# own function so a test can pin them byte for byte (test-test-cache.sh).
+cache_key_text() {
     _tc_active || return 0
     local test="$1" inputs; inputs="$(_tc_inputs_file "$test")"
     [[ -s "$inputs" ]] || return 0
 
     local dir; dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    # Where the test SCRIPT is, for the classes its header names: the
+    # runner's (AXL_TEST_CACHE_TEST_DIR, lib/run-one.sh), else this tree's --
+    # a stub run's tests live elsewhere. (The builds= products and the script
+    # line still read this tree's path: a stub's builds= names its own
+    # project's goals, which this tree's build graph does not know.)
+    local tdir="${AXL_TEST_CACHE_TEST_DIR:-$dir}"
     # A POOLED run ran on the service's guests, so the service's code is an
     # input -- and it may not be this tree's test/pool/ (an older start, or
     # the main checkout's copy while this key hashes a worktree's). The
     # runner asks the service once per run (cmake/AxlIntegrationTests.cmake.in
     # puts its answer in AXL_POOL_CODE_ID), and a lease from a service whose
-    # code differs is a pool miss (`axlpool run --expect-code`), so a key
+    # code differs is a pool miss (`axlvmpool lease --expect-code`), so a key
     # with this identity is only ever committed by a test that ran on it. A
     # service that could not be asked, or reports none (older than the
     # identity), leaves NO pooled key: the test runs.
-    local pool_code=""
+    local pool_code="" pool_cli="" pool_machine=""
     if [[ -n "$(_tc_mode)" ]]; then
         pool_code="${AXL_POOL_CODE_ID:-}"
         [[ -n "$pool_code" ]] || return 0
+        # The pool CLIENT the harness ran (AXL_POOL_CLI, else the default
+        # axlvmpool on PATH -- scripts/axl-common.sh axl_pool_cli): another
+        # client is another path through the harness, so its name and the
+        # bytes of the file it names are in the key; the default is outside
+        # the tree since the P7 cutover, so it is keyed the same way. One that
+        # names no readable file is no answer: no key -- and with neither the
+        # knob nor axlvmpool the harness has no client at all (it reads "no
+        # pool service"). (`command -v` fails for a path that is missing, a
+        # directory, or not executable.)
+        local cli="${AXL_POOL_CLI:-axlvmpool}" cli_path cli_sha
+        # Relative with a slash: the harness refuses it (axl_pool_cli_cmd).
+        [[ "$cli" == */* && "$cli" != /* ]] && return 0
+        if [[ "$cli" == /* ]]; then
+            cli_path=$(command -v -- "$cli") || return 0
+        else
+            cli_path=$(type -P -- "$cli") || return 0   # a FILE on PATH, not a function
+        fi
+        cli_sha=$(_tc_sha "$cli_path")
+        [[ -n "$cli_sha" ]] || return 0
+        pool_cli="pool_cli=$cli $cli_sha"
+        # The MACHINE of each class the test runs on: its class key -- the
+        # firmware, Shell, launcher, QEMU and ROMs the service boots, none of
+        # them in the tree -- as the service would use it NOW (`axlpool
+        # class-keys`, asked once per run after the prep's build: the file
+        # AXL_POOL_CLASS_KEYS names, lib/pool-keys.sh). The classes are the test's own
+        # header's (guest=, leases=). A firmware installed on the host left
+        # every pooled test CACHED green and never run on it. No class, or
+        # one the service gave no key for, is no key: the test runs.
+        declare -F test_meta_field >/dev/null || source "$dir/lib/discover.sh"
+        local c ck
+        while read -r c; do
+            [[ -n "$c" ]] || continue
+            ck=$(_tc_class_key "$c") || return 0
+            pool_machine+="pool_class=$c $ck"$'\n'
+        done < <({ test_meta_pool_class "$tdir/$test"; test_meta_leases "$tdir/$test" | tr ',' '\n'; } \
+                 | sort -u)
+        [[ -n "$pool_machine" ]] || return 0
     fi
     local repo products named
     repo="$(cd "$dir/../.." && pwd)" || return 0
@@ -272,6 +377,8 @@ cache_key() {
         printf 'arch=%s\n' "${ARCH:-}"
         printf 'mode=%s\n' "$(_tc_mode)"
         printf 'pool_code=%s\n' "$pool_code"
+        [[ -z "$pool_cli" ]] || printf '%s\n' "$pool_cli"
+        [[ -z "$pool_machine" ]] || printf '%s' "$pool_machine"
         printf 'script %s\n' "$(_tc_sha "$dir/$test")"
         # The harness, named tests and literals (paths relative) and the
         # builds= products (absolute, as recorded inputs are: a key is a
@@ -285,7 +392,7 @@ cache_key() {
             [[ -f "$p" ]] || { printf 'MISSING %s\n' "$p"; return 1; }
             printf 'input %s %s\n' "$p" "$(_tc_sha "$p")"
         done < <(sort -u "$inputs")
-    } | sha256sum | cut -d' ' -f1
+    }
 }
 
 # cache_is_fresh <test> — 0 if this test's inputs match its last GREEN run.
@@ -301,6 +408,21 @@ cache_is_fresh() {
 # test must never be skipped next time on the grounds that nothing changed.
 cache_commit() {
     _tc_active || return 0
+    local c k want leased
+    leased="$(_tc_inputs_file "$1").leased"
+    if [[ -n "$(_tc_mode)" && -s "$leased" ]]; then
+        while read -r c k; do
+            # The run has no key for the class: nothing could be committed
+            # anyway (cache_key gives none) -- not a mismatch to report.
+            want=$(_tc_class_key "$c") || return 0
+            if [[ "$k" != "$want" ]]; then
+                printf 'test-cache: %s: not cached: it leased %s as %s, the run decided under %s\n' \
+                    "$1" "$c" "$k" "$want"
+                cache_invalidate "$1"
+                return 0
+            fi
+        done < "$leased"
+    fi
     local now; now="$(cache_key "$1")" || return 0
     [[ -n "$now" ]] && printf '%s\n' "$now" > "$(_tc_key_file "$1")"
 }
@@ -318,10 +440,20 @@ cache_invalidate() {
 #                                      key reads from TEST's literal paths
 #                                      (relative to the repo). Exit 1 on any
 #                                      error: no answer is not "none".
+#   test-cache.sh --harness            _tc_harness_files: what the pytest skip
+#                                      cache (test/integration/py/axltest/
+#                                      cache.py) keys for a test that runs a
+#                                      checkout file. Exit 1 when it could not
+#                                      list it.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     set -uo pipefail
+    if [[ "${1:-}" == --harness && $# -eq 1 ]]; then
+        cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
+        _tc_harness_files || exit 1
+        exit 0
+    fi
     [[ "${1:-}" == --literals && $# -ge 2 ]] \
-        || { echo "usage: test-cache.sh --literals TEST..." >&2; exit 2; }
+        || { echo "usage: test-cache.sh --literals TEST... | --harness" >&2; exit 2; }
     shift
     cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
     _tc_rc=0

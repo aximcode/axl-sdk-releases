@@ -36,7 +36,7 @@ set -uo pipefail
 
 CHECK="$PROJECT_DIR/scripts/check-published-release.sh"
 V="9.9.9"; TAG="v$V"
-WORK="$(mktemp -d -t axl-relchk.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-relchk.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 check() {
     if [[ "$1" -eq 0 ]]; then test_host_pass "$2"; else test_host_fail "$2"; fi

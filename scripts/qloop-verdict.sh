@@ -22,7 +22,7 @@
 # registration sets as it does for unit.<App>): one `unit` guest through
 # test/integration/lib/pool-or-boot.sh, a pool miss running it booted, so the
 # slot pays no boot (docs/AXL-Test-Guest-Pool-Design.md §6.7 step 5). First
-# it asks the pool to SETTLE (`axlpool settle`): a released guest resets in
+# it asks the pool to SETTLE (`axlvmpool settle`): a released guest resets in
 # the background, and the two trees' last releases are still restoring when
 # this starts -- the very load the slot exists to avoid. Bounded (60 s), and
 # a pool still busy after it is named in the verdict rather than waited on
@@ -108,17 +108,21 @@ sock="${AXL_ONE_POOL_SOCK:-}"
 ran="booted (no pool)"
 if [[ -n "$sock" ]]; then
     ran="on a leased guest"
-    _settle=$(cd test/pool && timeout 90 python3 -m axlpool settle --socket "$sock" --timeout 60 2>&1)
+    _settle=$(axl_pool_settle "$sock" 2>&1)
     _src=$?
     echo "$_settle"
     # Not settled, or no answer: run anyway (a miss boots), and say so.
     # Named by its LAST line, one line: a traceback must not split the
     # verdict, which is this script's last line.
     _settle=$(printf '%s\n' "$_settle" | tr -d '\r' | sed '/^$/d' | tail -1)
-    (( _src == 0 )) || ran="on a leased guest, the pool not settled (${_settle#axlpool settle: })"
+    # Without the CLI's own `<cli> settle: ` prefix (axlvmpool, or a knob's).
+    [[ "$_settle" =~ ^[A-Za-z0-9_.-]+\ settle:\ (.*)$ ]] && _settle="${BASH_REMATCH[1]}"
+    (( _src == 0 )) || ran="on a leased guest, the pool not settled ($_settle)"
 fi
 
-# The harness by ABSOLUTE path: a pooled attempt runs it from test/pool. Each
+# The harness by ABSOLUTE path: the pooled attempt's client may run it from
+# another directory (a knob's client does; the retired Python one ran from
+# test/pool). Each
 # run -- the pooled attempt and a miss's booted rerun -- first removes the
 # serial log and the witness's file, so neither can carry the attempt's
 # evidence into the rerun's verdict.

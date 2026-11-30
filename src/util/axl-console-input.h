@@ -25,15 +25,26 @@
 #include <uefi/axl-uefi.h>
 
 #define AXL_CONSOLE_KEY_RING_SIZE   64
-#define AXL_CONSOLE_KEY_NOTIFY_MAX  16
 #define AXL_CONSOLE_ESC_BUF_SIZE    16   /* longest escape body inject_text decodes */
 
-/* One registered EFI_SIMPLE_TEXT_INPUT_EX key notify. The slot's address is the
-   opaque NotifyHandle handed back, so the array must never be reallocated. */
-typedef struct {
-    EFI_KEY_DATA            key;   /* the registration pattern */
-    EFI_KEY_NOTIFY_FUNCTION fn;
-    bool                    in_use;
+/* One registered EFI_SIMPLE_TEXT_INPUT_EX key notify. Each is its own allocation
+   and its address is the opaque NotifyHandle handed back, so a handle stays valid
+   however the registry grows. There is no fixed capacity: every UEFI Shell
+   registers 8 notifies through ConSplitter, so a nested Shell alone needs 16+, and
+   a refused registration leaves ConSplitter holding our ConIn for good (its
+   ConInEx add fails, so its ConIn binding can never be stopped).
+
+   An INTRUSIVE list, not an AxlArray or AxlList: both allocate on insert (a
+   grown buffer, a list node). The registry keeps allocation and free out of its
+   raised (TPL_NOTIFY) sections and out of the firing walk, so it never depends
+   on the allocator being safe to call at TPL_NOTIFY or from inside a dispatch,
+   and never holds the raise across allocator work. The record is allocated
+   before the raise and only linked in under it. */
+typedef struct AxlConsoleKeyNotify {
+    struct AxlConsoleKeyNotify *next;   /* registry order, or the reap list */
+    EFI_KEY_DATA                key;    /* the registration pattern */
+    EFI_KEY_NOTIFY_FUNCTION     fn;
+    bool                        live;   /* false once unregistered */
 } AxlConsoleKeyNotify;
 
 typedef struct {
@@ -50,14 +61,36 @@ typedef struct {
     EFI_EVENT     wait_key;
     EFI_EVENT     wait_key_ex;
 
-    /* Key notifies WE own (populated when the producer is the queue owner). */
-    AxlConsoleKeyNotify  notify[AXL_CONSOLE_KEY_NOTIFY_MAX];
+    /* Key notifies WE own (populated when the producer is the queue owner), in
+       registration order. Linked and unlinked only at TPL_NOTIFY, the TPL the
+       firing pass holds, and never allocated or freed there. A notify
+       unregistered while a pass walks (from inside a callback) is only marked
+       dead; the outermost pass unlinks dead records onto `notify_reap` when it
+       ends. Reaped records are freed later, outside the raise and outside any
+       dispatch (only by a call made at TPL_CALLBACK or below, which a notify
+       callback never is): the next register or unregister call, or
+       axl_console_input_fini(). */
+    AxlConsoleKeyNotify *notify_head;
+    AxlConsoleKeyNotify *notify_tail;
+    AxlConsoleKeyNotify *notify_reap;     /* unlinked, awaiting the free */
+    uint32_t             notify_firing;   /* nesting depth of firing passes */
+    uint32_t             notify_gen;      /* bumped by every unregister */
+    bool                 notify_dead;     /* a dead entry awaits the sweep */
 
 } AxlConsoleInput;
 
-/** @brief Zero the ring / notify registry / escape state. */
+/** @brief Zero the ring / notify registry / escape state. A zero-filled
+ *     AxlConsoleInput (axl_calloc) is already in this state. */
 void
 axl_console_input_init(AxlConsoleInput *e);
+
+/** @brief Free every key-notify registration still recorded, and the registry.
+ *     The producer calls this before it frees the instance that embeds @p e:
+ *     a registrant is not obliged to unregister first (ConSplitter, disconnected
+ *     from the device, does not). Leaves @p e as axl_console_input_init() does
+ *     for the registry; NULL-safe. Must not run inside a firing pass. */
+void
+axl_console_input_fini(AxlConsoleInput *e);
 
 /** @brief Hand the engine the producer-owned WaitForKey / WaitForKeyEx events so
  *     ring pushes signal them. Either may be NULL. */
@@ -125,14 +158,60 @@ axl_console_input_read_key_ex(AxlConsoleInput *e, EFI_KEY_DATA *out);
 
 /* --- Notify registry (queue-owner semantics) ---------------------------------- */
 
-/** @brief Record a key-notify registration in a free slot; *handle = its address. */
+/** @brief Record a key-notify registration; *handle = its record's address.
+ *  @return EFI_SUCCESS; EFI_INVALID_PARAMETER on a NULL argument;
+ *     EFI_OUT_OF_RESOURCES only when allocation fails (no fixed capacity). The
+ *     same (key pattern, function) pair registered again returns the EXISTING
+ *     handle and adds nothing, as EDK2's input drivers do. A registration made
+ *     from inside a notify callback first fires on the NEXT key, not the one
+ *     being dispatched. The record is allocated at the CALLER's TPL, before the
+ *     registry's raise, and a duplicate's unused record is freed after it, at
+ *     the caller's TPL too -- so a caller at TPL_NOTIFY (a notify callback)
+ *     allocates, and may free, there, as EDK2's drivers do in RegisterKeyNotify.
+ *     The raise only links the record in.
+ *
+ *     A deduplicated pair shares ONE handle with no reference count: the first
+ *     UnregisterKeyNotify of it removes the registration for every registrant
+ *     that received it (EDK2's drivers behave the same). */
 EFI_STATUS
 axl_console_input_register_notify(AxlConsoleInput *e, EFI_KEY_DATA *kd,
                                   EFI_KEY_NOTIFY_FUNCTION fn, void **handle);
 
-/** @brief Release a registration previously handed back by register_notify. */
+/** @brief Release a registration previously handed back by register_notify.
+ *     Safe from inside a notify callback, for any registration (itself
+ *     included): one released during a firing pass does not fire later in it.
+ *     Frees nothing under the registry's raise: the record is freed after it,
+ *     and only when the caller is at TPL_CALLBACK or below (else later -- the
+ *     next such call, or axl_console_input_fini()).
+ *  @return EFI_SUCCESS; EFI_INVALID_PARAMETER for a handle that is not a live
+ *     registration of @p e (never dereferenced: it is matched by address). A
+ *     stale handle whose memory a later registration reused matches that new
+ *     record and unregisters it -- the same contract EDK2's drivers have for a
+ *     handle used after its own unregister. */
 EFI_STATUS
 axl_console_input_unregister_notify(AxlConsoleInput *e, void *handle);
+
+/** @brief Copy out the @p i th LIVE registration (0-based, registration order):
+ *     its key pattern and function. Copies rather than a pointer, read under
+ *     the registry's TPL, so a caller that calls out between entries never holds
+ *     a record that a preempting unregister could free.
+ *  @return true and both outputs set; false when there is no @p i th live
+ *     registration (or an output pointer is NULL). */
+bool
+axl_console_input_notify_copy(AxlConsoleInput *e, size_t i, EFI_KEY_DATA *key,
+                              EFI_KEY_NOTIFY_FUNCTION *fn);
+
+/** @brief A counter every successful unregister advances. An index-based reader
+ *     (notify_copy in a loop) that sees it change has had an index shift under
+ *     it -- it may have skipped an entry -- and starts over. */
+uint32_t
+axl_console_input_notify_gen(const AxlConsoleInput *e);
+
+/** @brief Whether a key-notify dispatch is running on @p e (the caller is inside
+ *     a notify callback, or preempted one). A producer must not free the
+ *     instance embedding @p e then: the dispatch is still walking it. */
+bool
+axl_console_input_dispatching(const AxlConsoleInput *e);
 
 /* --- Injection ---------------------------------------------------------------- */
 

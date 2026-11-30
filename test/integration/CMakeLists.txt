@@ -5,9 +5,9 @@
 # finds it where it always looked.
 
 # Every *.c here, as the Makefile's wildcard took them, each on its own --
-# except the two compiled ONLY with the -D that selects a variant.
+# except the three compiled ONLY with the -D that selects a variant.
 file(GLOB _fixtures CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} *.c)
-list(REMOVE_ITEM _fixtures pin-svc-driver.c sd-sibling-driver.c)
+list(REMOVE_ITEM _fixtures pin-svc-driver.c sd-sibling-driver.c pack-optin-probe.c)
 axl_objects(BUGPRONE ${_fixtures})
 axl_source_includes_after(TARGET axl_obj_test_integration_flushfail_fs_driver
     DIRS test/unit SOURCES flushfail-fs-driver.c)
@@ -24,6 +24,15 @@ axl_object_variant(${_p}pin_svc_driver_shadow BUGPRONE pin-svc-driver.c PIN_VARI
 axl_object_variant(${_p}sd_sibling_driver_a BUGPRONE sd-sibling-driver.c DRIVER_TAG=A)
 axl_object_variant(${_p}sd_sibling_driver_b BUGPRONE sd-sibling-driver.c DRIVER_TAG=B)
 axl_object_variant(${_p}heap_release_child_leak BUGPRONE heap-release-child.c HEAP_REL_LEAK)
+# gate.check-pack-optin's probes: what a loader links without, and (the -ctl
+# controls) with, axl_driver_support_packed().
+foreach(_v "load|PACK_OPTIN_LOAD" "load_ctl|PACK_OPTIN_LOAD;PACK_OPTIN_SUPPORT"
+           "image|PACK_OPTIN_IMAGE" "image_ctl|PACK_OPTIN_IMAGE;PACK_OPTIN_SUPPORT"
+           "all|PACK_OPTIN_ALL")
+    string(REPLACE "|" ";" _v "${_v}")
+    list(POP_FRONT _v _n)
+    axl_object_variant(${_p}pack_optin_${_n} BUGPRONE pack-optin-probe.c ${_v})
+endforeach()
 axl_object_variant(${_p}image_path_driver_big BUGPRONE image-path-driver.c
     IMGPATH_PAD_BYTES=262144u)
 axl_object_variant(${_p}sshd_test_hook_dxe BUGPRONE sshd-test-hook.c SSHD_TEST_HOOK_DRIVER)
@@ -41,13 +50,16 @@ foreach(_v
     axl_object_variant(${_p}console_device_${_n} BUGPRONE console-device-smoke.c ${_v})
 endforeach()
 # The launcher + resident-driver fixtures: each source's driver half.
-foreach(_s stderr-tick svc-tdfail svc-verdict)
+foreach(_s stderr-tick svc-logring svc-reset-rebind svc-tdfail svc-verdict)
     string(REPLACE "-" "_" _n ${_s})
     axl_object_variant(${_p}${_n}_dxe BUGPRONE ${_s}.c AXL_SERVICE_BUILD_DRIVER)
 endforeach()
 axl_object_variant(${_p}svc_verdict_leak BUGPRONE svc-verdict.c SVC_VERDICT_LEAK)
 axl_object_variant(${_p}svc_verdict_leak_dxe BUGPRONE svc-verdict.c
     AXL_SERVICE_BUILD_DRIVER SVC_VERDICT_LEAK)
+axl_object_variant(${_p}svc_logring_console BUGPRONE svc-logring.c SVC_LOGRING_CONSOLE)
+axl_object_variant(${_p}svc_logring_console_dxe BUGPRONE svc-logring.c
+    AXL_SERVICE_BUILD_DRIVER SVC_LOGRING_CONSOLE)
 
 # C++: the selftests and the constructor-running driver, which its -D picks.
 # Not linted, as scripts/lint.sh never linted them.
@@ -65,26 +77,33 @@ endforeach()
 
 # --- applications ------------------------------------------------------------
 foreach(_s
-        9p-mount-selftest 9p-server-selftest axl-shell-launcher boot-path-selftest
+        9p-mount-selftest 9p-server-selftest abs-pointer-probe axl-shell-launcher
+        boot-path-selftest
         bss-probe compositor-bench compositor-selftest console-device-present-probe
-        console-reshape-selftest console-text-mode-selftest cpu-simd-selftest
+        console-reshape-selftest console-share-selftest console-text-mode-selftest
+        cpu-simd-selftest
         cpu-spin-fixture cpu-topology-selftest cursor-selftest cxx-ctor-test
         driver-identity-test driver-leak-test driver-parent-leak-test
         exit-status-selftest fake-nic-driver-info fs-path-selftest gfx-avail-probe
         gfx-mode-selftest gfx-present-bench gfx-present-selftest gfx-simd-selftest
         heap-release-test http-plain-selftest image-path-test io-streams kbprobe
         kbtune-drv-test key-dump log-redirect-selftest net-gate-probe pack-fixture
-        pack-load-test sd-sibling-probe shell-growth-test shell-status-selftest ssh-server-selftest
+        pack-load-test sd-sibling-probe serial-held-probe shell-growth-test shell-status-selftest
+        ssh-server-selftest
         timer-res-selftest net-latency-selftest
         stderr-row stderr-stale stdio-bridge-leak stdio-bridge-liveness-test
         stdio-bridge-old stdio-bridge-reap-test stdio-bridge-self
-        task-pool-mp-selftest time-settime-selftest vmedia-check)
+        task-pool-mp-selftest time-settime-selftest verdict-quiet vmedia-check)
     axl_obj_name(_n ${_s}.c)
     axl_app_image(${_s} ${_n})
 endforeach()
 axl_app_image(heap-rel-c ${_p}heap_release_child)
 axl_app_image(heap-rel-leak ${_p}heap_release_child_leak)
 axl_app_image(heap-rel-sleep ${_p}heap_release_sleep)
+foreach(_n load load_ctl image image_ctl all)
+    string(REPLACE "_" "-" _img ${_n})
+    axl_app_image(pack-optin-${_img} ${_p}pack_optin_${_n})
+endforeach()
 axl_app_image(fs-read-probe ${_p}fs_read_probe ${_p}fs_read_common)
 axl_app_image(volume-map-test ${_p}volume_map_test axl_blob_ramdiskdxe)
 foreach(_s cxx-json-selftest cxx-seam-selftest cxx-streams-selftest)
@@ -109,7 +128,8 @@ endforeach()
 # --- drivers -----------------------------------------------------------------
 foreach(_s
         devhandle-driver flushfail-fs-driver image-path-driver refuse-unload-driver
-        reload-svc-stuck-dxe sd-ergo-driver stdio-bridge-driver vmedia-fs-driver)
+        reload-svc-stuck-dxe sd-ergo-driver serial-hold-driver stdio-bridge-driver
+        vmedia-fs-driver)
     axl_obj_name(_n ${_s}.c)
     axl_driver_image(${_s} ${_n})
 endforeach()
@@ -142,6 +162,9 @@ endforeach()
 # <launcher> <its object> <blob name> <the embedded driver> <its objects>...
 foreach(_v
         "stderr_tick|stderr_tick|stderr_tick|stderr_tick-dxe|stderr_tick_dxe"
+        "svc_logring|svc_logring|svc_logring|svc_logring-dxe|svc_logring_dxe"
+        "svc_logring_console|svc_logring_console|svc_logring_console|svc_logring_console-dxe|svc_logring_console_dxe"
+        "svc_reset_rebind|svc_reset_rebind|svc_reset_rebind|svc_reset_rebind-dxe|svc_reset_rebind_dxe"
         "svc_tdfail|svc_tdfail|svc_tdfail|svc_tdfail-dxe|svc_tdfail_dxe"
         "svc_verdict|svc_verdict|svc_verdict|svc_verdict-dxe|svc_verdict_dxe"
         "svc_verdict_leak|svc_verdict_leak|svc_verdict_leak|svc_verdict_leak-dxe|svc_verdict_leak_dxe")

@@ -44,12 +44,14 @@
 #
 # Usage: ./test/integration/test-axl-toolchain-verb.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 
-WORK="$(mktemp -d -t axl-tcverb.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-tcverb.XXXXXXXX)"; axl_trap_exit 'axl_rm_tree "$WORK"'
 
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
@@ -458,12 +460,12 @@ if [[ "$(awk -F'\t' '{print NF}' "$POUT" | sort -u | tr -d '\n')" == "7" ]]; the
     pass "every row carries exactly 7 tab-separated fields"
 else
     fail "field counts seen: $(awk -F'\t' '{print NF}' "$POUT" | sort -u | tr '\n' ' ')"
-    cat -A "$POUT" | sed 's/^/      /' | head -4
+    head -4 "$POUT" | cat -A | sed 's/^/      /'
 fi
 # NO field may be empty, for the same reason.
 if ! awk -F'\t' '{for (i = 1; i <= NF; i++) if ($i == "") exit 1}' "$POUT"; then
     fail "a porcelain field is empty -- use a placeholder, never a gap"
-    cat -A "$POUT" | sed 's/^/      /' | head -4
+    head -4 "$POUT" | cat -A | sed 's/^/      /'
 else
     pass "no field is empty"
 fi

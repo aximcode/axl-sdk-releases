@@ -42,7 +42,7 @@ set -uo pipefail
 
 INSTALLER="$PROJECT_DIR/scripts/install-toolchain.sh"
 
-WORK="$(mktemp -d -t axl-tcprefix.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-tcprefix.XXXXXXXX)"; axl_trap_exit 'axl_rm_tree "$WORK"'
 
 echo "=== install-toolchain --prefix ==="
 echo ""

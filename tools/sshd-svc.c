@@ -13,59 +13,19 @@
  * the console stack.
  *
  * THE BINDING. AxlSsh knows nothing of consoles and the console stack
- * nothing of SSH; this file is the only place the two meet.
+ * nothing of SSH; this file is where the two meet, through AxlConsoleShare
+ * (axl-console-share.h; src/util/axl-console-share.c says how it works):
+ * each shell channel is a share session whose write is
+ * axl_ssh_channel_write -- the same all-or-nothing, AXL_BUSY-refusing
+ * contract -- resumed by the channel's writable hook. What stays here is
+ * SSH's: which channels are sessions, their pty sizes, a read-only server
+ * (its sessions' input is never fed), the Shell exiting, and stopping.
  *
- *   output  console ops -> one coalescing AxlConsoleVtEnc -> flushed from
- *           a 10 ms loop tick -> written to every LIVE shell session, each
- *           flush in ONE all-or-nothing write. A write the channel refuses
- *           (AXL_BUSY) queued nothing and marks that session BEHIND: it is
- *           skipped by the fan-out until it has been repainted from the
- *           encoder's screen model, so a stalled client never holds up the
- *           console or another session. A flush larger than a channel may
- *           hold is sent to no one and every session is repainted instead.
- *           So a session's stream is whole flushes, then a repaint that
- *           starts with a clear: a gap, never a sequence cut in two. A
- *           repaint itself goes out in pieces, but a BEHIND session gets
- *           nothing else until it is all out, so the pieces join up.
- *   join    a new session starts BEHIND, so a late join and a recovery are
- *           the same path: flush what is buffered to everyone else, then
- *           snapshot the screen to the joiner.
- *   input   per-session reassembly (sshd-bind.h) into whole keys, injected
- *           through the device; control letters become Ctrl chords, which
- *           is what the Shell's Ctrl-C (break) and Ctrl-S notifies match.
- *           The console's key ring holds 63 keys and drains only as the
- *           Shell reads, so what does not fit (a paste) waits in a 64 KB
- *           per-session queue, whole runs in order, and is offered again
- *           every tick. AxlSsh cannot push back on a client's input (its
- *           window is an accounting number, not a buffer), so input past
- *           that bound is dropped, counted and logged at DEBUG. Control
- *           keys wait in that queue in order, as a pty keeps them -- the
- *           UEFI editor reads ^S ^Q ^K as commands -- except Ctrl-C, which
- *           goes in at once: its break notify fires even on a full ring, so
- *           it breaks a script behind a paste the script never reads.
  *   EOF     a channel's EOF does not end its session: the client has stopped
  *           typing, not watching, so the session keeps receiving the console
  *           until the channel closes -- as a pty does.
- *   size    the console is never reshaped for a session (other sessions and
- *           the local screen show it too). Each session's terminal size comes
- *           from its pty-req and every window-change. A terminal LARGER than
- *           the console is repainted inside a scroll region of the console's
- *           rows, so the console's scrolling stays in those rows and the rest
- *           stays blank; one SMALLER is shown a notice instead of the console,
- *           and gets no output until it is large enough, when it is
- *           repainted. A terminal that gives no size is taken to match.
- *
- * WHY THE OPS ARE WRAPPED. The encoder appends an op's bytes to its buffer
- * and then feeds them to its screen model, and nothing guards the pair: the
- * console ops run at the Shell's TPL_APPLICATION while the tick runs at
- * TPL_CALLBACK, so a tick can land between the two. The wrapper counts ops
- * in flight, and the tick neither flushes nor snapshots while one is.
  *
  * Every SSH call is made from the loop (the tick and the server's hooks).
- * The console ops never touch a channel: the only way their bytes leave is
- * the tick's flush. The one exception is the encoder flushing on its own
- * when its buffer overflows; that lands inside an op, so the sink drops the
- * bytes and the tick repaints every session instead.
  */
 
 #include <axl.h>
@@ -113,7 +73,7 @@ const AxlConfigDesc sshd_descs[] = {
       "AxlSftpReadOnly: SFTP refuses every write op",
       offsetof(SshdOpts, sftp_ro),       sizeof(bool) },
     { "geometry", AXL_CFG_BOOL,   "false",
-      "report each console reshape on the first serial port",
+      "report each console reshape on the first serial port no other driver holds",
       offsetof(SshdOpts, geometry),      sizeof(bool) },
     { "logport",  AXL_CFG_UINT,   SSHD_LOG_PORT_AUTO_STR,
       "AxlLogPort: the serial port the log goes to while serving",
@@ -238,12 +198,8 @@ sshd_addresses(char *out, size_t cap)
 
 /** Largest single write of a repaint. Smaller than the channel limit, so a
     repaint makes partial progress into a queue that is part full. (A live
-    flush is never split: see sshd_fan_write().) */
+    flush is never split: see axl_console_share_fan_write().) */
 #define SSHD_PIECE            (4u * 1024u)
-
-/** At most one of each repeating DEBUG line (a session fell behind; a release
-    waits for a call in flight; a Ctrl-C met a full ring) per this many ms. */
-#define SSHD_BEHIND_LOG_MS    1000u
 
 /** How long sessions get to receive the goodbye after the Shell exits,
     before the server is freed under them. */
@@ -254,11 +210,6 @@ sshd_addresses(char *out, size_t cap)
     still queued then is lost), and the slice it drives it in. */
 #define SSHD_STOP_DRAIN_MS    1000u
 #define SSHD_STOP_SLICE_US    20000u
-
-/** The Shell's break and HaltOutput notifies match left Ctrl exactly; the
-    toggle state is AXL_CONSOLE_TOGGLE_KEYBOARD, as for every decoded key. */
-#define SSHD_CTRL_SHIFT       (AXL_CONSOLE_SHIFT_STATE_VALID \
-                               | AXL_CONSOLE_LEFT_CONTROL_PRESSED)
 
 /** The bring-up's link wait, in each pass before its DHCP: long enough for a
     link still settling after its driver connected. */
@@ -291,31 +242,16 @@ typedef struct {
     bool      down_lost;  ///< a link-down NIC could not be recorded (no memory)
 } NetProgress;
 
-/** Per-channel state, attached with axl_ssh_channel_set_user_data() and also
-    the session table's key. */
+/** Per-channel state, attached with axl_ssh_channel_set_user_data(). A shell
+    channel is also a session of the console share. */
 typedef struct {
-    AxlSshChannel ch;        ///< the server's handle
-    char         *rp;        ///< the snapshot a repaint is writing, or NULL
-    SshdRepaint   rps;       ///< how far that repaint has got
-    SshdWrResult  last_wr;   ///< the repaint's last write, for a failure's cause
-    bool          blocked;   ///< refused with AXL_BUSY; waiting for writable
-    bool          dead;      ///< refused for good (closing); never retried
-    SshdPend      pend;      ///< input the console's key ring could not take yet
-    uint32_t      term_cols; ///< the terminal's size (pty-req, window-change); 0 = not given
-    uint32_t      term_rows; ///< (rows)
-    SshdFit       fit;       ///< how that size fits the console
-    bool          region;    ///< a scroll region is set on the terminal
-    bool          notice;    ///< held (SMALLER) and the notice is still to be written
-    bool          retake;    ///< refitted during a repaint: take a fresh one after it
-    SftpRelayChan *sftp;     ///< the channel's SFTP session, or NULL: a channel
-                             ///< is a shell or an SFTP session, never both
+    AxlSshChannel           ch;        ///< the server's handle
+    AxlConsoleShareSession *sess;      ///< its console session, or NULL (no shell yet)
+    uint32_t                term_cols; ///< the terminal's size (pty-req, window-change); 0 = not given
+    uint32_t                term_rows; ///< (rows)
+    SftpRelayChan          *sftp;      ///< the channel's SFTP session, or NULL: a channel
+                                       ///< is a shell or an SFTP session, never both
 } SshdChan;
-
-/** One flush's bytes, handed to every live session. */
-typedef struct {
-    const char *bytes;
-    size_t      len;
-} FanOut;
 
 /** Where the driver is in its life. */
 typedef enum {
@@ -350,46 +286,23 @@ const AxlService sshd_service = {
 
 #ifdef AXL_SERVICE_BUILD_DRIVER
 
-static void enc_sink(const char *bytes, size_t len, void *user);
-static void snap_sink(const char *bytes, size_t len, void *user);
-static SshdWrResult wr_result(int rc);
-static SshdWrResult rp_write(const char *bytes, size_t len, void *ud);
-static SshdWrResult fan_write(const char *bytes, size_t len, void *ud);
-static void go_behind(SshdChan *c, const char *why);
-static void refused_for_good(SshdChan *c, SshdWrResult r);
-static void fan_one(SshdSession *s, void *ud);
-static void mark_live_behind(SshdSession *s, void *ud);
-static void repaint_one(SshdSession *s, void *ud);
-static void tick_input(SshdSession *s, void *ud);
-static bool inject_ctrl(char letter);
-static size_t input_take(SshdInKind kind, const char *bytes, size_t len, void *ud);
-static void on_input(SshdInKind kind, const char *bytes, size_t len, void *ud);
-static void say_goodbye(SshdSession *s, void *ud);
+static void say_goodbye(AxlConsoleShareSession *s, void *ctx, void *ud);
 static bool release_console(void);
 static void server_drop(void);
 static bool on_tick(void *data);
 static void chan_free(SshdChan *c);
 static int  chan_on_subsystem(AxlSshChannel ch, const char *name, size_t len, void *ud);
 static void chan_on_eof(AxlSshChannel ch, void *ud);
-static void chan_refit(SshdChan *c);
-static void refit_one(SshdSession *s, void *ud);
-static void fit_sync(void);
-static void write_notice(SshdChan *c);
 static void banner_sync(void);
-static void wrap_ops(const AxlConsoleOps *in);
 static int  banner_read(const char *path);
 static bool refused(const char *keyword, int rc);
 static int  server_settings(const SshdOpts *o);
 static int  apply_exempt(const char *list);
 static int  server_build(SshdOpts *o);
 static int  console_take(void);
-static int  console_drop(void);
 static int  setup_failed(void);
 static int  log_port_pick(uint64_t want);
 static void log_port_open(bool geometry);
-static void kept_handler(int level, const char *domain, const char *message,
-                         const AxlRealtime *stamp, void *data);
-static void kept_keep(bool on);
 static int  net_up(const SshdOpts *o);
 static void net_progress(const AxlNetDriverEvent *ev, void *ctx);
 
@@ -399,18 +312,11 @@ static void net_progress(const AxlNetDriverEvent *ev, void *ctx);
 
 static AxlLoop           *m_loop;
 static AxlSshServer      *m_srv;
-static AxlConsoleDevice  *m_dev;
-static SshdCon            m_con;         ///< what is held of the take-over
-static AxlConsoleVtEnc   *m_enc;
-static const AxlConsoleOps *m_inner;     ///< the encoder's ops
-static void              *m_inner_user;
-static AxlConsoleOps      m_wrap;        ///< the counted ops the device calls
+static AxlConsoleShare   *m_share;     ///< the console, shared with the shell channels
 static AxlSourceId        m_tick;
-static SshdSessions       m_sess;
 static SshdState          m_state;
 static bool               m_ro;
 static bool               m_shell_seen;
-static bool               m_muted;       ///< the Shell has gone: no more console output out
 static uint64_t           m_drain_until;
 static uint32_t           m_banner_cols;
 static uint32_t           m_banner_rows;
@@ -420,96 +326,21 @@ static size_t             m_banner_user_len;
 /** The banner as sent: the file's text, then the size line. */
 static char               m_banner_text[AXL_SSH_BANNER_MAX];
 static AxlSerial         *m_serial;      ///< the log's serial port while serving (AxlLogPort), or NULL
-static AxlSerial         *m_geom;        ///< --report-geometry's port: the first, or NULL
+static AxlSerial         *m_geom;        ///< --report-geometry's port: the first not held, or NULL
 static AxlSerial         *m_geom_own;    ///< m_geom when it is not m_serial (closed apart), or NULL
 static AxlHandle          m_log_h;       ///< the port log_port_pick chose, or NULL
 static size_t             m_log_at;      ///< its ordinal
 static SshdLogPick        m_log_pick;    ///< where the log goes while serving
-static char               m_kept[SSHD_LOG_KEEP_BYTES]; ///< the log in memory (`sshd log`)
-static size_t             m_kept_len;    ///< bytes of whole lines in m_kept
-static uint64_t           m_kept_gen;    ///< lines ever appended (SshdLogIface::gen)
-static bool               m_kept_on;     ///< kept_handler is registered
-static AxlHandle          m_kept_h;      ///< SSHD_LOG_GUID's handle, or NULL
-static SshdLogIface       m_kept_iface;  ///< SSHD_LOG_GUID's interface
 static SshdHostKeyIface   m_hk_iface;    ///< SSHD_HOSTKEY_GUID's interface
 static AxlHandle          m_hk_h;        ///< its handle, or NULL
 static bool               m_log_moved;   ///< log_to_operator(true) is in effect
 static bool               m_log_before;  ///< console logging as log_to_operator found it
-static uint32_t           m_fit_cols;    ///< the console size sessions were last fitted to
-static uint32_t           m_fit_rows;
 static const char        *m_password;
 static size_t             m_password_len;
-static SshdRateLimit      m_behind_rl;
-static SshdRateLimit      m_inflight_rl;
-static SshdRateLimit      m_ctrl_rl;
-
-/** Console ops in flight. Written at the Shell's TPL, read by the tick. */
-static volatile unsigned  m_in_op;
-/** The encoder flushed from inside an op; those bytes reached nobody. */
-static volatile bool      m_overflow;
-/** Bumped by every console op: what a repaint's snapshot is judged against. */
-static volatile uint64_t  m_op_gen;
 
 // ---------------------------------------------------------------------------
-// Counted console ops: each forwards to the encoder's op of the same name
+// The console share's hooks
 // ---------------------------------------------------------------------------
-
-#define OP_ENTER()  (m_op_gen++, m_in_op++)
-#define OP_LEAVE()  (m_in_op--)
-
-static void
-w_set_cell_rule(void *u, AxlConsoleCellRule rule)
-{
-    (void)u;
-    OP_ENTER();
-    m_inner->set_cell_rule(m_inner_user, rule);
-    OP_LEAVE();
-}
-
-static void
-w_clear_screen(void *u)
-{
-    (void)u;
-    OP_ENTER();
-    m_inner->clear_screen(m_inner_user);
-    OP_LEAVE();
-}
-
-static void
-w_set_cursor(void *u, int32_t row, int32_t col)
-{
-    (void)u;
-    OP_ENTER();
-    m_inner->set_cursor(m_inner_user, row, col);
-    OP_LEAVE();
-}
-
-static void
-w_output_text(void *u, const char *utf8, size_t len)
-{
-    (void)u;
-    OP_ENTER();
-    m_inner->output_text(m_inner_user, utf8, len);
-    OP_LEAVE();
-}
-
-static void
-w_set_pen(void *u, const AxlConsolePen *pen)
-{
-    (void)u;
-    OP_ENTER();
-    m_inner->set_pen(m_inner_user, pen);
-    OP_LEAVE();
-}
-
-static void
-w_set_mode(void *u, uint32_t mode)
-{
-    (void)u;
-    OP_ENTER();
-    m_inner->set_mode(m_inner_user, mode);
-    OP_LEAVE();
-}
 
 /* `--report-geometry`: the new size, written straight to the serial port at
    the reshape -- after TerminalDxe's own SetMode output, ahead of the clear
@@ -525,8 +356,9 @@ w_set_mode(void *u, uint32_t mode)
    most that timeout once per reshape; the shared port's timeout is not
    changed here, as that would retune the console's own serial line. */
 static void
-geometry_report(uint32_t cols, uint32_t rows)
+geometry_report(void *ctx, uint32_t cols, uint32_t rows)
 {
+    (void)ctx;
     char rec[48];
     int  n;
 
@@ -540,380 +372,19 @@ geometry_report(uint32_t cols, uint32_t rows)
     }
 }
 
-static void
-w_resize(void *u, uint32_t cols, uint32_t rows)
-{
-    (void)u;
-    OP_ENTER();
-    m_inner->resize(m_inner_user, cols, rows);
-    OP_LEAVE();
-    geometry_report(cols, rows);
-}
-
-static void
-w_erase(void *u, AxlConsoleRect rect, bool selective)
-{
-    (void)u;
-    OP_ENTER();
-    m_inner->erase(m_inner_user, rect, selective);
-    OP_LEAVE();
-}
-
-static void
-w_moverect(void *u, AxlConsoleRect dest, AxlConsoleRect src)
-{
-    (void)u;
-    OP_ENTER();
-    m_inner->moverect(m_inner_user, dest, src);
-    OP_LEAVE();
-}
-
-static void
-w_bell(void *u)
-{
-    (void)u;
-    OP_ENTER();
-    m_inner->bell(m_inner_user);
-    OP_LEAVE();
-}
-
+/* A session write: onto its channel, all or nothing (AxlSsh's channel write
+   is exactly the share's write contract). */
 static int
-w_scrollrect(void *u, AxlConsoleRect rect, int32_t downward, int32_t rightward)
+sess_write(void *ctx, const char *bytes, size_t len)
 {
-    (void)u;
-    OP_ENTER();
-    int r = m_inner->scrollrect(m_inner_user, rect, downward, rightward);
-    OP_LEAVE();
-    return r;
+    return axl_ssh_channel_write(m_srv, ((SshdChan *)ctx)->ch, bytes, len);
 }
 
-static int
-w_set_term_prop(void *u, AxlConsoleProp prop, const AxlConsoleValue *val)
-{
-    (void)u;
-    OP_ENTER();
-    int r = m_inner->set_term_prop(m_inner_user, prop, val);
-    OP_LEAVE();
-    return r;
-}
-
+/* Refused for good: close the channel; its close hook closes the session. */
 static void
-w_clear_scrollback(void *u)
+sess_close(void *ctx)
 {
-    (void)u;
-    OP_ENTER();
-    m_inner->clear_scrollback(m_inner_user);
-    OP_LEAVE();
-}
-
-/* The wrapper offers exactly the ops the encoder implements: a NULL op means
-   something to a producer (scrollrect NULL = always decline), so a wrapper
-   that turned NULL into a forwarding stub would change the encoder's
-   behaviour. */
-static void
-wrap_ops(const AxlConsoleOps *in)
-{
-    m_wrap = (AxlConsoleOps){
-        .set_cell_rule    = in->set_cell_rule    ? w_set_cell_rule    : NULL,
-        .clear_screen     = in->clear_screen     ? w_clear_screen     : NULL,
-        .set_cursor       = in->set_cursor       ? w_set_cursor       : NULL,
-        .output_text      = in->output_text      ? w_output_text      : NULL,
-        .set_pen          = in->set_pen          ? w_set_pen          : NULL,
-        .set_mode         = in->set_mode         ? w_set_mode         : NULL,
-        .resize           = in->resize           ? w_resize           : NULL,
-        .erase            = in->erase            ? w_erase            : NULL,
-        .moverect         = in->moverect         ? w_moverect         : NULL,
-        .bell             = in->bell             ? w_bell             : NULL,
-        .scrollrect       = in->scrollrect       ? w_scrollrect       : NULL,
-        .set_term_prop    = in->set_term_prop    ? w_set_term_prop    : NULL,
-        .clear_scrollback = in->clear_scrollback ? w_clear_scrollback : NULL,
-    };
-}
-
-// ---------------------------------------------------------------------------
-// Output: the encoder's sink, the fan-out and the repaint
-// ---------------------------------------------------------------------------
-
-/* An AxlSsh write status, in the binding's words. */
-static SshdWrResult
-wr_result(int rc)
-{
-    switch (rc) {
-    case AXL_OK:
-        return SSHD_WR_OK;
-    case AXL_BUSY:
-        return SSHD_WR_BUSY;
-    case AXL_NOT_FOUND:
-        return SSHD_WR_GONE;
-    default:
-        return SSHD_WR_FAILED;
-    }
-}
-
-static SshdWrResult
-fan_write(const char *bytes, size_t len, void *ud)
-{
-    return wr_result(axl_ssh_channel_write(m_srv, ((SshdChan *)ud)->ch, bytes, len));
-}
-
-/* The session misses live output from here until a repaint catches it up.
-   One DEBUG line a second at most, carrying how many it stood for: a client
-   that stops reading would otherwise log one per flush. */
-static void
-go_behind(SshdChan *c, const char *why)
-{
-    uint32_t more = 0;
-
-    if (sshd_sessions_mark_behind(&m_sess, c)
-        && sshd_ratelimit(&m_behind_rl, axl_time_get_ms(), SSHD_BEHIND_LOG_MS, &more)) {
-        axl_debug("a session fell behind (%s); it will be repainted (%u more since the "
-                  "last report)", why, (unsigned)more);
-    }
-}
-
-/* A write refused for any reason but BUSY. The session is never written to
-   again; a channel still open is closed, or its client would sit connected to
-   a session nothing reaches. Its close hook does the rest. */
-static void
-refused_for_good(SshdChan *c, SshdWrResult r)
-{
-    c->dead = true;
-    if (sshd_bind_close_on(r)) {
-        axl_ssh_channel_close(m_srv, c->ch);
-    }
-}
-
-static void
-fan_one(SshdSession *s, void *ud)
-{
-    const FanOut *f = (const FanOut *)ud;
-    SshdChan     *c = (SshdChan *)s->chan;
-
-    switch (sshd_fan_write(f->bytes, f->len, SSHD_CHAN_LIMIT, fan_write, c)) {
-    case SSHD_FAN_SENT:
-        return;
-    case SSHD_FAN_BEHIND:
-        c->blocked = true;
-        go_behind(c, "its client is not reading");
-        return;
-    case SSHD_FAN_TOO_BIG:
-        go_behind(c, "a burst larger than a channel holds");
-        return;
-    case SSHD_FAN_FAILED:
-        go_behind(c, "a write failed");
-        refused_for_good(c, SSHD_WR_FAILED);
-        return;
-    case SSHD_FAN_GONE:
-        go_behind(c, "its channel closed");
-        c->dead = true;   /* its close hook is coming */
-        return;
-    }
-}
-
-/* The live stream. Reached from the tick's flush -- or, when the encoder's
-   buffer overflows, from inside a console op, where no channel may be
-   touched: then the bytes are dropped and every session is repainted. */
-static void
-enc_sink(const char *bytes, size_t len, void *user)
-{
-    (void)user;
-    if (m_muted) {
-        return;   /* the Shell has gone: the firmware's output is not the sessions' */
-    }
-    if (m_in_op != 0) {
-        m_overflow = true;
-        return;
-    }
-    FanOut f = { bytes, len };
-    sshd_sessions_each(&m_sess, SSHD_SESS_LIVE, fan_one, &f);
-}
-
-static void
-snap_sink(const char *bytes, size_t len, void *user)
-{
-    axl_string_append_len((AxlString *)user, bytes, len);
-}
-
-static void
-mark_live_behind(SshdSession *s, void *ud)
-{
-    (void)ud;
-    go_behind((SshdChan *)s->chan, "console output overflowed the encoder");
-}
-
-/* sshd_repaint_drain()'s writer: one piece onto this session's channel. */
-static SshdWrResult
-rp_write(const char *bytes, size_t len, void *ud)
-{
-    SshdChan *c = (SshdChan *)ud;
-
-    c->last_wr = wr_result(axl_ssh_channel_write(m_srv, c->ch, bytes, len));
-    return c->last_wr;
-}
-
-/* A BEHIND session's repaint: the screen model as one self-contained burst.
-   Taken only between ops (the caller checks), and only right after the
-   tick's flush, so nothing buffered is in the model but not yet on the wire
-   to the live sessions -- the joiner sees each op exactly once.
-
-   A repaint the channel refuses part-way is RESUMED on the next writable
-   rather than started over (one larger than the channel's queue could
-   otherwise never finish), and judged once it is out: if any console op ran
-   since its snapshot, the screen it paints is gone and the next tick takes a
-   fresh one. sshd_repaint_drain() is that rule, unit-tested. */
-static void
-repaint_one(SshdSession *s, void *ud)
-{
-    (void)ud;
-    SshdChan *c = (SshdChan *)s->chan;
-
-    if (c->blocked || c->dead) {
-        return;
-    }
-    if (c->rp == NULL && c->fit == SSHD_FIT_SMALLER) {
-        write_notice(c);   /* held: no console output until it grows */
-        return;
-    }
-    if (c->rp == NULL) {
-        AxlString *snap = axl_string_new(NULL);
-        if (snap == NULL) {
-            return;
-        }
-        char   pre[16];
-        size_t pn = sshd_fit_prefix(pre, sizeof(pre), c->fit, m_fit_rows, c->region);
-        if (axl_string_append_len(snap, pre, pn) != AXL_OK
-            || axl_console_vt_enc_snapshot(m_enc, snap_sink, snap) != AXL_OK) {
-            axl_string_free(snap);
-            return;
-        }
-        size_t len = axl_string_len(snap);
-        c->rp = axl_string_steal(snap);
-        axl_string_free(snap);
-        if (c->rp == NULL) {
-            return;
-        }
-        sshd_repaint_begin(&c->rps, len, m_op_gen);
-        c->region = c->fit == SSHD_FIT_LARGER;
-        c->retake = false;   /* this one is at the current fit */
-    }
-    switch (sshd_repaint_drain(&c->rps, c->rp, m_op_gen, SSHD_PIECE, rp_write, c)) {
-    case SSHD_RP_BLOCKED:
-        c->blocked = true;
-        return;
-    case SSHD_RP_REJOIN:
-        if (c->retake) {
-            c->retake = false;   /* sized for a terminal that has changed since */
-            break;
-        }
-        sshd_sessions_clear_behind(&m_sess, c);
-        break;
-    case SSHD_RP_RETAKE:
-        break;
-    case SSHD_RP_FAILED:
-        refused_for_good(c, c->last_wr);
-        break;
-    }
-    axl_free(c->rp);
-    c->rp = NULL;
-}
-
-// ---------------------------------------------------------------------------
-// Input
-// ---------------------------------------------------------------------------
-
-/* One Ctrl chord; whether the ring took it. A full ring refuses the key but
-   has still fired its notifies (the press is what the Shell's break listens
-   for). */
-static bool
-inject_ctrl(char letter)
-{
-    uint32_t more = 0;
-
-    if (axl_console_device_inject_key_ex(m_dev, 0, (uint16_t)(uint8_t)letter,
-                                         SSHD_CTRL_SHIFT, AXL_CONSOLE_TOGGLE_KEYBOARD)
-        != AXL_BUSY) {
-        return true;
-    }
-    if (sshd_ctrl_bypasses(letter)
-        && sshd_ratelimit(&m_ctrl_rl, axl_time_get_ms(), SSHD_BEHIND_LOG_MS, &more)) {
-        axl_debug("Ctrl-%c met a full key ring: its notify fired, the key itself is "
-                  "dropped (%u more since the last report)", letter, (unsigned)more);
-    }
-    return false;
-}
-
-/* Give the console the front of one run; how many bytes it took. Text goes in
-   whole characters and sequences while the key ring has room. A control key
-   is all or nothing: a refused one waits for room like text (sshd_input_route
-   never queues a Ctrl-C, so only ordered keys are offered again), and an
-   ordered one also waits until the guest has read every key ahead of it, so
-   its notify acts after them (sshd_ctrl_may_enter: the Shell's Ctrl-S). Each offer
-   fires the key's notifies, so a refused ordered key's fire again on the
-   retry; the only other chord the Shell registers, Ctrl-S, sets a flag, so a
-   repeat changes nothing. A refusal
-   that waiting cannot fix (the device has gone) takes everything, so a dead
-   queue cannot wedge the ones behind it. */
-static size_t
-input_take(SshdInKind kind, const char *bytes, size_t len, void *ud)
-{
-    (void)ud;
-    if (m_dev == NULL) {
-        return len;
-    }
-    if (kind == SSHD_IN_CTRL) {
-        /* The ring is shared: another session's continuous paste keeps it
-           non-empty and holds this session's ^S until that paste ends
-           (bounded by the paste). */
-        if (!sshd_ctrl_may_enter(bytes[0], axl_console_device_queued_keys(m_dev))) {
-            return 0;   /* waits for the guest to read what is ahead of it */
-        }
-        return inject_ctrl(bytes[0]) ? len : 0;
-    }
-    size_t used = 0;
-    if (axl_console_device_inject_text_partial(m_dev, bytes, len, &used) == AXL_ERR) {
-        return len;
-    }
-    return used;
-}
-
-/* One reassembled run from a session (sshd_input_route): input goes straight
-   to the console unless that session already has input waiting, which it
-   must not overtake; what the console cannot take yet waits in the session's
-   queue -- control keys included, as a pty keeps them in line.
-
-   Ctrl-C alone never waits: it goes in now, ahead of any pending text, as a
-   pty's interrupt character acts at once. Its job is the Shell's break
-   notify, which fires on the press even when the key ring is full and the
-   key itself is dropped -- as a keyboard does. So Ctrl-C breaks a script
-   behind a long paste the script never reads, and a refused one is not
-   retried (that would fire its notify twice). */
-static void
-on_input(SshdInKind kind, const char *bytes, size_t len, void *ud)
-{
-    SshdChan *c = (SshdChan *)ud;
-
-    /* Once the Shell has gone, keys would reach whatever reads the console
-       next (the boot manager), which is not the session's to drive. */
-    if (m_dev == NULL || c == NULL || m_muted) {
-        return;
-    }
-    if (!sshd_input_route(&c->pend, kind, bytes, len, input_take, NULL)) {
-        axl_debug("input dropped (%zu bytes): the session's pending input is full "
-                  "(%llu bytes dropped in all)", len, (unsigned long long)c->pend.dropped);
-    }
-}
-
-/* Per session, each tick: what waited for room first, then whatever the
-   reassembler resolves on its timeout (which queues behind it). */
-static void
-tick_input(SshdSession *s, void *ud)
-{
-    SshdChan *c = (SshdChan *)s->chan;
-
-    if (m_dev != NULL) {
-        sshd_pend_drain(&c->pend, input_take, NULL);
-    }
-    sshd_input_tick(&s->in, *(const uint64_t *)ud, on_input, c);
+    axl_ssh_channel_close(m_srv, ((SshdChan *)ctx)->ch);
 }
 
 // ---------------------------------------------------------------------------
@@ -925,8 +396,7 @@ chan_free(SshdChan *c)
 {
     if (c != NULL) {
         sftp_relay_close(c->sftp);
-        sshd_pend_free(&c->pend);
-        axl_free(c->rp);
+        axl_console_share_session_close(c->sess);
         axl_free(c);
     }
 }
@@ -977,8 +447,8 @@ chan_on_resize(AxlSshChannel ch, const AxlSshPty *size, void *ud)
     }
     c->term_cols = size->cols;
     c->term_rows = size->rows;
-    if (sshd_sessions_find(&m_sess, c) != NULL) {
-        chan_refit(c);
+    if (c->sess != NULL) {
+        axl_console_share_session_set_size(c->sess, c->term_cols, c->term_rows);
     }
 }
 
@@ -991,17 +461,33 @@ chan_on_shell(AxlSshChannel ch, void *ud)
     if (c == NULL || m_state != SSHD_RUNNING) {
         return AXL_ERR;
     }
-    if (sshd_sessions_find(&m_sess, c) != NULL) {
+    if (c->sess != NULL) {
         axl_debug("a second shell request on a channel already serving one; refused");
         return AXL_ERR;
     }
-    if (sshd_sessions_add(&m_sess, c) == NULL) {
-        axl_debug("session table full (%u); shell refused", (unsigned)SSHD_SESSIONS_MAX);
+    /* BEHIND from birth: the share repaints it as its first output (or, for
+       a terminal smaller than the console, writes the notice). */
+    AxlConsoleShareSessionConfig scfg = {
+        .write     = sess_write,
+        .close     = sess_close,
+        .ctx       = c,
+        .write_max = SSHD_CHAN_LIMIT,
+        .piece_max = SSHD_PIECE,
+        .cols      = c->term_cols,
+        .rows      = c->term_rows,
+        .view_only = m_ro,
+    };
+    int rc = axl_console_share_session_open(m_share, &scfg, &c->sess);
+    if (rc != AXL_OK) {
+        c->sess = NULL;
+        if (rc == AXL_NO_RESOURCES) {
+            axl_debug("session table full (%u) or out of memory; shell refused",
+                      (unsigned)AXL_CONSOLE_SHARE_SESSIONS_MAX);
+        } else {
+            axl_debug("shell refused: the console is no longer served (%d)", rc);
+        }
         return AXL_ERR;
     }
-    /* BEHIND from birth: the tick repaints it as its first output (or, for a
-       terminal smaller than the console, writes the notice). */
-    chan_refit(c);
     return AXL_OK;
 }
 
@@ -1047,18 +533,16 @@ static void
 chan_on_data(AxlSshChannel ch, const uint8_t *buf, size_t len, void *ud)
 {
     (void)ud;
-    SshdChan    *c = (SshdChan *)axl_ssh_channel_user_data(m_srv, ch);
+    SshdChan *c = (SshdChan *)axl_ssh_channel_user_data(m_srv, ch);
 
     if (c != NULL && c->sftp != NULL) {
         sftp_relay_data(c->sftp, buf, len);
         return;
     }
-    SshdSession *s = c != NULL ? sshd_sessions_find(&m_sess, c) : NULL;
-
-    if (s == NULL || m_ro || m_dev == NULL) {
+    if (c == NULL || c->sess == NULL || m_ro) {
         return;
     }
-    sshd_input_feed(&s->in, buf, len, axl_time_get_ms(), on_input, c);
+    axl_console_share_session_input(c->sess, buf, len);
 }
 
 static void
@@ -1067,10 +551,8 @@ chan_on_writable(AxlSshChannel ch, void *ud)
     (void)ud;
     SshdChan *c = (SshdChan *)axl_ssh_channel_user_data(m_srv, ch);
 
-    /* The repaint itself waits for the tick, which knows whether an op is in
-       flight. */
     if (c != NULL) {
-        c->blocked = false;
+        axl_console_share_session_writable(c->sess);
         sftp_relay_writable(c->sftp);
     }
 }
@@ -1080,83 +562,7 @@ chan_on_close(AxlSshChannel ch, void *chan_data, void *ud)
 {
     (void)ch;
     (void)ud;
-    SshdChan *c = (SshdChan *)chan_data;
-
-    if (c != NULL) {
-        sshd_sessions_remove(&m_sess, c);
-        chan_free(c);
-    }
-}
-
-/* Fit this session's terminal to the console as it is now. Owed a repaint (or
-   the notice) either way: the region, or the whole screen, has to change. A
-   repaint already part-way out finishes first -- cutting it would cut an
-   escape sequence -- and is then taken again at the new fit. */
-static void
-chan_refit(SshdChan *c)
-{
-    SshdFit was = c->fit;
-
-    c->fit    = sshd_fit(m_fit_cols, m_fit_rows, c->term_cols, c->term_rows);
-    c->notice = c->fit == SSHD_FIT_SMALLER;
-    if (c->rp != NULL) {
-        c->retake = true;
-    }
-    if (sshd_sessions_mark_behind(&m_sess, c) || was != c->fit) {
-        axl_debug("a %ux%u terminal %s the %ux%u console",
-                  (unsigned)c->term_cols, (unsigned)c->term_rows,
-                  c->fit == SSHD_FIT_SMALLER   ? "is held: smaller than"
-                  : c->fit == SSHD_FIT_LARGER ? "is confined to"
-                                              : "matches",
-                  (unsigned)m_fit_cols, (unsigned)m_fit_rows);
-    }
-}
-
-static void
-refit_one(SshdSession *s, void *ud)
-{
-    (void)ud;
-    chan_refit((SshdChan *)s->chan);
-}
-
-/* The console changed size (a `mode` in the Shell): every session's fit may
-   have changed with it. */
-static void
-fit_sync(void)
-{
-    uint32_t cols = 0;
-    uint32_t rows = 0;
-
-    axl_console_device_get_size(m_dev, &cols, &rows);
-    if (cols == m_fit_cols && rows == m_fit_rows) {
-        return;
-    }
-    m_fit_cols = cols;
-    m_fit_rows = rows;
-    sshd_sessions_each(&m_sess, SSHD_SESS_ANY, refit_one, NULL);
-}
-
-/* A held session's screen: the notice, once per refit. One write; a channel
-   that cannot take it now gets it once it is writable. */
-static void
-write_notice(SshdChan *c)
-{
-    char text[256];
-
-    if (!c->notice) {
-        return;
-    }
-    size_t       n = sshd_held_notice(text, sizeof(text), m_fit_cols, m_fit_rows,
-                                      c->term_cols, c->term_rows);
-    SshdWrResult r = wr_result(axl_ssh_channel_write(m_srv, c->ch, text, n));
-    if (r == SSHD_WR_OK) {
-        c->notice = false;
-        c->region = false;   /* the notice resets it */
-    } else if (r == SSHD_WR_BUSY) {
-        c->blocked = true;
-    } else {
-        refused_for_good(c, r);
-    }
+    chan_free((SshdChan *)chan_data);
 }
 
 // ---------------------------------------------------------------------------
@@ -1196,7 +602,7 @@ banner_sync(void)
     uint32_t cols = 0;
     uint32_t rows = 0;
 
-    axl_console_device_get_size(m_dev, &cols, &rows);
+    axl_console_device_get_size(axl_console_share_device(m_share), &cols, &rows);
     if (cols == m_banner_cols && rows == m_banner_rows) {
         return;
     }
@@ -1213,17 +619,16 @@ banner_sync(void)
 // ---------------------------------------------------------------------------
 
 static void
-say_goodbye(SshdSession *s, void *ud)
+say_goodbye(AxlConsoleShareSession *s, void *ctx, void *ud)
 {
-    SshdChan *c = (SshdChan *)s->chan;
-    char      text[160];
-    size_t    n;
+    SshdChan *c  = (SshdChan *)ctx;
+    int       rc = axl_console_share_session_farewell(s, (const char *)ud);
 
     /* A scroll region set for a larger terminal goes with the session: the
-       user's own shell gets the whole terminal back. */
-    n = sshd_bind_goodbye_text(text, sizeof(text), c->region, (const char *)ud);
-    if (!c->dead && n > 0
-        && axl_ssh_channel_write(m_srv, c->ch, text, n) != AXL_OK) {
+       share's farewell resets it, so the user's own shell gets the whole
+       terminal back. A session already refused for good (AXL_NOT_FOUND) or
+       a line that does not fit (AXL_INVALID) was not written at all. */
+    if (rc != AXL_OK && rc != AXL_NOT_FOUND && rc != AXL_INVALID) {
         axl_debug("goodbye not queued on a stalled session");
     }
     if (axl_ssh_channel_exit(m_srv, c->ch, 0) != AXL_OK) {
@@ -1240,8 +645,8 @@ release_console(void)
 {
     /* The Shell's exit path and the firmware after it still print, and this
        tick can preempt one of those calls part-way through the encoder. The
-       device refuses while a call into it is live; try again next tick. */
-    SshdRelease r = sshd_bind_release_of(console_drop());
+       share refuses while a call is live; try again next tick. */
+    SshdRelease r = sshd_bind_release_of(axl_console_share_release(m_share));
 
     if (r == SSHD_REL_RETRY) {
         return false;
@@ -1249,14 +654,13 @@ release_console(void)
     if (r == SSHD_REL_RELEASED) {
         axl_info("the UEFI Shell exited; console released");
     } else {
-        /* console_drop() has said why; the take-over stays in place. The
-           driver stays up with nothing to serve, so it is degraded until a
-           stop's teardown releases the console: status says so. */
+        /* The share has said why; the take-over stays in place. The driver
+           stays up with nothing to serve, so it is degraded until a stop's
+           teardown releases the console: status says so. */
         axl_error("the UEFI Shell exited; the console could not be released");
         axl_service_set_degraded(true, SSHD_STUCK_REASON);
     }
-    sshd_sessions_each(&m_sess, SSHD_SESS_ANY, say_goodbye,
-                       (void *)sshd_bind_goodbye(r));
+    axl_console_share_foreach(m_share, say_goodbye, (void *)sshd_bind_goodbye(r));
     m_state       = SSHD_DRAINING;
     m_drain_until = axl_time_get_ms() + SSHD_DRAIN_MS;
     return true;
@@ -1277,7 +681,7 @@ on_tick(void *data)
     uint64_t now = axl_time_get_ms();
 
     if (m_state == SSHD_DRAINING) {
-        if (sshd_sessions_count(&m_sess) == 0 || now >= m_drain_until) {
+        if (axl_console_share_session_count(m_share) == 0 || now >= m_drain_until) {
             server_drop();
             m_state = SSHD_DONE;
             m_tick  = 0;
@@ -1286,49 +690,23 @@ on_tick(void *data)
         return AXL_SOURCE_CONTINUE;
     }
 
-    /* Bytes the encoder flushed inside an op reached no one: everybody is
-       owed a repaint, and what is buffered now continues a stream nobody
-       has. */
-    if (m_overflow) {
-        m_overflow = false;
-        sshd_sessions_each(&m_sess, SSHD_SESS_LIVE, mark_live_behind, NULL);
-    }
     /* The Shell is looked for FIRST: once it has gone, what the console
        shows is the firmware's (the boot manager starting the next option),
        and none of it is the session's -- the goodbye is the last thing a
-       session is sent. So output stops here, before this tick's flush. */
+       session is sent. So output stops here, before this tick's flush. The
+       mute also drops at most one tick of the Shell's own last output: what
+       it printed after the last flush and before it was seen gone. */
     bool shell_up = axl_shell_kind() == AXL_SHELL_KIND_UEFI;
     if (shell_up) {
         m_shell_seen = true;
     } else if (m_shell_seen) {
-        m_muted = true;
+        axl_console_share_mute(m_share);
     }
-    fit_sync();
-    bool between_ops = sshd_bind_snapshot_allowed(m_in_op);
-    if (between_ops && !m_muted) {
-        axl_console_vt_enc_flush(m_enc);
-    }
-    /* Muted, a session's keys are dropped (on_input), queued ones included.
-       The mute also drops at most one tick of the Shell's own last output:
-       what it printed after this tick's flush and before it was seen gone. */
-    if (!m_muted) {
-        sshd_sessions_each(&m_sess, SSHD_SESS_ANY, tick_input, &now);
-    }
-    if (between_ops && !m_muted) {
-        sshd_sessions_each(&m_sess, SSHD_SESS_BEHIND, repaint_one, NULL);
-    }
+    axl_console_share_tick(m_share);
     banner_sync();
 
-    if (m_muted && sshd_bind_snapshot_allowed(m_in_op)) {
-        /* Not while one of our ops is part-way: the encoder it is running in
-           is freed by the release. */
-        uint32_t more = 0;
-        if (!release_console()
-            && sshd_ratelimit(&m_inflight_rl, now, SSHD_BEHIND_LOG_MS, &more)) {
-            axl_debug("the UEFI Shell exited; a console call is in flight, "
-                      "releasing on a later tick (%u more since the last report)",
-                      (unsigned)more);
-        }
+    if (axl_console_share_muted(m_share)) {
+        release_console();   /* the share retries, and says so, while a call is in flight */
     }
     return AXL_SOURCE_CONTINUE;
 }
@@ -1650,72 +1028,24 @@ server_build(SshdOpts *o)
 static int
 console_take(void)
 {
-    AxlConsoleVtEncConfig ecfg = {
-        .sink     = enc_sink,
-        .coalesce = true,
+    AxlConsoleShareConfig cfg = {
+        .device = {
+            /* Co-paint: the local console keeps working and showing everything. */
+            .passthrough_local = true,
+            /* Take input so sessions can type; read_physical keeps the local
+               keyboard (and serial) typing too. Both or neither. */
+            .take_input        = true,
+            .read_physical     = true,
+            .auto_alt_screen   = true,
+            .take_pointer      = false,
+        },
+        /* sshd's own tick drives the share: it checks the Shell first. */
+        .tick_ms      = 0,
+        .name         = "sshd",
+        .on_op_resize = geometry_report,
     };
-    AxlConsoleDeviceConfig dcfg = {
-        /* Co-paint: the local console keeps working and showing everything. */
-        .passthrough_local = true,
-        /* Take input so sessions can type; read_physical keeps the local
-           keyboard (and serial) typing too. Both or neither. */
-        .take_input        = true,
-        .read_physical     = true,
-        .auto_alt_screen   = true,
-        .take_pointer      = false,
-    };
-    uint32_t cols = 0;
-    uint32_t rows = 0;
 
-    m_enc = axl_console_vt_enc_new(&ecfg);
-    if (m_enc == NULL) {
-        return AXL_NO_RESOURCES;
-    }
-    m_inner = axl_console_vt_enc_ops(m_enc, &m_inner_user);
-    wrap_ops(m_inner);
-    if (axl_console_device_install(&m_wrap, NULL, &dcfg, &m_dev) != AXL_OK) {
-        m_dev = NULL;
-        axl_console_vt_enc_free(m_enc);
-        m_enc = NULL;
-        return AXL_ERR;
-    }
-    m_con = SSHD_CON_TAKEN;
-    /* Passthrough takes the physical console's size, which is whatever the
-       firmware chose; the screen model must repaint at exactly that. */
-    axl_console_device_get_size(m_dev, &cols, &rows);
-    axl_console_vt_enc_set_size(m_enc, cols, rows);
-    return AXL_OK;
-}
-
-static int
-console_drop(void)
-{
-    if (m_con == SSHD_CON_NONE) {
-        return AXL_OK;
-    }
-    /* Device first: it reports ops into the encoder until it is gone. AXL_BUSY
-       (a call into the device is in flight -- the tick preempted the console)
-       changes nothing, and the caller retries. A device the firmware would not
-       let go of still calls into the encoder and into this image, so both the
-       handle and the encoder are KEPT: the next attempt (`sshd stop`) resumes
-       on the same handle, and until one succeeds the image refuses to unload. */
-    int rc = axl_console_device_uninstall(m_dev);
-    SshdRelease r = sshd_bind_con_drop(&m_con, rc);
-
-    if (r == SSHD_REL_RETRY) {
-        return rc;
-    }
-    if (r == SSHD_REL_STUCK) {
-        /* What the service state says about it is the caller's: degraded
-           while running, stopping from a setup or a teardown. */
-        axl_error("the console take-over could not be undone (%d); it stays in "
-                  "place until 'sshd stop' succeeds", rc);
-        return rc;
-    }
-    m_dev = NULL;
-    axl_console_vt_enc_free(m_enc);
-    m_enc = NULL;
-    return AXL_OK;
+    return axl_console_share_new(m_loop, &cfg, &m_share);
 }
 
 /* Where the log goes while serving (AxlLogPort), decided before anything
@@ -1725,26 +1055,40 @@ console_drop(void)
    not write scrolls the operator's screen under it, and the Shell's typed
    line and output are painted from then on over sshd's lines -- with -v,
    one per packet, which buries them. OpenSSH's sshd never writes the
-   console either: its log is syslog's. */
+   console either: its log is syslog's. Nor does any pick take a port
+   another agent holds exclusively (a debug agent, a serial-over-LAN
+   redirector): writing to it would land in the holder's stream. */
 static int
 log_port_pick(uint64_t want)
 {
-    AxlHandle ports[SSHD_LOG_PORTS_MAX];
-    bool      console[SSHD_LOG_PORTS_MAX];
-    size_t    n  = 0;
-    size_t    at = 0;
+    AxlHandle   ports[SSHD_LOG_PORTS_MAX];
+    SshdPortUse use[SSHD_LOG_PORTS_MAX];
+    size_t      n  = 0;
+    size_t      at = 0;
 
     for (AxlHandle h = axl_serial_next(NULL); h != NULL && n < SSHD_LOG_PORTS_MAX;
          h = axl_serial_next(h)) {
-        ports[n]   = h;
-        console[n] = axl_serial_is_console(h);
+        ports[n] = h;
+        use[n]   = axl_serial_is_held(h)      ? SSHD_PORT_HELD
+                   : axl_serial_is_console(h) ? SSHD_PORT_CONSOLE
+                                              : SSHD_PORT_FREE;
         n++;
     }
     m_log_h    = NULL;
-    m_log_pick = sshd_bind_log_port_pick(want, console, n, &at);
+    m_log_pick = sshd_bind_log_port_pick(want, use, n, &at);
     if (m_log_pick == SSHD_LOG_NO_SUCH_PORT) {
         axl_error("AxlLogPort/--log-port %llu: no such serial port (%zu here)",
                   (unsigned long long)want, n);
+        return AXL_ERR;
+    }
+    if (m_log_pick == SSHD_LOG_HELD_PORT) {
+        axl_error("AxlLogPort/--log-port %llu: serial port %llu is held by another driver",
+                  (unsigned long long)want, (unsigned long long)want);
+        return AXL_ERR;
+    }
+    if (m_log_pick == SSHD_LOG_NO_CONSOLE_PORT) {
+        axl_error("AxlLogPort/--log-port console: the console draws on none of the %zu serial "
+                  "port(s) here", n);
         return AXL_ERR;
     }
     if (m_log_pick == SSHD_LOG_TO_PORT) {
@@ -1754,15 +1098,20 @@ log_port_pick(uint64_t want)
     return AXL_OK;
 }
 
-/* Open what log_port_pick chose, and --report-geometry's port: the first,
-   which is the harness's console stream whatever the log's port is (its
-   record is an APC string a terminal discards, not a line). One open when
-   they are the same port: an open is exclusive. Said at DEBUG while the log
-   is still on the console, so `sshd -v` tells the operator where to look. */
+/* Open what log_port_pick chose, and --report-geometry's port: the first
+   one no other agent holds, which is the harness's console stream whatever
+   the log's port is (its record is an APC string a terminal discards, not a
+   line); a held port carries its holder's protocol, not the console. One
+   open when they are the same port: an open is exclusive. Said at DEBUG
+   while the log is still on the console, so `sshd -v` tells the operator
+   where to look. */
 static void
 log_port_open(bool geometry)
 {
     AxlHandle first = axl_serial_next(NULL);
+    while (first != NULL && axl_serial_is_held(first)) {
+        first = axl_serial_next(first);
+    }
 
     if (m_log_h != NULL && axl_serial_open(m_log_h, &m_serial) != AXL_OK) {
         m_serial = NULL;
@@ -1770,11 +1119,14 @@ log_port_open(bool geometry)
     if (m_serial != NULL) {
         axl_debug("the log goes to serial port %zu while serving", m_log_at);
     } else {
-        /* log_port_pick refused NO_SUCH_PORT, so it never gets here. */
+        /* log_port_pick refused NO_SUCH_PORT, HELD_PORT and
+           NO_CONSOLE_PORT, so none gets here. */
         axl_debug("the log is not written while serving: %s",
                   m_log_pick == SSHD_LOG_OFF_NONE ? "AxlLogPort none"
                   : m_log_pick == SSHD_LOG_OFF_CONSOLE
                       ? "every serial port carries the console"
+                  : m_log_pick == SSHD_LOG_OFF_HELD
+                      ? "every serial port carries the console or is held by another driver"
                       : "open failed");
     }
     if (!geometry || first == NULL) {
@@ -1786,61 +1138,6 @@ log_port_open(bool geometry)
         m_geom = m_geom_own;
     } else {
         m_geom_own = NULL;
-    }
-}
-
-/* The log's sink in memory: whole `[LEVEL] domain: message` lines, the
-   oldest dropped on a line start to make room (sshd_bind_log_append). A text buffer rather than AxlLogRing: the ring and the ring
-   buffer under it cost the image more than this whole sink, and sshd sits
-   at its size limit. */
-static void
-kept_handler(int level, const char *domain, const char *message,
-             const AxlRealtime *stamp, void *data)
-{
-    static const char *const names[] = { "ERROR", "WARNING", "INFO", "DEBUG", "TRACE" };
-    char line[SSHD_LOG_WIDTH];
-
-    (void)stamp;
-    (void)data;
-    int n = axl_snprintf(line, sizeof(line), "[%s] %s: %s\n",
-                         names[level >= 0 && level <= AXL_LOG_TRACE ? level : 0],
-                         domain != NULL ? domain : "", message);
-    if (n <= 0) {
-        return;
-    }
-    if (n >= SSHD_LOG_WIDTH) {
-        n = SSHD_LOG_WIDTH - 1;
-        line[n - 1] = '\n';
-    }
-    /* Logs come at the Shell's TPL as well as the tick's (a `mode` reaches
-       the console device's ops), so the append is made at TPL_NOTIFY: one
-       writer at a time, and the reader copies at the same TPL. */
-    unsigned tpl = axl_tpl_raise(AXL_TPL_NOTIFY);
-    m_kept_len = sshd_bind_log_append(m_kept, sizeof(m_kept), m_kept_len, line, (size_t)n);
-    m_kept_gen++;
-    axl_tpl_restore(tpl);
-}
-
-/* Keep the log in memory from the moment sshd serves, published for
-   `sshd log` and a refused `sshd stop` -- on a machine whose every serial
-   port is the console's, it is the only place the log goes. Withdrawn only
-   when the image really unloads; the handler is left registered then, as
-   the handler table is this image's own and goes with it. */
-static void
-kept_keep(bool on)
-{
-    if (on && !m_kept_on) {
-        m_kept_on = axl_log_add_handler(kept_handler, NULL) == AXL_OK;
-        m_kept_iface.text = m_kept;
-        m_kept_iface.len  = &m_kept_len;
-        m_kept_iface.gen  = &m_kept_gen;
-        if (m_kept_on
-            && axl_protocol_install(&SSHD_LOG_GUID, &m_kept_iface, &m_kept_h) != AXL_OK) {
-            m_kept_h = NULL;
-        }
-    } else if (!on && m_kept_h != NULL) {
-        axl_protocol_uninstall(m_kept_h, &SSHD_LOG_GUID, &m_kept_iface);
-        m_kept_h = NULL;
     }
 }
 
@@ -2173,9 +1470,10 @@ static int
 setup_failed(void)
 {
     server_drop();
-    int rc = console_drop();
+    int rc = axl_console_share_free(m_share);
 
     if (sshd_bind_setup_failed(sshd_bind_release_of(rc)) == SSHD_SETUP_FAIL) {
+        m_share = NULL;
         return AXL_ERR;
     }
     axl_error("setup failed and the console take-over could not be undone (%d); "
@@ -2197,6 +1495,10 @@ sshd_setup(AxlLoop *loop, void *user)
     if (level >= 0) {
         axl_log_set_level(level);
     }
+    /* Packed images load in this image (the server driver, not the
+       launcher): its driver sweep, SftpServer.efi and sshd-rtk's embedded
+       NIC driver may each be packed. */
+    axl_driver_support_packed();
     m_loop  = loop;
     m_state = SSHD_RUNNING;
     m_ro    = o->ro;
@@ -2243,7 +1545,6 @@ sshd_setup(AxlLoop *loop, void *user)
         return setup_failed();
     }
     banner_sync();
-    fit_sync();
     if (m_banner_cols == 0) {
         axl_error("cannot set the login banner that states the console size");
         return setup_failed();
@@ -2259,17 +1560,15 @@ sshd_setup(AxlLoop *loop, void *user)
     }
     log_port_open(o->geometry);
     if (o->geometry && m_geom == NULL) {
-        axl_error("--report-geometry: cannot open the first serial port");
+        axl_error("--report-geometry: cannot open the first serial port no other driver holds");
         return setup_failed();
     }
-    kept_keep(true);
     if (axl_protocol_install(&SSHD_HOSTKEY_GUID, &m_hk_iface, &m_hk_h) != AXL_OK) {
         m_hk_h = NULL;   /* `sshd status` then says it cannot see the key */
     }
     log_to_operator(true);
     m_shell_seen = axl_shell_kind() == AXL_SHELL_KIND_UEFI;
-    m_muted      = false;
-    axl_console_device_get_size(m_dev, &cols, &rows);
+    axl_console_share_get_size(m_share, &cols, &rows);
     char addrs[SSHD_ADDRS_MAX];
     sshd_addresses(addrs, sizeof(addrs));
     axl_info("serving the UEFI Shell on %s port %u (console %ux%u)%s",
@@ -2287,13 +1586,13 @@ sshd_setup(AxlLoop *loop, void *user)
 static void
 stop_sessions(void)
 {
-    if (m_srv == NULL || m_state != SSHD_RUNNING || sshd_sessions_count(&m_sess) == 0) {
+    if (m_srv == NULL || m_state != SSHD_RUNNING || axl_console_share_session_count(m_share) == 0) {
         return;
     }
-    m_muted = true;
-    sshd_sessions_each(&m_sess, SSHD_SESS_ANY, say_goodbye, (void *)SSHD_STOPPED_TEXT);
+    axl_console_share_mute(m_share);
+    axl_console_share_foreach(m_share, say_goodbye, (void *)SSHD_STOPPED_TEXT);
     uint64_t until = axl_time_get_ms() + SSHD_STOP_DRAIN_MS;
-    while (sshd_sessions_count(&m_sess) > 0 && axl_time_get_ms() < until) {
+    while (axl_console_share_session_count(m_share) > 0 && axl_time_get_ms() < until) {
         /* Anything but the slice elapsing (Ctrl-C, no room for the wake
            source) ends the wait: the drain is best effort. */
         if (axl_loop_iterate_until(m_loop, NULL, SSHD_STOP_SLICE_US) != AXL_TIMEOUT) {
@@ -2315,7 +1614,10 @@ sshd_teardown(void *user)
     }
     stop_sessions();
     server_drop();
-    int rc = console_drop();
+    int rc = axl_console_share_free(m_share);
+    if (rc == AXL_OK) {
+        m_share = NULL;
+    }
     m_state = SSHD_DONE;
     if (rc != AXL_OK) {
         /* The device still calls into this image's code: refuse the unload
@@ -2326,7 +1628,6 @@ sshd_teardown(void *user)
     /* After the device is gone: until then a reshape could still report,
        and a log line could still reach a session through StdErr. */
     log_to_operator(false);
-    kept_keep(false);
     if (m_hk_h != NULL) {
         axl_protocol_uninstall(m_hk_h, &SSHD_HOSTKEY_GUID, &m_hk_iface);
         m_hk_h = NULL;

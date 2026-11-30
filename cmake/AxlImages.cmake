@@ -514,6 +514,7 @@ function(axl_image_target path target)
             "one image, one target, or a goal names whichever came last")
     endif()
     set_property(GLOBAL PROPERTY "AXL_IMAGE_TARGET:${path}" ${target})
+    set_property(GLOBAL APPEND PROPERTY AXL_IMAGES ${path})
 endfunction()
 
 # axl_goal(<name> (IMAGES <prefix-path>... | TARGETS <target>... |
@@ -533,6 +534,15 @@ endfunction()
 # configure ERROR, not an empty goal: a goal that builds nothing would let a
 # test boot a stale image.
 function(axl_goals_finalize)
+    # The image registry (docs/AXL-Test-Selection-Design.md §4.1): every .efi
+    # a declaration builds, build-tree relative, sorted. scripts/image-manifest.py
+    # hashes exactly these -- a file nothing declares is not an image. Written
+    # only when its content changes, so a reconfigure does not touch it.
+    get_property(_all_imgs GLOBAL PROPERTY AXL_IMAGES)
+    list(FILTER _all_imgs INCLUDE REGEX "\\.efi$")
+    list(SORT _all_imgs)
+    list(JOIN _all_imgs "\n" _reg)
+    file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/axl-images.txt" CONTENT "${_reg}\n" @ONLY)
     get_property(_goals GLOBAL PROPERTY AXL_GOALS)
     foreach(_g IN LISTS _goals)
         get_property(_imgs GLOBAL PROPERTY "AXL_GOAL_IMAGES:${_g}")

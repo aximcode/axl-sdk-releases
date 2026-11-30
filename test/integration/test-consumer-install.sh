@@ -69,7 +69,7 @@
 # release directory from), so all four arms report zero either way and adding
 # one cannot unbalance the count.
 #
-# A MIRROR OUTAGE IS A FAILURE, FAST AND NAMED (2026-11-09). Every image is
+# A MIRROR OUTAGE ENDS THE RUN, FAST AND NAMED (2026-11-09). Every image is
 # bootstrapped from its distribution's mirror, and when archive.ubuntu.com
 # went away this test became a 756 s CTest kill with no line naming the cause,
 # leaving a container "Up" behind each time. So:
@@ -81,8 +81,13 @@
 #     rediscovering the same outage;
 #   - every container is OWNED (lib/podman-run.sh), so a TERM, INT or KILL
 #     from a test timeout cannot leave one running.
-# It stays a FAIL, never a SKIP: the dispatched suite certifies releases, and
-# a skip would certify a consumer install nobody ran.
+# Never a SKIP: the dispatched suite certifies releases, and a skip would
+# certify a consumer install nobody ran. An install that hit its WALL CLOCK
+# with nothing failed before it is UNJUDGED instead of FAIL (2026-11-16: the
+# Fedora mirror timed out twice in one day and failed a dispatched suite on
+# an AXL change it never reached). UNJUDGED is not a skip: it is retried, and
+# release-suite.sh certifies only a judged PASS. A package manager that
+# exited with an error stays a FAIL.
 # test-container-lib.sh asserts all three against real podman.
 #
 # Usage: ./test/integration/test-consumer-install.sh [--arch X64|AARCH64]
@@ -122,15 +127,25 @@ VERSION="$(cat "$PROJECT_DIR/VERSION")"
 AXL_PODMAN_CAP=300
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/lib/podman-run.sh"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/lib/pkg-outage.sh"   # pkg_outage_unjudged; defines functions only
 podman_owned_init
-WORK="$(mktemp -d -t axl-consumer.XXXXXXXX)"; trap 'podman_owned_cleanup; rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-consumer.XXXXXXXX)"; axl_trap_exit 'podman_owned_cleanup; rm -rf "$WORK"'
 REL="$WORK/rel"; mkdir -p "$REL"
 # Prepended to every container's script: defines pkg_install, whose 60 s
 # per-call wall clock (and what it does not bound) is explained in that file.
 # Measured 2026-11-09 with archive.ubuntu.com not answering: debian and fedora
 # passed, ubuntu(host gcc) printed AXL-PKG-FAIL at its 60 s wall, ubuntu(both)
 # was NOT RUN, and the whole test FAILED in 81 s.
+# AXL_PKG_WALL set on the host reaches every container: a shorter wall forces
+# the timed-out path end to end, by hand (AXL_PKG_WALL=1 gives the UNJUDGED
+# exit). The verdict's rule itself is pinned by test-pkg-outage-verdict.sh.
 PKG_SH="$(cat "$PROJECT_DIR/scripts/container-pkg.sh")"
+if [[ -n "${AXL_PKG_WALL:-}" ]]; then
+    [[ "$AXL_PKG_WALL" =~ ^[1-9][0-9]*$ ]] || { echo "AXL_PKG_WALL must be a positive integer, got '$AXL_PKG_WALL'"; exit 1; }
+    PKG_SH="AXL_PKG_WALL=$AXL_PKG_WALL
+$PKG_SH"
+fi
 
 echo "=== consumer install ==="
 echo ""
@@ -300,9 +315,15 @@ exit $rc
 '
 
 # PKG_DOWN names the first arm whose package install failed (AXL-PKG-FAIL).
-# Every arm after it is NOT RUN: the verdict is already FAIL, and each further
-# arm would only spend the test's time limit rediscovering the same outage.
+# Every arm after it is NOT RUN: each further arm would only spend the test's
+# time limit rediscovering the same outage.
 PKG_DOWN=""
+# What the run had established when PKG_DOWN was set: the failures tallied
+# by EARLIER arms, and whether that arm's own log says the WALL CLOCK fired (a
+# mirror that did not answer) with no failure line of its own before it
+# (lib/pkg-outage.sh). Only both together are UNJUDGED (below).
+PKG_FAILS_BEFORE=0
+PKG_TIMED_OUT=0
 
 # not_run_after_outage <label> -- once an arm has hit AXL-PKG-FAIL, record a
 # FAIL for <label> that says why it did not run, and return 0 (skip the arm).
@@ -314,7 +335,12 @@ not_run_after_outage() {
 
 # note_outage <label> <log> -- remember the first arm whose log has the marker.
 note_outage() {
-    if [[ -z "$PKG_DOWN" ]] && grep -q '^AXL-PKG-FAIL:' "$2"; then PKG_DOWN="$1"; fi
+    if [[ -z "$PKG_DOWN" ]] && grep -q '^AXL-PKG-FAIL:' "$2"; then
+        PKG_DOWN="$1"
+        PKG_FAILS_BEFORE=$TEST_HOST_FAIL
+        # The wall clock fired, and the arm had failed nothing before it.
+        if pkg_outage_unjudged "$2"; then PKG_TIMED_OUT=1; fi
+    fi
     return 0
 }
 
@@ -692,5 +718,20 @@ $CONSUMER_BOTH"
 
 run_distro_both "ubuntu(both)" docker.io/library/ubuntu:24.04 \
     'pkg_install gcc binutils curl'
+
+# A package install that hit its wall clock, with nothing failed before it,
+# is UNJUDGED -- exit 77 with an `UNJUDGED:` line (lib/run-one.sh). Every
+# failure after it is that outage (its own arm and the NOT RUN ones), so the
+# run measured the mirror, not AXL. That is not a pass: lib/run-one.sh retries
+# it, and release-suite.sh re-runs an UNJUDGED test alone and certifies only a
+# judged PASS, so no release is certified on an install nobody ran. A package
+# manager that EXITED with an error (a 404, a bad repo, a missing package)
+# stays a FAIL, and so does any failure tallied before the outage.
+if [[ -n "$PKG_DOWN" ]] && (( PKG_TIMED_OUT && PKG_FAILS_BEFORE == 0 )); then
+    echo ""
+    echo "UNJUDGED: a package install in $PKG_DOWN timed out (the mirror did not answer) -- the network, not a verdict"
+    echo "consumer-install: UNJUDGED -- $TEST_HOST_PASS passed; the arms from $PKG_DOWN on were not judged"
+    exit 77
+fi
 
 test_host_summary "consumer-install"

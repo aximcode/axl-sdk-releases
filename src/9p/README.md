@@ -255,7 +255,7 @@ refuse the same fid.
 
 | Knob | Value | Why |
 |---|---|---|
-| Connection pool | 8, fixed | the `S9pConn` slot array is preallocated, so the CONNECTION COUNT is bounded with no allocation. Each accept still allocates that slot's `rbuf` and `txbuf` (`msize` bytes each, 8 KiB at the default), and the reap frees them |
+| Connection pool | 8, fixed | the `S9pConn` slot array is preallocated, so the CONNECTION COUNT is bounded with no allocation. Each accept still allocates that slot's `rbuf` and `txbuf` (`msize` bytes each, 8 KiB at the default), and the reap frees them. An arrival with every slot taken (or whose buffers cannot be allocated, or whose first receive cannot be armed) is reset at once (TCP RST): nothing was sent on it, and a graceful close from the accept callback would wait inline for the FIN exchange and stall the loop |
 | Fids per connection | 128 | bounds worst-case firmware handles |
 | `msize` | 8 KiB default, negotiated up to 128 KiB | `rbuf`/`txbuf` grow to the negotiated value and never shrink |
 | `msize` floor | 1024 | below it a maximal `Rreaddir` record (a 765-byte name) cannot fit one reply; `Tversion` refuses with `Rversion(..., "unknown")`, and the client refuses a server that negotiates less |
@@ -467,7 +467,8 @@ multiplexer's one-object-per-tool rule cannot express that.
 9p serve-stop                               unload the server
 9p mount  <host>[:port] [--aname /] [--ro]  resident (9p-mount-dxe.efi)
 9p umount                                   unload the mount
-9p status                                   which services are resident
+9p status [-n N]                            which services are resident, each with
+                                            its newest N (10) log lines
 ```
 
 Every verb that names a server — `ls`, `get`, `put`, `mount` — takes it as

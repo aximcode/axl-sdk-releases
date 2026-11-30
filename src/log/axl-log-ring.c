@@ -17,6 +17,7 @@
 #include <axl/axl-log.h>
 #include <axl/axl-ring-buf.h>
 #include <axl/axl-str.h>
+#include "axl-log-handler.h"
 
 // ---------------------------------------------------------------------------
 // Internal Ring Entry (stored in flat buffer)
@@ -28,6 +29,8 @@ typedef struct {
     int      level;
     char     domain[RING_DOMAIN_LEN];
     uint64_t timestamp;
+    AxlRealtime realtime;      ///< the dispatcher's stamp (valid if has_realtime)
+    bool     has_realtime;
     char     message[];
 } RingEntry;
 
@@ -79,10 +82,6 @@ static void
 ring_handler(int level, const char *domain, const char *message,
              const AxlRealtime *stamp, void *data)
 {
-    /* Deliberately unused: the ring keys entries on raw monotonic-us
-       (get_timestamp below), which is strictly ordered, where the wallclock
-       stamp is not. Not an oversight. */
-    (void)stamp;
     AxlLogRing *ring = (AxlLogRing *)data;
     uint32_t stride = ring->entry_stride;
 
@@ -99,7 +98,14 @@ ring_handler(int level, const char *domain, const char *message,
     axl_memset(buf, 0, stride);
 
     entry->level     = level;
+    /* Both clocks: the monotonic one orders entries (the wallclock can step
+       backwards within a second), the dispatcher's stamp is what a
+       transcript line shows. */
     entry->timestamp = get_timestamp();
+    if (stamp != NULL) {
+        entry->realtime     = *stamp;
+        entry->has_realtime = true;
+    }
 
     if (domain != NULL) {
         axl_strlcpy(entry->domain, domain, RING_DOMAIN_LEN);
@@ -180,7 +186,10 @@ axl_log_ring_free(AxlLogRing *ring)
         return;
     }
 
-    axl_log_remove_handler(ring_handler);
+    /* This ring's own entry: with two rings attached, removing by function
+       alone could unhook the other one and leave this entry pointing at the
+       memory freed below. */
+    _axl_log_remove_handler_data(ring_handler, ring);
 
     axl_ring_buf_deinit(&ring->ring);
 
@@ -191,15 +200,13 @@ axl_log_ring_free(AxlLogRing *ring)
     axl_backend_free(ring);
 }
 
-void
+int
 axl_log_ring_attach(AxlLogRing *ring)
 {
-    if (ring != NULL) {
-        /* Best-effort attach. axl_log_ring_attach itself returns void
-         * (changing it would ripple through every caller); a full
-         * handler table just means no log messages reach the ring. */
-        axl_log_add_handler(ring_handler, ring);
+    if (ring == NULL) {
+        return AXL_ERR;
     }
+    return axl_log_add_handler(ring_handler, ring);
 }
 
 size_t
@@ -253,6 +260,8 @@ axl_log_ring_get(AxlLogRing *ring, size_t index, AxlLogEntry *entry)
     entry->domain    = slot->domain;
     entry->message   = slot->message;
     entry->timestamp = slot->timestamp;
+    entry->realtime     = slot->realtime;
+    entry->has_realtime = slot->has_realtime;
 
     return true;
 }

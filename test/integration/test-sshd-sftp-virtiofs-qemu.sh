@@ -1,7 +1,12 @@
 #!/bin/bash
-# test-meta: arch=x64 needs=ssh,ssh-keygen,sftp,virtiofsd est=20 local-only=0 builds=ARCH=x64,sshd,sftp-server guest=none
-# guest=none: --mount: a host directory as a virtio-fs volume of its own,
-#   fixed when QEMU starts.
+# test-meta: arch=x64 needs=ssh,ssh-keygen,sftp,virtiofsd est=20 local-only=0 builds=ARCH=x64,sshd,sftp-server,sleep,netinfo guest=mount
+# guest=mount: --mount, a host directory as a virtio-fs volume of its own: the
+#   mount class's (axlvmpool DESIGN §11 item 51), the guest's FS1: as a boot's
+#   --mount is. run-qemu.sh's pooled --background fills it from $V and names
+#   the directory the guest writes as MOUNT_DIR= (booted: $V), which the host
+#   reads while sshd serves. The script copies sshd's files beside sshd.efi
+#   by relative name (a lease's fs0: is not the run's disk) and leaves the
+#   Shell's prompt; the run ends when this script kills it.
 # test-sshd-sftp-virtiofs-qemu.sh -- SFTP rename on a VIRTIOFS volume.
 #
 # test-sshd-sftp-qemu.sh renames only on the boot FAT (fs0) and a RAM disk.
@@ -23,6 +28,8 @@
 # holds exactly old.txt with the uploaded bytes; the bytes come back.
 #
 # Usage: test/integration/test-sshd-sftp-virtiofs-qemu.sh
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -euo pipefail
 
@@ -49,9 +56,9 @@ cleanup() {
     [[ -n "$VFSD_PID" ]] && kill "$VFSD_PID" 2>/dev/null || true
     rm -rf "$WORK"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
-"$PROJECT_DIR/scripts/axl-build.sh" ARCH=x64 sshd sftp-server 2>&1 | tail -1
+"$PROJECT_DIR/scripts/axl-build.sh" ARCH=x64 sshd sftp-server sleep netinfo 2>&1 | tail -1
 SSHD="$PREFIX/tools/sshd.efi"
 SFTPD="$PREFIX/tools/SftpServer.efi"
 [[ -f "$SSHD" && -f "$SFTPD" ]] || { echo "FAIL: sshd.efi / SftpServer.efi not built"; exit 1; }
@@ -70,26 +77,30 @@ mkdir -p "$DL"
 printf 'uploaded over sftp to virtiofs\n' > "$DL/up.txt"
 
 cat > "$WORK/startup.nsh" <<'EOF'
+@echo -off
 fs0:
 cd \
 connect -r
-stall 1000000
+sleep.efi 1
 ifconfig -s eth0 dhcp
-stall 3000000
-cp -q FS1:\sshd.conf fs0:\sshd.conf
-cp -q FS1:\authorized_keys fs0:\authorized_keys
+netinfo.efi wait
+cp -q FS1:\sshd.conf sshd.conf
+cp -q FS1:\authorized_keys authorized_keys
 sshd --log-port 0
-stall 120000000
-reset -s
 EOF
 
 LOG="$WORK/serial.log"
 "$RUN_QEMU" --background --timeout 180 --net --hostfwd "$HOST_PORT:22" \
-    --mount "$V" --extra "$SFTPD" --nsh "$WORK/startup.nsh" \
+    --mount "$V" --extra "$SFTPD" --extra "$PREFIX/tools/sleep.efi" \
+    --extra "$PREFIX/tools/netinfo.efi" --nsh "$WORK/startup.nsh" \
     --serial-log "$LOG" "$SSHD" > "$WORK/run.out" 2>&1
 QEMU_PID=$(grep -oP '^QEMU_PID=\K\d+' "$WORK/run.out" || true)
 VFSD_PID=$(grep -oP '^VIRTIOFSD_PID=\K\d+' "$WORK/run.out" || true)
 [[ -n "$QEMU_PID" ]] || { echo "ERROR: no QEMU pid"; cat "$WORK/run.out"; exit 1; }
+# The directory the guest's FS1: is: $V booted, the lease's mount (filled from
+# it) pooled.
+MDIR=$(sed -n 's/^MOUNT_DIR=//p' "$WORK/run.out")
+[[ -n "$MDIR" ]] || { echo "ERROR: no MOUNT_DIR= line"; cat "$WORK/run.out"; exit 1; }
 
 for _ in $(seq 1 900); do
     grep -aq 'sshd: serving the UEFI Shell' "$LOG" 2>/dev/null && break
@@ -126,12 +137,12 @@ else
     fail "sftp(1) failed on the virtiofs volume (exit $RC)" \
          "--- out:"$'\n'"$got"$'\n'"--- err:"$'\n'"$(cat "$WORK/b.err")"
 fi
-if [[ "$(cd "$V/sftpv" && find . | LC_ALL=C sort)" == $'.\n./old.txt' ]] \
-   && cmp -s "$V/sftpv/old.txt" "$DL/up.txt"; then
+if [[ "$(cd "$MDIR/sftpv" && find . | LC_ALL=C sort)" == $'.\n./old.txt' ]] \
+   && cmp -s "$MDIR/sftpv/old.txt" "$DL/up.txt"; then
     pass "the host directory holds exactly old.txt, with the uploaded bytes"
 else
     fail "the host directory is not as the renames leave it" \
-         "$(cd "$V/sftpv" && find . -type f -exec sh -c 'printf "%s: " "$1"; head -c 60 "$1"; echo' _ {} \;)"
+         "$(cd "$MDIR/sftpv" && find . -type f -exec sh -c 'printf "%s: " "$1"; head -c 60 "$1"; echo' _ {} \;)"
 fi
 if cmp -s "$DL/back.txt" "$DL/up.txt"; then
     pass "the renamed file comes back byte for byte"

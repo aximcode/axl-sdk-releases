@@ -67,7 +67,7 @@ reset -s
 EOF
     out="$(timeout 90s "$RUN_QEMU" --arch "$ARCH" --nsh "$nsh" "$app_path" 2>&1)"
     rm -f "$nsh"
-    sed -n 's/.*AXLEXIT_LASTERROR=\[\(.*\)\].*/\1/p' <<< "$out" | tr 'A-F' 'a-f' | head -1
+    sed -n 's/.*AXLEXIT_LASTERROR=\[\(.*\)\].*/\1/p' <<< "$out" | tr 'A-F' 'a-f' | sed -n 1p
 }
 
 # variant_label, efi_name, app_path, arg -> expected %lasterror% (lowercase).

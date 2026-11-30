@@ -160,7 +160,7 @@
       "inherits": "suite-base",
       "filter": {
         "exclude": {
-          "label": "^unit-boot$"
+          "label": "^(unit-boot|case)$"
         }
       },
       "configurePreset": "x64-debug",
@@ -186,7 +186,7 @@
       "inherits": "suite-base",
       "filter": {
         "exclude": {
-          "label": "^unit-boot$"
+          "label": "^(unit-boot|case)$"
         }
       },
       "configurePreset": "aa64-debug",

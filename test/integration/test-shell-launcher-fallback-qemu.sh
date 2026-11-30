@@ -18,9 +18,13 @@
 # forever in axl_console_read_key(UINT64_MAX) with no key to read.
 #
 # Two distinct failure shapes exist and only one needs the retry (measured):
-#   - a launcher that RETURNS is already self-healed by firmware: BdsDxe falls
-#     through to Boot0002 "EFI Internal Shell", which runs startup.nsh anyway.
-#     The user pays the countdown and nothing else. No retry needed.
+#   - a launcher that RETURNS was self-healed by firmware that has a Shell
+#     fallback (QEMU's bundled edk2-stable202408): BdsDxe falls through to
+#     Boot0002 "EFI Internal Shell", which runs startup.nsh anyway, and the
+#     user pays only the countdown. Firmware without one (edk2-stable202602)
+#     waits at "No bootable option or device was found" instead: the loader
+#     started and no banner followed, the same state as a hang, so the same
+#     retry heals it. Neither firmware's shape of it is pinned here.
 #   - a launcher that HANGS never gives BdsDxe control back. Nothing recovers,
 #     and this is the shape that was actually reported.
 #
@@ -35,6 +39,8 @@
 # Opts out of the unit ratchet (TEST_SKIP_RATCHET=1) — integration test.
 #
 # Usage: ./test/integration/test-shell-launcher-fallback-qemu.sh [--arch X64]
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -euo pipefail
 
@@ -63,7 +69,7 @@ APP="$PREFIX/hello.efi"
 HANG_LAUNCHER="$PREFIX/kbprobe.efi"
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # Isolate the memo from the developer's real cache, and make it inspectable.
 export XDG_CACHE_HOME="$WORK/cache"
@@ -101,16 +107,23 @@ memo_count() {
 # and fail with a misleading message. A scenario that must FAIL only needs
 # enough time to prove the Shell was not reached, so a big timeout there is
 # dead wall-clock. 40 s matches the sibling test-shell-launcher-qemu.sh.
+#
+# It is passed as BOTH bounds. A hanging launcher never reaches the startup
+# script's sentinel, so since run-qemu.sh split its clock it is the BOOT bound
+# that ends the hang -- left at its default (120 s) it made each fault
+# scenario wait 120 s, past the suite's per-test limit. --timeout alone bounds
+# the script once it starts, so the succeeding scenarios get more headroom
+# than before, never less.
 run_case() {
     local label="$1" raw="$2" out="$3" guest_timeout="$4"; shift 4
     # stderr, not stdout: stdout IS this function's return value.
     echo "--- $label" >&2
-    # -u before "$@": run-integration.sh exports AXL_SHELL_LAUNCHER=1 to every
+    # -u before "$@": the CTest registration sets AXL_SHELL_LAUNCHER=1 for every
     # test, so without this the auto-mode scenarios would silently run forced-on
     # — passing standalone and failing only inside the suite.
     env -u AXL_SHELL_LAUNCHER -u AXL_SHELL_LAUNCHER_BIN -u AXL_SHELL_LAUNCHER_RETRIED \
         "$@" timeout 180s "$PROJECT_DIR/scripts/run-qemu.sh" \
-        --arch "$TEST_ARCH" --timeout "$guest_timeout" \
+        --arch "$TEST_ARCH" --timeout "$guest_timeout" --boot-timeout "$guest_timeout" \
         --serial-log "$raw" --nsh "$NSH" "$APP" > "$out" 2>&1 && echo 0 || echo $?
 }
 

@@ -141,12 +141,13 @@ sshd_conf_parse_size(
 );
 
 /**
- * An AxlLogPort / `--log-port` value: `auto` or `none` in any case, or a
- * port number, the ordinal of a serial port in the firmware's order (0 for
- * the first, at most 65535).
+ * An AxlLogPort / `--log-port` value: `auto`, `none` or `console` in any
+ * case, or a port number, the ordinal of a serial port in the firmware's
+ * order (0 for the first, at most 65535).
  *
- * @return true with @p out set to SSHD_LOG_PORT_AUTO, SSHD_LOG_PORT_NONE
- *     or the number; false, @p out untouched, for anything else.
+ * @return true with @p out set to SSHD_LOG_PORT_AUTO, SSHD_LOG_PORT_NONE,
+ *     SSHD_LOG_PORT_CONSOLE or the number; false, @p out untouched, for
+ *     anything else.
  */
 bool
 sshd_conf_log_port_parse(

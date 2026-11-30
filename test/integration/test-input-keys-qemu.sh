@@ -2,6 +2,8 @@
 # test-meta: arch=x64 needs=socat est=9 local-only=0 guest=none
 # guest=none: it injects keys over --serial-socket and QMP into a
 #   --background guest with its own USB keyboard: a machine no class gives.
+#   For the Rust pool (Mike, 2026-11-11): it is to give a lease serial input and
+#   an interactive serial Shell, and this test converts after the switch.
 # test-input-keys-qemu.sh — empirically pin the Ctrl+letter encoding that
 # axl-input delivers, across the two UEFI console-input paths.
 #
@@ -51,6 +53,8 @@
 # --arch aa64) and the aarch64 cross toolchain that axl-cc --arch aa64
 # uses. Requires: socat, a staged SDK at out/ (from scripts/install.sh).
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 ARCH="X64"
@@ -90,7 +94,7 @@ cleanup() {
     exec 9>&- 2>/dev/null || true
     rm -rf "$TMP"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 # Prereqs
 if ! command -v socat >/dev/null 2>&1; then

@@ -60,6 +60,34 @@ axl_async_new(
 
 /**
  * @brief Free the async work queue. Drains pending work.
+ *
+ * Work still running on an AP is waited for, and each item's done_cb runs
+ * here, on the calling processor, before the queue is freed (a cancelled
+ * item's is suppressed, as always). So freeing the queue never drops a
+ * completion, and no AP is left using its memory. The wait is as long as
+ * the slowest work function, with no bound -- a work function that never
+ * returns blocks this call -- but a wait that passes 10 seconds logs ONE
+ * warning naming how many items are still pending (on a firmware with no
+ * usable monotonic counter the wait is silent).
+ *
+ * **Once the pool's before-ExitBootServices hook has run** (an
+ * ExitBootServices that failed and is being retried, say) its workers have
+ * been told to stop and it runs as single-core, so its poll reaps nothing
+ * more: this
+ * no longer waits, and completions not yet reaped by then are abandoned,
+ * their done_cbs never run.
+ *
+ * **From a done_cb of this same queue** the free is deferred, not refused:
+ * the done_cb returns into the dispatch that called it (the loop's idle
+ * poll, axl_async_submit() on a single-core machine, or a free already
+ * draining), and that dispatch finishes the free -- draining as above --
+ * once no done_cb of the queue is still running. Either way the caller must
+ * not use @a async after the call.
+ *
+ * **No new work once a free has begun.** A submit on a queue being freed --
+ * from a done_cb after it freed the queue, or from a done_cb this free's
+ * drain is running (a chain's next item) -- is refused
+ * (`AXL_ASYNC_INVALID`).
  */
 void
 axl_async_free(
@@ -80,6 +108,13 @@ AXL_DEFINE_AUTOPTR_CLEANUP(AxlAsync, axl_async_free)
  * On multi-core, dispatches @a work_fn to an AP and returns
  * immediately.  On single-core, runs @a work_fn and @a done_cb
  * synchronously before returning.
+ *
+ * **If @a done_cb may free its queue, do not use @a async after this
+ * returns.** On single-core the done_cb runs inside this call, and a free
+ * it asks for is completed before this returns -- the handle returned is
+ * still that of work that ran, but the queue is gone. On multi-core the
+ * queue goes when the loop dispatch that runs the done_cb returns. Either
+ * way the submitter's last use of @a async is this call.
  *
  * @return handle for axl_async_cancel, or AXL_ASYNC_INVALID on failure.
  */

@@ -46,6 +46,8 @@
 #
 # Usage: ./test/integration/test-task-pool-mp-starved-qemu.sh [--arch X64]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -94,7 +96,7 @@ cleanup() {
     rm -f "$log"
     return 0
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 trap 'exit 143' TERM
 trap 'exit 130' INT
 

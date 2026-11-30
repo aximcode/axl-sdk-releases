@@ -60,6 +60,11 @@ typedef struct {
     int      last_attr_fg_idx;   // valid when last_attr == VTERM_ATTR_FOREGROUND
 } Sink;
 
+// An empty Sink. libvterm's VTermAttr has no zero enumerator (BOLD is 1), so
+// `{0}` would store a value outside the enum; VTERM_N_ATTRS is a named value
+// no setpenattr callback ever passes -- "no attribute seen yet".
+#define SINK_INIT { .last_attr = VTERM_N_ATTRS }
+
 static int
 sink_putglyph(VTermGlyphInfo *info, VTermPos pos, void *user)
 {
@@ -169,7 +174,7 @@ vt_feed(VTerm *vt, const char *s)
 static void
 test_vterm_new_uses_axl_heap(void)
 {
-    Sink   sink = {0};
+    Sink   sink = SINK_INIT;
     VTerm *vt   = vt_open(&sink, 25, 80);
 
     test_check(vt != NULL, "vterm: vterm_new() allocates via the AXL heap");
@@ -192,7 +197,7 @@ test_vterm_new_uses_axl_heap(void)
 static void
 test_putglyph_positions_and_width(void)
 {
-    Sink   sink = {0};
+    Sink   sink = SINK_INIT;
     VTerm *vt   = vt_open(&sink, 25, 80);
     if (vt == NULL) {
         test_check(false, "vterm: putglyph fixture allocated");
@@ -219,7 +224,7 @@ test_putglyph_positions_and_width(void)
 static void
 test_putglyph_reports_double_width(void)
 {
-    Sink   sink = {0};
+    Sink   sink = SINK_INIT;
     VTerm *vt   = vt_open(&sink, 25, 80);
     if (vt == NULL) {
         test_check(false, "vterm: wide-glyph fixture allocated");
@@ -242,7 +247,7 @@ test_putglyph_reports_double_width(void)
 static void
 test_csi_erase_and_cursor(void)
 {
-    Sink   sink = {0};
+    Sink   sink = SINK_INIT;
     VTerm *vt   = vt_open(&sink, 25, 80);
     if (vt == NULL) {
         test_check(false, "vterm: CSI fixture allocated");
@@ -266,7 +271,7 @@ test_csi_erase_and_cursor(void)
 static void
 test_sgr_sets_indexed_foreground(void)
 {
-    Sink   sink = {0};
+    Sink   sink = SINK_INIT;
     VTerm *vt   = vt_open(&sink, 25, 80);
     if (vt == NULL) {
         test_check(false, "vterm: SGR fixture allocated");
@@ -288,7 +293,7 @@ test_sgr_sets_indexed_foreground(void)
 static void
 test_altscreen_is_a_termprop(void)
 {
-    Sink   sink = {0};
+    Sink   sink = SINK_INIT;
     VTerm *vt   = vt_open(&sink, 25, 80);
     if (vt == NULL) {
         test_check(false, "vterm: altscreen fixture allocated");
@@ -323,7 +328,7 @@ test_altscreen_is_a_termprop(void)
 static void
 test_scosc_scorc_saves_and_restores_cursor(void)
 {
-    Sink   sink = {0};
+    Sink   sink = SINK_INIT;
     VTerm *vt   = vt_open(&sink, 25, 80);
     if (vt == NULL) {
         test_check(false, "vterm: SCOSC/SCORC fixture allocated");
@@ -349,7 +354,7 @@ test_scosc_scorc_saves_and_restores_cursor(void)
 static void
 test_scosc_under_leftright_margin_is_decslrm(void)
 {
-    Sink   sink = {0};
+    Sink   sink = SINK_INIT;
     VTerm *vt   = vt_open(&sink, 25, 80);
     if (vt == NULL) {
         test_check(false, "vterm: DECSLRM fixture allocated");
@@ -401,7 +406,7 @@ decscusr_reply(VTerm *vt, char *buf, size_t size)
 static void
 test_decscusr_query_before_reset(void)
 {
-    Sink   sink = {0};
+    Sink   sink = SINK_INIT;
     VTerm *vt   = vt_open_ex(&sink, 25, 80, false);
     if (vt == NULL) {
         test_check(false, "vterm: DECSCUSR pre-reset fixture allocated");
@@ -425,7 +430,7 @@ test_decscusr_query_before_reset(void)
 static void
 test_decscusr_query_after_reset(void)
 {
-    Sink   sink = {0};
+    Sink   sink = SINK_INIT;
     VTerm *vt   = vt_open(&sink, 25, 80);
     if (vt == NULL) {
         test_check(false, "vterm: DECSCUSR post-reset fixture allocated");
@@ -446,7 +451,7 @@ test_decscusr_query_after_reset(void)
 static void
 test_decscusr_query_tracks_shape(void)
 {
-    Sink   sink = {0};
+    Sink   sink = SINK_INIT;
     VTerm *vt   = vt_open(&sink, 25, 80);
     if (vt == NULL) {
         test_check(false, "vterm: DECSCUSR shape fixture allocated");
@@ -473,7 +478,7 @@ test_decscusr_query_tracks_shape(void)
 static void
 test_declined_scrollrect_decomposes_to_erase(void)
 {
-    Sink   sink = {0};
+    Sink   sink = SINK_INIT;
     VTerm *vt   = vt_open(&sink, 4, 10);
     if (vt == NULL) {
         test_check(false, "vterm: scroll fixture allocated");

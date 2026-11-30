@@ -110,6 +110,7 @@
 #include <axl/axl-console-tee.h>
 #include <axl/axl-console-term.h>
 #include <axl/axl-console-screen.h>
+#include <axl/axl-console-share.h>
 #include <axl/axl-mem-phys.h>
 #include <axl/axl-mem-region.h>
 #include <axl/axl-watchdog.h>

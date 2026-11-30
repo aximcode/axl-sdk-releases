@@ -13,6 +13,8 @@
 #include <axl/axl-wait.h>
 
 #include <axl/axl-str.h>   /* axl_strstr */
+#include <axl/axl-time.h>  /* axl_time_get_ms */
+#include <uefi/axl-uefi.h> /* a firmware timer that cancels from outside the wait */
 
 #include "axl-backend.h"   /* axl_backend_event_{create,close} — the
                               double-close guard has no public call site */
@@ -550,7 +552,8 @@ test_cancellable_new_and_free(void)
 /* Claiming the break changes nothing until a break arrives: NULL-safe, a
    wait on the token still times out, and the token is not cancelled by the
    claim itself. A cancel still ends a wait at once. (A real Ctrl-C into a
-   driver's wait is test-sshd-start-qemu.sh's: the unit runner cannot type.) */
+   driver's wait is test-sshd-start-nolease-qemu.sh's: the unit runner cannot
+   type.) */
 static void
 test_cancellable_on_break(void)
 {
@@ -704,6 +707,60 @@ test_event_wait_precancelled(void)
     axl_event_free(e);
 }
 
+/* A cancel from OUTSIDE the wait: a firmware timer whose notify cancels, so
+   it lands while axl_wait_ms blocks in its own loop. */
+static VOID EFIAPI
+wait_cancel_notify(
+    EFI_EVENT  event,
+    VOID      *ctx)
+{
+    (void)event;
+    axl_cancellable_cancel((AxlCancellable *)ctx);
+}
+
+/* wait_ms_cancelled_at_300 MS: axl_wait_ms(MS) cancelled 300 ms in; true when
+   it was still waiting then (AXL_CANCELLED, after at least 250 ms). */
+static bool
+wait_ms_cancelled_at_300(
+    uint64_t ms)
+{
+    AxlCancellable *x = axl_cancellable_new();
+    EFI_EVENT       t = NULL;
+    bool            ok = false;
+
+    if (x != NULL && !EFI_ERROR(gBS->CreateEvent(EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK,
+                                                 wait_cancel_notify, x, &t))
+        && !EFI_ERROR(gBS->SetTimer(t, TimerRelative, 3000000))) {   /* 300 ms */
+        uint64_t  t0 = axl_time_get_ms();
+        AxlStatus rc = axl_wait_ms(x, ms);
+        uint64_t  dt = axl_time_get_ms() - t0;
+        ok = rc == AXL_CANCELLED && dt >= 250;
+    }
+    if (t != NULL) {
+        gBS->SetTimer(t, TimerCancel, 0);
+        gBS->CloseEvent(t);
+    }
+    axl_cancellable_free(x);
+    return ok;
+}
+
+/* A wait of 2^32 ms or more must not wrap: the timer the wait arms takes a
+   32-bit count, and 2^32 + 50 ms once became a 50 ms wait (and 2^32 exactly
+   a 0 ms one, which never fires). Each must still be waiting when a cancel
+   lands 300 ms in. So must the longest wait there is, whose microseconds
+   once overflowed 64 bits. */
+static void
+test_wait_ms_beyond_32bit(void)
+{
+    test_check(wait_ms_cancelled_at_300((1ull << 32) + 50),
+               "wait_ms: 2^32 + 50 ms is still waiting at 300 ms (it once wrapped to 50 ms)");
+    /* ms x 1000 wraps to 384 us for this one: the clamp is what keeps it
+       waiting. */
+    test_check(wait_ms_cancelled_at_300(18446744073709552ull),
+               "wait_ms: 18446744073709552 ms is still waiting at 300 ms (its microseconds "
+               "do not wrap to 384)");
+}
+
 static void
 test_wait_ms_precancelled(void)
 {
@@ -837,6 +894,7 @@ test_event_main(
     /* Integration */
     test_event_wait_precancelled();
     test_wait_ms_precancelled();
+    test_wait_ms_beyond_32bit();
     test_wait_for_flag_precancelled();
     test_wait_for_with_tick_mid_cancel();
 

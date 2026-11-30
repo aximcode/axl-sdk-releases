@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=10 local-only=0 builds=hello,shell-launcher guest=none
+# test-meta: arch=x64 needs= est=30 local-only=0 builds=hello,shell-launcher guest=none
 # guest=none: the boot is the subject: the AXL Shell launcher's -delay 0
 #   boot.
 # test-shell-launcher-qemu.sh — regression guard for the AXL shell launcher
@@ -24,6 +24,8 @@
 # Opts out of the unit ratchet (TEST_SKIP_RATCHET=1) — integration test.
 #
 # Usage: ./test/integration/test-shell-launcher-qemu.sh [--arch X64]
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -euo pipefail
 
@@ -60,7 +62,7 @@ nsh="$(mktemp)"
 stdout="$(mktemp)"   # non-raw filtered output (what integration tests grep)
 raw="$(mktemp)"      # full ANSI-stripped transcript (--serial-log)
 stdout2="$(mktemp)"  # the AXL_SHELL_OPTIONS boot's output
-trap 'rm -f "$nsh" "$stdout" "$raw" "$stdout2"' EXIT
+axl_trap_exit 'rm -f "$nsh" "$stdout" "$raw" "$stdout2"'
 
 # A marker proving startup.nsh ran (run-qemu appends `reset -s`), and the
 # Shell's nesting mode, which AXL_SHELL_OPTIONS=-nonest must change.
@@ -123,6 +125,30 @@ if (( rc7 == 0 )) || ! grep -q "needs the Shell launcher" <<< "$out7" \
    || grep -q "NONEST=" <<< "$out7"; then
     echo "  MISS: AXL_SHELL_OPTIONS with AXL_SHELL_LAUNCHER=0 did not refuse (rc=$rc7)"
     tail -3 <<< "$out7" | sed 's/^/    /'
+    fail=1
+fi
+
+# 8. A test run DIRECTLY (common-test.sh, AXL_SHELL_LAUNCHER unset -- not
+#    through run-integration.sh, which sets it) boots through the launcher
+#    too: its serial log has no startup countdown. The control, the launcher
+#    switched off, must show the countdown, or the check could not see one.
+countdown() {   # countdown LAUNCHER-VALUE|unset -> the count of countdown lines
+    local log; log=$(mktemp -t axl-launch-direct.XXXXXX)
+    if [[ "$1" == unset ]]; then
+        env -u AXL_SHELL_LAUNCHER AXL_IT_POOL=0 TEST_KEEP_LOG="$log" \
+            timeout 120s "$SCRIPT_DIR/test-cxx-noeh-qemu.sh" --arch "$TEST_ARCH" > /dev/null 2>&1 || true
+    else
+        AXL_SHELL_LAUNCHER="$1" AXL_IT_POOL=0 TEST_KEEP_LOG="$log" \
+            timeout 120s "$SCRIPT_DIR/test-cxx-noeh-qemu.sh" --arch "$TEST_ARCH" > /dev/null 2>&1 || true
+    fi
+    if [[ ! -s "$log" ]]; then echo "no-log"; rm -f "$log"; return; fi
+    grep -ac 'in [0-9] seconds to skip' "$log" || true
+    rm -f "$log"
+}
+c_unset=$(countdown unset)
+c_off=$(countdown 0)
+if [[ "$c_unset" != 0 || "$c_off" == 0 || "$c_off" == no-log ]]; then
+    echo "  MISS: a direct test run's countdown lines: launcher unset $c_unset (want 0), off $c_off (want >0)"
     fail=1
 fi
 

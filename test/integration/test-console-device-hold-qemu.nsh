@@ -8,13 +8,13 @@ echo %T%-arm-break
 loop.nsh
 echo %T%-after-loop
 echo %T%-ping
-stall 300000
+sleep.efi 0.3
 echo %T%-arm-busy
 busy.nsh
 echo %T%-after-busy
 echo %T%-ping
-stall 300000
+sleep.efi 0.3
 echo %T%-release
-stall 500000
+sleep.efi 0.5
 probe.efi
 echo %T%-end

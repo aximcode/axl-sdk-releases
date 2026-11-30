@@ -937,15 +937,16 @@ Since 2026-11-09 (later that day) the key also reads, without being told:
   five typical tests, idle host) -- the extra is mostly hashing the products
   and one `axl-build.sh --print-prefix`.
 - **The pool service's code**, for a POOLED run. The guests come from the
-  long-lived `axlpool` service, which may run other code than the tree's
-  `test/pool/` (an older start; the main checkout's copy while the key hashes
-  a worktree's). The service reports a CODE IDENTITY in `hello` (a digest of
-  the pool code it loaded at start); the CTest registration asks it ONCE per
+  long-lived pool service (axlvmpool since the P7 cutover; the Python
+  `axlpool` before it), which may run other code than the tree's (an older
+  start; another checkout's copy while the key hashes a worktree's). The
+  service reports a CODE IDENTITY in `hello` (a digest of the pool code it
+  loaded at start); the CTest registration asks it ONCE per
   run and hands it to every pooled guest= test as `AXL_POOL_CODE_ID`, which
   the key holds. No answer (no service, or one older than the identity) is no
   pooled key: the test runs. A service restarted with other code mid-run
   cannot let a key name code a test did not run on: every lease passes
-  `axlpool run --expect-code`, and a service whose identity differs is a pool
+  `axlvmpool lease --expect-code`, and a service whose identity differs is a pool
   MISS, so the test boots and commits a BOOTED key. (A test SKIPPED before the
   restart was decided by the identity the run started with; the next run asks
   again.) `docs/AXL-Test-Guest-Pool-Design.md` §6.10.
@@ -1217,6 +1218,11 @@ and `arch=x64` is how the runner is told to run it once.
 `test-console-readline-qemu.sh`, which already printed `PASS (AARCH64)`. So the
 arch support was there and only the `test-meta` line said otherwise. All three
 are now `arch=both`; aa64 selects 71 tests where it selected 68.
+*(Correction, 2026-11-14: `test-yield-ctrlc.sh` ignored `--arch`, so its
+"aa64" pass built and booted X64 -- it never ran aa64 until it learned the
+argument that day, when it did pass there, booted and pooled. A pass
+printed by a test is evidence of the arch it RAN, which nothing here
+checked.)*
 
 That is a sample of 3, and it is evidence about the sample and not a claim
 about the remaining 18. It does establish the category though: **some of this
@@ -2081,7 +2087,8 @@ implemented:
 and `run-integration.sh`; not verify, below) dropped `--test-load` and
 treats `-j` as a CPU budget: each test holds the slots its test-meta `cpu=`
 names (CTest's `PROCESSORS`, default 1), and the default budget is
-`suite_cpu_slots`, `nproc + 4` (`test/integration/lib/discover.sh`).
+`suite_cpu_slots`, `nproc + 4` (`test/integration/lib/discover.sh`; `nproc*2`
+since 2026-11-13, §15.3's end).
 Ordering uses ctest's own measured averages, kept across CI's fresh
 checkouts.
 
@@ -2109,7 +2116,7 @@ the test's tree. `cpu = ceil(ratio - 0.25)`: a quarter of a CPU is noise.
 
 | test | CPU/wall | cpu= |
 |---|---|---|
-| test-cmake-ccache | 4.77-4.90 | 5 |
+| test-cmake-ccache | 4.77-4.90 (3.37 solo by `/usr/bin/time`, 2026-11-13: the wrong direction for a solo run, so one method is off -- unresolved, cpu= unchanged) | 5 |
 | test-standard-guest | 3.28 | 4 |
 | test-host-deps-minimal | 1.88 (containers) | 2 |
 | test-http-rebind-storm-qemu | 1.86 | 2 |
@@ -2142,9 +2149,9 @@ times), so read the differences, not the absolute times:
 
 `-j20` was 10% faster than `-j16` but each test ran 13% slower (work
 7,687 s against 6,773 s): the box was saturated, and with no load gate a
-timing-sensitive test has only its own margin. `nproc + 4` keeps the worker
+timing-sensitive test has only its own margin. `nproc + 4` kept the worker
 count the suite's timings were validated at (`-j16`) while removing the
-gate's idle time. The retries were the suite's known flakes, at every
+gate's idle time (until 2026-11-13: `nproc*2`, below). The retries were the suite's known flakes, at every
 `-j`: concurrent ninja runs on one tree (`test-9p-server-qemu`,
 `test-sshd-lifecycle-qemu` "sshd.efi was not built"), and the
 Ctrl-C-within-3 s check in `test-sshd-qemu`.
@@ -2164,6 +2171,25 @@ host it passed at `-j12`, `-j16` and `-j20`. The 17% more work under the
 new flags is the same contention made visible: the old gate kept the suite
 off a busy box by running it at half width, which is exactly the
 behaviour that made CI's time depend on its neighbours.
+
+**nproc*2 since 2026-11-13** (Mike's decision on this measurement). The
+same sweep re-run uncached on the full suite once most guests were pooled
+(12 CPUs, the pool serving, a quiet host):
+
+| `-j` | wall | work | failed |
+|---|---|---|---|
+| 16 | 563 s, 634 s | 7,393 s, 8,444 s | 0 (one UNJUDGED net-latency attempt, passed on retry) |
+| 20 | 566 s | 9,728 s | 2: `test-tar-qemu` and `test-tar-fat-qemu`, each killed by its per-test timeout at load 34 |
+| 24 | 439 s, 447 s | 8,816 s, 8,898 s | 0 |
+
+-22% and -30% wall at `-j24` (paired runs; -26% on the means). Pooled guests cost the host far less than the
+booted guests of the 11-07 sweep, which is what moved the knee. The `-j20`
+run's timeouts are NOT that margin hazard, and are open: the two tar tests
+take ~8 s, so a per-test timeout means a stall under load, not proportional
+slowdown -- being looked at before it is read as evidence either way. A
+timing test that starts failing at `-j24` is the signal to look at the budget
+first. On a box with fewer than 4 CPUs nproc*2 is SMALLER than nproc+4 (2
+CPUs: 4 slots, not 6), and a cpu=4 test then holds the whole budget.
 
 ### 15.4 Ordering: the measured times outlive the checkout
 

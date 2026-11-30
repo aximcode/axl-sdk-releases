@@ -12,6 +12,20 @@
 #       EMBEDS ${CMAKE_CURRENT_BINARY_DIR}/myDxe.efi=my_driver
 #   )                                           # → my-launcher.efi (with .incbin'd blob)
 #
+#   axl_add_library(mylib a.c b.c               # → libmylib.a, each source compiled once
+#       INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/include)   # public: reaches its users
+#   axl_add_app(tool tool.c LIBRARIES mylib)    # links only the members it uses
+#   axl_add_driver(myDxe2 d.c LIBRARIES mylib)  # drivers link libraries too
+#
+# Flag channels, on every image: OPTIONS reaches the compile AND the link;
+# COMPILE_OPTIONS and INCLUDES only the compile; LINK_OPTIONS only the link.
+# axl_add_library takes INCLUDES, COMPILE_OPTIONS and ALLOW_UEFI.
+#
+# LIBRARIES entries are axl_add_library() names, or paths ending in .a (a
+# relative one is in the binary dir; add_dependencies() it on whatever builds
+# it). Archives are linked in the order given, outside axl-cc's own library
+# group: list a library before the libraries it uses.
+#
 # Also works via explicit include:
 #   include(/usr/lib/cmake/axl/axl-config.cmake)
 #   axl_add_app(myapp myapp.c)
@@ -115,12 +129,137 @@ else()
     set(AXL_C_COMPILER   "@AXL_X64_GCC@")
 endif()
 
+# Internal helper: one `axl-cc -c` per source, each with a depfile, so the
+# generator rebuilds exactly the objects a changed header reaches. Shared by
+# images (_axl_build_efi) and libraries (axl_add_library): one copy of the
+# compile rule, the depfile handling and the policy below.
+#
+# _axl_compile_objects(OUT_VAR TARGET TYPE SOURCES <abs paths...> ARGS <flags...>)
+#   OUT_VAR  receives the object paths, in source order
+#   ARGS     axl-cc arguments for every compile; may hold generator
+#            expressions that expand to lists (a library's INCLUDES)
+function(_axl_compile_objects OUT_VAR TARGET TYPE)
+    cmake_parse_arguments(_C "" "" "SOURCES;ARGS" ${ARGN})
+    # PLAIN gcc -MD, not an axl-cc-specific flag. There was a `--depfile`
+    # option that post-processed the .d to make every path absolute, invented
+    # because a RELATIVE source made gcc emit compile-cwd-relative
+    # prerequisites that CMake resolved against the wrong directory. This
+    # function passes ABSOLUTE sources, so gcc's own output is already absolute
+    # and the workaround has nothing left to do.
+    #
+    # -MD and NOT -MMD, which is what --depfile used internally and is why this
+    # is not merely a rename: -MMD omits SYSTEM headers, the SDK arrives via
+    # -isystem, so editing an SDK header did NOT rebuild a consumer's object.
+    # Caught by the tracking assertions in test-cmake-package.sh.
+    #
+    # And NO -MP. Its phony header targets are what lets a Makefile survive a
+    # deleted header, but neither generator needs gcc's here: Ninja ignores a
+    # depfile input that has gone, and the Makefile generator writes its own
+    # phony entries into compiler_depend.make. CMake 3.20 also rewrites gcc's
+    # as `header.h::` -- Ninja then rejects the
+    # depfile ("mentions ... as an output") and make stops ("has both : and
+    # :: entries") on the first rebuild after any edit. Found by running the
+    # dependency cases under the floor, 3.20.6; a deleted header is asserted
+    # there under both generators.
+    #
+    # CMP0116 NEW: a depfile's relative paths are read against this
+    # directory's binary dir, the same under Ninja and Makefiles. The 3.20
+    # minimum (checked at the top of this file) is what makes the DEPFILE
+    # available to every generator; before it, a Makefile build tracked no
+    # headers at all. PUSHed: a policy set inside a function otherwise
+    # propagates to the CALLER's scope, and the consumer's own DEPFILE
+    # commands are not this package's to change.
+    cmake_policy(PUSH)
+    cmake_policy(SET CMP0116 NEW)
+
+    set(_OBJS "")
+    set(_I 0)
+    foreach(SRC ${_C_SOURCES})
+        get_filename_component(_BASE "${SRC}" NAME_WE)
+        set(_OBJ "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}.${_I}.${_BASE}.o")
+        set(_DEP "${_OBJ}.d")
+        add_custom_command(
+            OUTPUT ${_OBJ}
+            COMMAND ${AXL_CC}
+                    --arch ${AXL_ARCH}
+                    --type ${TYPE}
+                    ${_C_ARGS}
+                    -MD -MF ${_DEP}
+                    -c ${SRC}
+                    -o ${_OBJ}
+            DEPENDS ${SRC}
+            DEPFILE ${_DEP}
+            COMMENT "axl-cc: ${TARGET}.${_BASE}.o"
+            VERBATIM
+            COMMAND_EXPAND_LISTS
+        )
+        list(APPEND _OBJS "${_OBJ}")
+        math(EXPR _I "${_I} + 1")
+    endforeach()
+    cmake_policy(POP)
+    set(${OUT_VAR} "${_OBJS}" PARENT_SCOPE)
+endfunction()
+
+# Internal helper, deferred to the end of the project by _axl_libraries:
+# refuse a LIBRARIES entry that is not an axl_add_library() target, by name.
+function(_axl_check_library IMAGE LIB)
+    if(TARGET "${LIB}")
+        get_target_property(_ARC "${LIB}" AXL_ARCHIVE)
+    else()
+        set(_ARC "")
+    endif()
+    if(NOT _ARC)
+        message(FATAL_ERROR
+            "axl: ${IMAGE} links ${LIB} (LIBRARIES), which is not an axl_add_library() target")
+    endif()
+endfunction()
+
+# Internal helper: what LIBRARIES contributes to an image. Each entry is the
+# name of an axl_add_library() target -- whose archive and INCLUDES reach the
+# image through generator expressions, so the library may be declared before
+# or after the images that use it -- or a path to an archive (an entry ending
+# in .a; a relative one is in the binary dir, like EMBEDS).
+#
+# _axl_libraries(TARGET LIBRARIES... ) sets, in the caller's scope:
+#   _LIB_INCLUDES  compile arguments (-I per library include dir)
+#   _LIB_ARCHIVES  link inputs, in LIBRARIES order
+function(_axl_libraries TARGET)
+    set(_INC "")
+    set(_ARC "")
+    foreach(L ${ARGN})
+        if(L MATCHES "\\.a$")
+            if(NOT IS_ABSOLUTE "${L}")
+                set(L "${CMAKE_CURRENT_BINARY_DIR}/${L}")
+            endif()
+            list(APPEND _ARC "${L}")
+        else()
+            set(_P "$<TARGET_PROPERTY:${L},AXL_INCLUDES>")
+            list(APPEND _INC "$<$<BOOL:${_P}>:-I$<JOIN:${_P},$<SEMICOLON>-I>>")
+            list(APPEND _ARC "$<TARGET_PROPERTY:${L},AXL_ARCHIVE>")
+            add_dependencies(${TARGET} ${L})
+            # Checked once the whole project is read, so the library may be
+            # declared after this image or in another directory. Without the
+            # check, a name that is not an axl_add_library() target -- an
+            # image, an ordinary add_library, a typo -- would expand to no
+            # archive at all, and the link would fail later on undefined
+            # references that never name the cause.
+            # A deferred call's arguments are expanded when it RUNS, so the
+            # names are baked in here as bracket arguments.
+            cmake_language(EVAL CODE
+                "cmake_language(DEFER DIRECTORY [==[${CMAKE_SOURCE_DIR}]==] CALL _axl_check_library [==[${TARGET}]==] [==[${L}]==])")
+        endif()
+    endforeach()
+    set(_LIB_INCLUDES "${_INC}" PARENT_SCOPE)
+    set(_LIB_ARCHIVES "${_ARC}" PARENT_SCOPE)
+endfunction()
+
 # Internal helper: build a TARGET.efi from C sources, optional embedded
 # blobs, and a chosen image type (app / driver). Most consumers reach
 # this via axl_add_app or axl_add_driver — call _axl_build_efi directly
 # only if you need behavior neither wrapper exposes.
 function(_axl_build_efi TARGET TYPE)
-    cmake_parse_arguments(_AXL "HOSTED;ALLOW_UEFI;COMPRESS" "" "SOURCES;EMBEDS;OPTIONS" ${ARGN})
+    cmake_parse_arguments(_AXL "HOSTED;ALLOW_UEFI;COMPRESS" ""
+        "SOURCES;EMBEDS;OPTIONS;COMPILE_OPTIONS;LINK_OPTIONS;INCLUDES;LIBRARIES" ${ARGN})
 
     # THIS FUNCTION CALLS axl-cc. It used to re-implement it -- its own compile
     # line per source, its own ld, its own objcopy, its own pe-set-debug, ~200
@@ -196,6 +335,17 @@ function(_axl_build_efi TARGET TYPE)
 
     set(_EFI_FILE "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}.efi")
 
+    # THE FLAG CHANNELS. OPTIONS reaches the compile AND the link (see the
+    # link call); COMPILE_OPTIONS and INCLUDES only the compile; LINK_OPTIONS
+    # only the link. A flag that means something to one step only belongs in
+    # that step's channel: axl-cc refuses an archive on a compile line, so a
+    # library could never have travelled through OPTIONS at all.
+    set(_COMPILE_FLAGS ${_AXL_OPTIONS} ${_AXL_COMPILE_OPTIONS})
+    foreach(_D ${_AXL_INCLUDES})
+        get_filename_component(_A "${_D}" ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+        list(APPEND _COMPILE_FLAGS "-I${_A}")
+    endforeach()
+
     # COMPRESS: the image is written packed when that pays (axl-cc
     # --compress; axl-efi-pack decides), and the linked image is kept beside
     # it as ${TARGET}.raw.efi. LINK step only -- it means nothing to a compile.
@@ -225,76 +375,24 @@ function(_axl_build_efi TARGET TYPE)
     # noise, and forgetting to would be a silent defect. This is that design
     # paying off.
     #
-    # OPTIONS is forwarded to the link anyway, and the reason is at that call
-    # site: it is the only flag channel this package offers, so it legitimately
-    # carries link-side entries (-Wl,-Map=..., --minimal-runtime). Compile-only
-    # entries are inert there. An earlier version of this paragraph said the
-    # link "deliberately gets no OPTIONS", which described the code before that
-    # fix and shipped to consumers inside axl-config.cmake.
-    # PLAIN gcc -MD, not an axl-cc-specific flag. There was a `--depfile`
-    # option that post-processed the .d to make every path absolute, invented
-    # because a RELATIVE source made gcc emit compile-cwd-relative
-    # prerequisites that CMake resolved against the wrong directory. This
-    # function passes ABSOLUTE sources, so gcc's own output is already absolute
-    # and the workaround has nothing left to do.
-    #
-    # -MD and NOT -MMD, which is what --depfile used internally and is why this
-    # is not merely a rename: -MMD omits SYSTEM headers, the SDK arrives via
-    # -isystem, so editing an SDK header did NOT rebuild a consumer's object.
-    # Caught by the tracking assertions in test-cmake-package.sh.
-    #
-    # And NO -MP. Its phony header targets are what lets a Makefile survive a
-    # deleted header, but neither generator needs gcc's here: Ninja ignores a
-    # depfile input that has gone, and the Makefile generator writes its own
-    # phony entries into compiler_depend.make. CMake 3.20 also rewrites gcc's
-    # as `header.h::` -- Ninja then rejects the
-    # depfile ("mentions ... as an output") and make stops ("has both : and
-    # :: entries") on the first rebuild after any edit. Found by running the
-    # dependency cases under the floor, 3.20.6; a deleted header is asserted
-    # there under both generators.
-    #
-    # CMP0116 NEW: a depfile's relative paths are read against this
-    # directory's binary dir, the same under Ninja and Makefiles. The 3.20
-    # minimum (checked at the top of this file) is what makes the DEPFILE
-    # available to every generator; before it, a Makefile build tracked no
-    # headers at all. PUSHed: a policy set inside a function otherwise
-    # propagates to the CALLER's scope, and the consumer's own DEPFILE
-    # commands are not this package's to change.
-    cmake_policy(PUSH)
-    cmake_policy(SET CMP0116 NEW)
+    # OPTIONS is forwarded to the link anyway, for a consumer who has one
+    # list of flags for both steps; COMPILE_OPTIONS, INCLUDES and
+    # LINK_OPTIONS are the channels that reach one step only.
+    add_custom_target(${TARGET} ALL DEPENDS ${_EFI_FILE})
+    _axl_libraries(${TARGET} ${_AXL_LIBRARIES})
+    _axl_compile_objects(_OBJS ${TARGET} ${TYPE}
+        SOURCES ${_SRC_ABS}
+        ARGS    ${_AXL_CC_ARGS} ${_COMPILE_FLAGS} ${_LIB_INCLUDES})
 
-    set(_OBJS "")
-    set(_I 0)
-    foreach(SRC ${_SRC_ABS})
-        get_filename_component(_BASE "${SRC}" NAME_WE)
-        set(_OBJ "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}.${_I}.${_BASE}.o")
-        set(_DEP "${_OBJ}.d")
-        add_custom_command(
-            OUTPUT ${_OBJ}
-            COMMAND ${AXL_CC}
-                    --arch ${AXL_ARCH}
-                    --type ${TYPE}
-                    ${_AXL_CC_ARGS}
-                    ${_AXL_OPTIONS}
-                    -MD -MF ${_DEP}
-                    -c ${SRC}
-                    -o ${_OBJ}
-            DEPENDS ${SRC}
-            DEPFILE ${_DEP}
-            COMMENT "axl-cc: ${TARGET}.${_BASE}.o"
-            VERBATIM
-        )
-        list(APPEND _OBJS "${_OBJ}")
-        math(EXPR _I "${_I} + 1")
-    endforeach()
-    cmake_policy(POP)
-
-    # OPTIONS reaches the LINK as well as the compile. It is the only flag
-    # channel this package offers, and a consumer's OPTIONS legitimately holds
-    # link-side ones -- `-Wl,-Map=...`, `-Xlinker`, `--entry`,
-    # `--minimal-runtime`. Compile-only entries (`-O2`, `-D...`) are inert
-    # here, which is the cheap direction to be wrong in; dropping the link-side
-    # ones was silent, which is not.
+    # OPTIONS reaches the LINK as well as the compile: it predates the
+    # one-step channels, and a consumer's OPTIONS legitimately holds link-side
+    # entries (`-Wl,-Map=...`, `--minimal-runtime`) -- dropping those would be
+    # silent. LINK_OPTIONS is the link-only channel.
+    #
+    # LIBRARIES' archives go AFTER the image's own objects and before
+    # libaxl.a, which axl-cc appends: ld resolves an archive against what is
+    # undefined when it reaches it, so this order is what pulls exactly the
+    # members the image uses, and nothing more.
     add_custom_command(
         OUTPUT ${_EFI_FILE}
         COMMAND ${AXL_CC}
@@ -303,15 +401,16 @@ function(_axl_build_efi TARGET TYPE)
                 ${_AXL_CC_ARGS}
                 ${_LINK_ARGS}
                 ${_AXL_OPTIONS}
+                ${_AXL_LINK_OPTIONS}
                 ${_OBJS}
+                ${_LIB_ARCHIVES}
                 -o ${_EFI_FILE}
         ${_LINK_BYPRODUCTS}
-        DEPENDS ${_OBJS} ${_EMBED_DEPS}
+        DEPENDS ${_OBJS} ${_EMBED_DEPS} ${_LIB_ARCHIVES}
         COMMENT "axl-cc: ${TARGET}.efi"
         VERBATIM
+        COMMAND_EXPAND_LISTS
     )
-
-    add_custom_target(${TARGET} ALL DEPENDS ${_EFI_FILE})
 endfunction()
 
 # Public: build an application image (subsystem APPLICATION, main()).
@@ -326,14 +425,19 @@ endfunction()
 # wrapped in a .incbin sidecar and linked into the app; consumer code
 # reaches it via <axl/axl-embed.h>'s AXL_EMBED_DECLARE / DATA / SIZE.
 function(axl_add_app TARGET)
-    # OPTIONS: extra flags forwarded verbatim to axl-cc, e.g.
+    # OPTIONS: extra flags forwarded verbatim to axl-cc's compile AND link,
+    # e.g.
     #   axl_add_app(app app.cpp OPTIONS -fexceptions -O2)
+    # COMPILE_OPTIONS / INCLUDES reach the compile only, LINK_OPTIONS the link
+    # only, and LIBRARIES names axl_add_library() targets (or .a paths) to
+    # link -- see axl_add_library.
     # target_compile_options() CANNOT be used on these targets -- axl_add_app
     # produces a custom target, so CMake rejects it with "non-compilable target
     # type". Until OPTIONS existed there was no way to pass a compile flag
     # through this package AT ALL, which is how -fexceptions was unreachable
     # here long after axl-c++ supported it.
-    cmake_parse_arguments(_AXL_ADD "HOSTED;ALLOW_UEFI;COMPRESS" "" "EMBEDS;OPTIONS" ${ARGN})
+    cmake_parse_arguments(_AXL_ADD "HOSTED;ALLOW_UEFI;COMPRESS" ""
+        "EMBEDS;OPTIONS;COMPILE_OPTIONS;LINK_OPTIONS;INCLUDES;LIBRARIES" ${ARGN})
     # Forwarded explicitly: cmake_parse_arguments STRIPS a recognised option
     # from UNPARSED_ARGUMENTS, so without this the flag silently does nothing.
     if(_AXL_ADD_HOSTED)
@@ -352,9 +456,13 @@ function(axl_add_app TARGET)
         set(_COMPRESS_ARG "")
     endif()
     _axl_build_efi(${TARGET} "app" ${_HOSTED_ARG} ${_UEFI_ARG} ${_COMPRESS_ARG}
-        SOURCES ${_AXL_ADD_UNPARSED_ARGUMENTS}
-        EMBEDS  ${_AXL_ADD_EMBEDS}
-        OPTIONS ${_AXL_ADD_OPTIONS}
+        SOURCES         ${_AXL_ADD_UNPARSED_ARGUMENTS}
+        EMBEDS          ${_AXL_ADD_EMBEDS}
+        OPTIONS         ${_AXL_ADD_OPTIONS}
+        COMPILE_OPTIONS ${_AXL_ADD_COMPILE_OPTIONS}
+        LINK_OPTIONS    ${_AXL_ADD_LINK_OPTIONS}
+        INCLUDES        ${_AXL_ADD_INCLUDES}
+        LIBRARIES       ${_AXL_ADD_LIBRARIES}
     )
     # Re-export the .efi path so a launcher can EMBED it without
     # re-deriving the path.
@@ -376,7 +484,8 @@ function(axl_add_driver TARGET)
     # TYPE. Unregistered, cmake_parse_arguments would leave it in
     # UNPARSED_ARGUMENTS, where it becomes a SOURCE named "ALLOW_UEFI" and the
     # build fails with "no such file" instead of "you do not need it".
-    cmake_parse_arguments(_AXL_DRV "HOSTED;ALLOW_UEFI;COMPRESS" "" "OPTIONS" ${ARGN})
+    cmake_parse_arguments(_AXL_DRV "HOSTED;ALLOW_UEFI;COMPRESS" ""
+        "OPTIONS;COMPILE_OPTIONS;LINK_OPTIONS;INCLUDES;LIBRARIES" ${ARGN})
     if(_AXL_DRV_HOSTED)
         set(_HOSTED_ARG HOSTED)
     else()
@@ -388,8 +497,81 @@ function(axl_add_driver TARGET)
         set(_COMPRESS_ARG "")
     endif()
     _axl_build_efi(${TARGET} "driver" ${_HOSTED_ARG} ${_COMPRESS_ARG}
-        SOURCES ${_AXL_DRV_UNPARSED_ARGUMENTS}
-        OPTIONS ${_AXL_DRV_OPTIONS})
+        SOURCES         ${_AXL_DRV_UNPARSED_ARGUMENTS}
+        OPTIONS         ${_AXL_DRV_OPTIONS}
+        COMPILE_OPTIONS ${_AXL_DRV_COMPILE_OPTIONS}
+        LINK_OPTIONS    ${_AXL_DRV_LINK_OPTIONS}
+        INCLUDES        ${_AXL_DRV_INCLUDES}
+        LIBRARIES       ${_AXL_DRV_LIBRARIES})
     set(${TARGET}_EFI_PATH "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}.efi"
         PARENT_SCOPE)
+endfunction()
+
+# Public: build a static library that images link.
+#
+#   axl_add_library(mylib a.c b.c
+#       INCLUDES        ${CMAKE_CURRENT_SOURCE_DIR}/include   # its public headers
+#       COMPILE_OPTIONS -O2)                                  # its own compile flags
+#   axl_add_app(tool tool.c LIBRARIES mylib)                  # gets mylib's INCLUDES
+#   axl_add_driver(mydrv drv.c LIBRARIES mylib)
+#
+# Each source is compiled once (one `axl-cc -c` per source, with a depfile,
+# exactly as an image's are) and archived into lib<name>.a with `axl-cc
+# --archive`, which uses the toolchain's own ar and RECREATES the archive --
+# a source dropped from the list leaves no stale member behind. An image that
+# names the library in LIBRARIES links the archive after its own objects, so
+# ld pulls only the members the image references: a library member no image
+# uses costs that image nothing.
+#
+# INCLUDES are the library's PUBLIC include directories: its own sources are
+# compiled with them, and so is every image that links it, without repeating
+# them (the CMake "usage requirement", carried by hand because these are not
+# compilable targets). The library may be declared before or after the
+# images that use it. COMPILE_OPTIONS are the library's alone.
+#
+# Objects are compiled as for an application (no raw UEFI types); ALLOW_UEFI
+# opts in, as for axl_add_app. A library linked by a driver needs nothing
+# more: an image's type changes only how its own sources are compiled.
+#
+# Sets ${NAME}_ARCHIVE_PATH in the caller's scope, and the target properties
+# AXL_ARCHIVE (that path) and AXL_INCLUDES (the absolute include dirs).
+function(axl_add_library NAME)
+    cmake_parse_arguments(_AXL_LIB "ALLOW_UEFI" "" "INCLUDES;COMPILE_OPTIONS" ${ARGN})
+    if(NOT _AXL_LIB_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "axl: library ${NAME} has no sources")
+    endif()
+
+    set(_SRC_ABS "")
+    foreach(SRC ${_AXL_LIB_UNPARSED_ARGUMENTS})
+        get_filename_component(_A "${SRC}" ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+        list(APPEND _SRC_ABS "${_A}")
+    endforeach()
+    set(_INC_ABS "")
+    set(_FLAGS ${_AXL_LIB_COMPILE_OPTIONS})
+    foreach(_D ${_AXL_LIB_INCLUDES})
+        get_filename_component(_A "${_D}" ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+        list(APPEND _INC_ABS "${_A}")
+        list(APPEND _FLAGS "-I${_A}")
+    endforeach()
+    if(_AXL_LIB_ALLOW_UEFI)
+        list(APPEND _FLAGS --allow-uefi)
+    endif()
+
+    _axl_compile_objects(_OBJS ${NAME} app
+        SOURCES ${_SRC_ABS}
+        ARGS    ${_FLAGS})
+
+    set(_ARCHIVE "${CMAKE_CURRENT_BINARY_DIR}/lib${NAME}.a")
+    add_custom_command(
+        OUTPUT ${_ARCHIVE}
+        COMMAND ${AXL_CC} --arch ${AXL_ARCH} --archive -o ${_ARCHIVE} ${_OBJS}
+        DEPENDS ${_OBJS}
+        COMMENT "axl-cc: lib${NAME}.a"
+        VERBATIM
+    )
+    add_custom_target(${NAME} ALL DEPENDS ${_ARCHIVE})
+    set_target_properties(${NAME} PROPERTIES
+        AXL_ARCHIVE  "${_ARCHIVE}"
+        AXL_INCLUDES "${_INC_ABS}")
+    set(${NAME}_ARCHIVE_PATH "${_ARCHIVE}" PARENT_SCOPE)
 endfunction()

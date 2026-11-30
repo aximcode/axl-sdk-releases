@@ -348,7 +348,8 @@ axl_loop_run(
  * Busy idle sources (axl_loop_add_idle_busy()) extend a tick for up to
  * the loop's driver budget (axl_loop_set_driver_budget_ms()), or for its
  * idle budget (axl_loop_set_driver_idle_budget_ms()) when the tick finds
- * the foreground waiting. Attaching may stall once for 10 ms on x64, to
+ * the foreground waiting. Attaching may stall once for 10 ms on x64 (where
+ * the platform does not state the counter's frequency, see axl-time.h), to
  * calibrate the clock the budgets read before any tick needs it. It
  * also joins EDK2's idle-loop event group, to learn when the foreground
  * is waiting; firmware that refuses or never signals the group only
@@ -454,7 +455,8 @@ axl_loop_detach_driver(
  *
  * **The clock.** If the monotonic clock cannot be read, the tick is not
  * extended, as with a budget of 0. The clock's one-time calibration (a
- * 10 ms stall on x64, the first time a process reads it) is done by this
+ * 10 ms stall on x64 where the platform does not state the counter's
+ * frequency, the first time a process reads it) is done by this
  * call and by axl_loop_attach_driver, so the loop itself never pays it
  * inside a tick; if that calibration failed, ticks never read the clock
  * and are not extended. A failed calibration is not remembered by the
@@ -662,6 +664,15 @@ axl_loop_add_protocol_notify(
  * the loop does NOT close it on removal. Use this to integrate
  * TCP completion tokens, custom protocol events, or any EFI_EVENT
  * into the main loop without polling.
+ *
+ * Remove the source before closing the event. An event closed while still
+ * registered makes the firmware refuse every blocking wait the loop makes;
+ * the loop then finds it, logs the source's id as an error and removes the
+ * source, and the rest of the loop carries on. That is recovery from a
+ * defect, not a way to remove a source: the removed source never fires, so
+ * a wait for it (axl_loop_iterate_until on its event) ends only at its
+ * timeout; and until the loop looks, the closed event's memory may already
+ * belong to a new event, which no check can tell apart.
  *
  * @return source ID for axl_loop_remove_source, or 0 on failure.
  */

@@ -131,8 +131,16 @@ axl_console_tap_install(
  * @brief Restore the original console protocols and free the tap. NULL-safe.
  *
  * Always pair with @ref axl_console_tap_install.
+ *
+ * Refused while the tap is dispatching key notifies -- from inside a
+ * registered key-notify callback (`RegisterKeyNotify` on the tap's ConInEx):
+ * the dispatch is still walking registrations the free would release.
+ * Nothing is changed; call again once the callback has returned.
+ *
+ * @return #AXL_OK (also for NULL); #AXL_BUSY from inside a key-notify callback
+ *     (the tap is untouched); #AXL_INVALID when @p t is not the installed tap.
  */
-void
+int
 axl_console_tap_uninstall(
     AxlConsoleTap *t  ///< tap handle (NULL-safe)
 );

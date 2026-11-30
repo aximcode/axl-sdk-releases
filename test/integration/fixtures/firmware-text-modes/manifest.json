@@ -1,0 +1,13 @@
+{ "format": 2, "release": "text-modes",
+  "images": {
+    "x64": { "arch": "x64", "flavour": "DEBUG",
+      "code": { "path": "x64/code.fd" }, "vars": { "path": "x64/vars.fd" },
+      "measured": { "text_modes": {
+        "serial": { "modes": [[80,25],[80,50],[100,31],[128,40],[160,42],[240,56]], "current": [240,56] },
+        "std-vga": { "modes": [[80,25],[100,31],[128,40],[160,42]], "current": [160,42] },
+        "bochs-display": { "modes": [[80,25],[true,31],[100,31]] } } } },
+    "aa64": { "arch": "aa64", "flavour": "DEBUG",
+      "code": { "path": "aa64/code.fd" }, "vars": { "path": "aa64/vars.fd" },
+      "measured": { "text_modes": {
+        "serial": { "modes": [[80,25],[80,50],[100,31],[128,40],[160,42],[240,56]], "current": [240,56] },
+        "virtio-gpu": { "modes": [[80,25],[100,31],[128,40],[200,50]], "current": [200,50] } } } } } }

@@ -560,7 +560,8 @@ typedef struct {
                          ///<   sidecar's key for its companions, on_driver's
                          ///<   @c driver, and the loaded image's file-path leaf
     const void *image;   ///< the driver image: raw PE/COFF, or packed by
-                         ///<   `axl-efi-pack` (unpacked when loaded)
+                         ///<   `axl-efi-pack` (unpacked when loaded; packed
+                         ///<   requires axl_driver_support_packed())
     size_t      size;    ///< bytes at @c image
 } AxlNetEmbeddedDriver;
 

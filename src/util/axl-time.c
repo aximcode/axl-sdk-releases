@@ -179,9 +179,11 @@ axl_time_get_us(void)
     return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
 }
 
-int
-axl_timer_resolution_begin(
+/* begin and relax: the same checks, the same registry. */
+static int
+timer_request(
     uint32_t              period_us,
+    bool                  relax,
     AxlTimerResolutionId *out_id,
     uint32_t             *out_granted_us
     )
@@ -192,7 +194,27 @@ axl_timer_resolution_begin(
     if (period_us < AXL_TIMER_RESOLUTION_MIN_US) {
         period_us = AXL_TIMER_RESOLUTION_MIN_US;
     }
-    return axl_backend_timer_resolution_begin(period_us, out_id, out_granted_us);
+    return axl_backend_timer_resolution_begin(period_us, relax, out_id, out_granted_us);
+}
+
+int
+axl_timer_resolution_begin(
+    uint32_t              period_us,
+    AxlTimerResolutionId *out_id,
+    uint32_t             *out_granted_us
+    )
+{
+    return timer_request(period_us, false, out_id, out_granted_us);
+}
+
+int
+axl_timer_resolution_relax(
+    uint32_t              period_us,
+    AxlTimerResolutionId *out_id,
+    uint32_t             *out_granted_us
+    )
+{
+    return timer_request(period_us, true, out_id, out_granted_us);
 }
 
 int

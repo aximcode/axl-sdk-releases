@@ -34,7 +34,7 @@ source "$SCRIPT_DIR/common-test.sh"
 set +e
 set -uo pipefail
 
-WORK="$(mktemp -d -t axl-prune.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-prune.XXXXXXXX)"; axl_trap_exit 'axl_rm_tree "$WORK"'
 
 echo "=== axl prune ==="
 echo ""

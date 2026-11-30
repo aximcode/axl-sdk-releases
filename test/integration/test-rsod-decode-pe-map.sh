@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=none needs= est=4 local-only=0
+# test-meta: arch=none needs= est=29 local-only=0
 # test-rsod-decode-pe-map.sh -- rsod-decode.py on the MSVC PE + linker-map path.
 #
 # WHY THIS EXISTS. Everything this tree builds is ELF with DWARF, and every
@@ -46,7 +46,7 @@ set -uo pipefail
 DECODE="$PROJECT_DIR/scripts/rsod-decode.py"
 MAKE_FIXTURE="$SCRIPT_DIR/lib/make-rsod-fixture.py"
 
-WORK="$(mktemp -d -t axl-rsodpe.XXXXXXXX)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d -t axl-rsodpe.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
 
 [[ -f "$DECODE" ]] || { echo "  FAIL: $DECODE missing"; exit 1; }
 command -v objdump >/dev/null || { echo "SKIP: objdump not on PATH"; exit 0; }

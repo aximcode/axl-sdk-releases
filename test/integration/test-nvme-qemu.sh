@@ -14,6 +14,8 @@
 #
 # Usage: ./test/integration/test-nvme-qemu.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,7 +29,7 @@ WORK="$(mktemp -d)"
 LOG="$WORK/serial.log"
 IMG="$WORK/nvme0.img"
 cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 # A backing namespace for the emulated controller (contents irrelevant —
 # the tool only issues admin Identify / Get Log Page, never reads media).

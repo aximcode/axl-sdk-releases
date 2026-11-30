@@ -35,28 +35,33 @@ GEOMETRY_RE = re.compile(rb"\x1b_axl-console-size=(\d+)x(\d+)\x1b\\")
 CONSOLE_GEOMETRY_RE = re.compile(rb"the console is now \d+x\d+")
 PROMPT_RE = re.compile(r"^(?:FS\d+:\\.*|Shell)> $")
 
-# Fixtures staged next to sshd.efi: long.txt scrolls any console; loop.nsh
-# runs until a Ctrl-C; edit.txt is copied (never edited) by the edit case.
+# Fixtures staged next to sshd.efi: long.txt scrolls any console; pages.txt
+# pages at least three times under -b on any console (200 lines; the largest
+# mode is 240x56); loop.nsh runs until a Ctrl-C; edit.txt is copied (never
+# edited) by the edit case.
 FIXTURES: dict[str, str] = {
     "long.txt": "".join(f"long line {i:03d} the quick brown fox jumps over the lazy dog\r\n"
                         for i in range(1, 121)),
-    "loop.nsh": "for %a run (1 300)\r\n  echo loop-%a\r\n  stall 200000\r\nendfor\r\n",
+    "loop.nsh": "for %a run (1 300)\r\n  echo loop-%1-%a\r\n  sleep.efi 0.2\r\nendfor\r\n",
+    "pages.txt": "".join(f"page line {i:03d}\r\n" for i in range(1, 201)),
     "edit.txt": "".join(f"edit line {i:02d}\r\n" for i in range(1, 61)),
-    # Lines wider than any console here (150 columns): the Shell wraps them.
+    # Lines wider than any console (298 columns; the widest mode is 240): the
+    # Shell wraps them.
     "wide.txt": "".join(f"wide {i:02d} " + "".join(chr(ord("a") + (i + k) % 26)
-                                                    for k in range(140)) + "\r\n"
+                                                    for k in range(290)) + "\r\n"
                         for i in range(1, 13)),
 }
 LONG_PASTE = "echo " + "-".join(f"p{i:03d}" for i in range(60))
-# An echo longer than two console rows: it wraps at the console's width.
-LONG_ECHO = "echo " + " ".join(f"w{i:03d}" for i in range(50))
+# An echo longer than two console rows on every console (504 characters; the
+# widest mode is 240): it wraps at the console's width.
+LONG_ECHO = "echo " + " ".join(f"w{i:03d}" for i in range(100))
 # ssh(1)'s escape: Enter, then ~. closes the session from the client side.
 DETACH_B = (keys("Enter", on="b"), typed("~.", on="b"))
 
 
 def build(arch: str) -> None:
     res = subprocess.run([str(PROJECT_DIR / "scripts" / "axl-build.sh"), f"ARCH={arch}",
-                          "sshd"], capture_output=True, text=True)
+                          "sshd", "sleep", "netinfo"], capture_output=True, text=True)
     if res.returncode != 0:
         raise GuestError(f"axl-build.sh sshd failed:\n{res.stdout[-2000:]}{res.stderr[-2000:]}")
 
@@ -70,15 +75,21 @@ def boot(arch: str, workdir: Path) -> BootSpec:
                     "-f", str(key)], check=True, stdin=subprocess.DEVNULL)
     auth = workdir / "authorized_keys"
     auth.write_text((workdir / "key.pub").read_text())
-    extras = [auth]
+    # The boot's idle waits (the Shell's `stall` spins the vCPU).
+    extras = [auth, build_prefix(arch) / "tools" / "sleep.efi",
+              build_prefix(arch) / "tools" / "netinfo.efi"]
     for name, body in FIXTURES.items():
         (workdir / name).write_text(body)
         extras.append(workdir / name)
+    # --log-port 0: the ready line (SERVING_RE) and the log lines the oracle
+    # classifies (LOG_LINE_RE) are sshd's LOG, which by default goes only to a
+    # serial port the console does not draw on (e2e9e5cd) -- this guest's one
+    # UART is the console, so without it the guest never reads as ready.
     return BootSpec(
         efi=build_prefix(arch) / "tools" / "sshd.efi",
-        nsh_lines=["@echo -off", "fs0:", "cd \\", "connect -r", "stall 1000000",
-                   "ifconfig -s eth0 dhcp", "stall 3000000",
-                   f"sshd -p {GUEST_PORT} -x {HOST_AS_SEEN} --report-geometry"],
+        nsh_lines=["@echo -off", "fs0:", "cd \\", "connect -r", "sleep.efi 1",
+                   "ifconfig -s eth0 dhcp", "netinfo.efi wait",
+                   f"sshd -p {GUEST_PORT} -x {HOST_AS_SEEN} --report-geometry --log-port 0"],
         extras=extras, hostfwd=[GUEST_PORT], ready=SERVING_RE,
         ready_secs=240 if arch == "aa64" else 120)
 
@@ -104,7 +115,8 @@ def mark(marker: str) -> tuple[tuple[Act, ...], tuple[Cond, ...]]:
     return (cmd(f"echo {marker}"),), (Cond("line", marker), PROMPT)
 
 
-# sshd's notice to a terminal smaller than the console (tools/sshd-bind.c).
+# sshd's notice to a terminal smaller than the console (src/util/axl-console-share-bind.c,
+# labelled "sshd" by tools/sshd-svc.c).
 HELD_RE = re.compile(r"\[sshd\] this terminal is \d+x\d+; the console is \d+x\d+\.")
 
 # The level tag, not the timestamp: typed input can overwrite the stamp.
@@ -191,8 +203,14 @@ KNOWN: list[Known] = [
 ]
 
 
-# Terminal sizes are chosen against BOTH consoles (x64 100x31, aa64 80x50):
-# 132x60 is larger than either, 80x24 smaller than either.
+# Terminal sizes are chosen against EVERY console the firmware can start in:
+# an axl-firmware release offers modes up to 240x56 (its manifest's
+# measured.text_modes) and starts in its largest (x64 with a display 160x42,
+# serial 240x56), so 256x64 is larger than any and 80x24 smaller than any.
+# They were 132x60 against the 100x31 / 80x50 consoles of the distribution
+# firmware, which stopped being "larger" once the console grew.
+LARGE = (256, 64)
+LARGE_ARG = f"{LARGE[0]}x{LARGE[1]}"
 CASES: tuple[Scenario, ...] = (
     Scenario("basic", "ver, ls, map -r on a console-sized pane", (
         Step("ver", (cmd("ver"),), (Cond("has", "UEFI Interactive Shell"), PROMPT)),
@@ -208,8 +226,15 @@ CASES: tuple[Scenario, ...] = (
         Step("dh", (cmd("dh"),), (PROMPT,), timeout=30),
         Step("type-long", (cmd("type long.txt"),),
              (Cond("has", "long line 120"), PROMPT), timeout=30),
+        # Paging, on a fixture whose length is ours: page 1, Enter, page 2
+        # (page 1's first line scrolled away), then 'q' at that prompt.
+        # help -b and drivers -b are the firmware's length -- a 42- or 56-row
+        # console holds help's list in two pages -- so they quit at page 1.
+        Step("type-b-page1", (cmd("type -b pages.txt"),), (Cond("has", "Press ENTER to continue"),)),
+        Step("type-b-page2", (keys("Enter"),), (Cond("gone", "page line 001"),
+                                                 Cond("has", "Press ENTER to continue"))),
+        Step("type-b-quit", (typed("q"),), (PROMPT,)),
         Step("help-b-page1", (cmd("help -b"),), (Cond("has", "Press ENTER to continue"),)),
-        Step("help-b-page2", (keys("Enter"),), (Cond("has", "Press ENTER to continue"),)),
         Step("help-b-quit", (typed("q"),), (PROMPT,)),
     )),
     Scenario("edit", "the Shell's full-screen editor over ssh", (
@@ -229,8 +254,12 @@ CASES: tuple[Scenario, ...] = (
         Step("quit", (keys("F3"),), (PROMPT,)),
         Step("type-saved", (cmd("type sv-edit.txt"),), (Cond("has", "edit line 60"), PROMPT)),
     )),
+    # Each loop run tags its lines (loop.nsh TAG): a session's repaint still
+    # shows an earlier run's lines, which an untagged "loop-3" matched at once
+    # -- the key then went in before the Shell ran the script, and the Shell
+    # resets its break just before each command (test-sshd-qemu.sh's flake).
     Scenario("ctrlc", "Ctrl-C over ssh breaks a looping script", (
-        Step("loop-running", (cmd("loop.nsh"),), (Cond("line", "loop-3"),), settle=False),
+        Step("loop-running", (cmd("loop.nsh c"),), (Cond("line", "loop-c-3"),), settle=False),
         Step("ctrl-c", (keys("C-c"),), (PROMPT,)),
     )),
     # A control key's notify fires when it is PUSHED; the Shell's Ctrl-S
@@ -244,9 +273,9 @@ CASES: tuple[Scenario, ...] = (
         Step("enter-halted", (keys("Enter"),), (Cond("cursorline", "> echo abcdef"),),
              still=1.0),
         Step("key-resumes", (typed("x"),), (Cond("line", "abcdef"), PROMPT)),
-        Step("loop-running", (cmd("loop.nsh"),), (Cond("line", "loop-3"),), settle=False),
-        Step("ctrl-s-halts", (keys("C-s"),), (Cond("has", "loop-"),), still=1.5),
-        Step("key-resumes-loop", (typed("x"),), (Cond("has", "loop-"),), settle=False),
+        Step("loop-running", (cmd("loop.nsh s"),), (Cond("line", "loop-s-3"),), settle=False),
+        Step("ctrl-s-halts", (keys("C-s"),), (Cond("has", "loop-s-"),), still=1.5),
+        Step("key-resumes-loop", (typed("x"),), (Cond("has", "loop-s-"),), settle=False),
         Step("ctrl-c", (keys("C-c"),), (PROMPT,)),
     )),
     Scenario("latency", "per-key echo time, ssh vs the firmware's serial terminal", (
@@ -268,7 +297,7 @@ CASES: tuple[Scenario, ...] = (
         Step("b-detach", DETACH_B, (Cond("dead", "b", client_only=True),)),
         Step("a-after", (cmd("echo still-here"),), (Cond("line", "still-here"), PROMPT)),
     ), sessions={"a": None, "b": None}),
-    Scenario("pane-large", "an ssh terminal LARGER than the console (132x60)", (
+    Scenario("pane-large", f"an ssh terminal LARGER than the console ({LARGE_ARG})", (
         Step("ls", (cmd("ls"),), (Cond("has", "Dir(s)"), PROMPT)),
         Step("type-long", (cmd("type long.txt"),),
              (Cond("has", "long line 120"), PROMPT), timeout=30),
@@ -283,10 +312,10 @@ CASES: tuple[Scenario, ...] = (
                                                         client_only=True),)),
         Step("held-ls", (cmd("ls"),), (Cond("has", "Dir(s)"), PROMPT)),
         # ... and back: repainted, confined to the console's rows again.
-        Step("regrow", (Act("resize", "132x60"),), (Cond("prompt", client_only=True),)),
+        Step("regrow", (Act("resize", LARGE_ARG),), (Cond("prompt", client_only=True),)),
         Step("regrown-type", (cmd("type long.txt"),),
              (Cond("has", "long line 120"), PROMPT), timeout=30),
-    ), sessions={"a": (132, 60)}),
+    ), sessions={"a": LARGE}),
     Scenario("pane-small", "an ssh terminal SMALLER than the console (80x24): held", (
         Step("ls", (cmd("ls"),), (Cond("has", "Dir(s)"), PROMPT)),
         Step("type-long", (cmd("type long.txt"),),
@@ -305,6 +334,14 @@ CASES: tuple[Scenario, ...] = (
         Step("time", (cmd("time"),), (PROMPT,)),
         Step("set", (cmd("set"),), (Cond("has", "path"), PROMPT)),
         Step("alias", (cmd("alias"),), (Cond("has", "dir"), PROMPT)),
+        # The long echo from the TOP of a cleared screen: typed at the bottom,
+        # its four-row input line scrolls as it is typed, and TerminalDxe's
+        # serial stream then leaves the input's words in a row the GOP and
+        # sshd both show cleared (docs/ROADMAP.md, "Upstream EDK2 defect:
+        # TerminalDxe's serial stream ... input line"). The wrap itself is
+        # what this step is for.
+        Step("cls-before-echo", (cmd("echo pre-echo"), cmd("cls")),
+             (Cond("gone", "pre-echo"), PROMPT)),
         Step("echo-long", (cmd(LONG_ECHO),), (Cond("joined", LONG_ECHO[5:]), PROMPT)),
         Step("error", (cmd("nosuchcmd"),), (Cond("has", "nosuchcmd"), PROMPT)),
     )),
@@ -315,7 +352,8 @@ CASES: tuple[Scenario, ...] = (
         Step("pci", (cmd("pci"),), (PROMPT,), timeout=30),
         Step("drivers-b", (cmd("drivers -b"),), (Cond("has", "Press ENTER to continue"),),
              timeout=30),
-        Step("drivers-b-next", (keys("Enter"),), (Cond("has", "Press ENTER to continue"),)),
+        # Quit at the first page prompt, as help -b does: a tall console may
+        # hold the rest in one more page, with no prompt left for the 'q'.
         Step("drivers-b-quit", (typed("q"),), (PROMPT,)),
     )),
     Scenario("files", "a file wider than the console, and ls -r of a deep tree", (
@@ -350,7 +388,7 @@ CASES: tuple[Scenario, ...] = (
     Scenario("pane-resize", "an ssh terminal that starts SMALLER (80x24) and is enlarged", (
         Step("small-ls", (cmd("ls"),), (Cond("has", "Dir(s)"),)),
         # The console does not change: only the client is repainted.
-        Step("enlarge", (Act("resize", "132x60"),), (Cond("prompt", client_only=True),)),
+        Step("enlarge", (Act("resize", LARGE_ARG),), (Cond("prompt", client_only=True),)),
         Step("ver", (cmd("ver"),), (Cond("has", "UEFI Interactive Shell"), PROMPT)),
     ), sessions={"a": (80, 24)}),
     # Output that SCROLLS on a coloured background: each line scrolled in is
@@ -358,8 +396,15 @@ CASES: tuple[Scenario, ...] = (
     Scenario("colour-bg", "scrolling tables and paging on a blue background (cls 1)", (
         Step("cls-1", (cmd("cls 1"),), (Cond("gone", "cv-colour-bg-"), PROMPT)),
         Step("drivers", (cmd("drivers"),), (PROMPT,), timeout=30),
+        # Paging, on a fixture whose length is ours: page 1, Enter, page 2
+        # (page 1's first line scrolled away), then 'q' at that prompt.
+        # help -b and drivers -b are the firmware's length -- a 42- or 56-row
+        # console holds help's list in two pages -- so they quit at page 1.
+        Step("type-b-page1", (cmd("type -b pages.txt"),), (Cond("has", "Press ENTER to continue"),)),
+        Step("type-b-page2", (keys("Enter"),), (Cond("gone", "page line 001"),
+                                                 Cond("has", "Press ENTER to continue"))),
+        Step("type-b-quit", (typed("q"),), (PROMPT,)),
         Step("help-b-page1", (cmd("help -b"),), (Cond("has", "Press ENTER to continue"),)),
-        Step("help-b-page2", (keys("Enter"),), (Cond("has", "Press ENTER to continue"),)),
         Step("help-b-quit", (typed("q"),), (PROMPT,)),
         Step("type-long", (cmd("type long.txt"),),
              (Cond("has", "long line 120"), PROMPT), timeout=30),
@@ -379,11 +424,13 @@ CASES: tuple[Scenario, ...] = (
     )),
     # A codepoint a terminal draws in two cells is one cell on the console:
     # sshd sends '?' for it, so a Shell redraw (scrollback) lands on the
-    # console's grid. The serial oracle on a VT-UTF8 terminal widens it (Q3).
-    # On a VT100 terminal (aa64) TerminalDxe sends the codepoint's LOW BYTE
-    # when that is printable ASCII and '?' otherwise -- U+4E2D goes out as
-    # '-' -- so the characters here are ones whose low byte is not printable
-    # (U+65E5 0xE5, U+6587 0x87): there the oracle shows '?' too, as sshd.
+    # console's grid. The serial oracle on a VT-UTF8 terminal widens it (Q3)
+    # -- on both arches from axl-firmware edk2-stable202611-r3, whose AARCH64
+    # terminal is VT-UTF8 too. On a VT100 terminal (AARCH64 before r3)
+    # TerminalDxe sends the codepoint's LOW BYTE when that is printable ASCII
+    # and '?' otherwise -- U+4E2D goes out as '-' -- so the characters here
+    # are ones whose low byte is not printable (U+65E5 0xE5, U+6587 0x87):
+    # there the oracle shows '?' too, as sshd, and the steps match.
     # The EDK2 defect: TerminalConOut.c casts to CHAR8 BEFORE testing
     # TerminalIsValidAscii (edk2-stable202505 lines 233-235); docs/ROADMAP.md
     # "Upstream EDK2 defect" has the detail.

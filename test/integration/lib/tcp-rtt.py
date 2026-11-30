@@ -12,9 +12,13 @@ policy pays the firmware's pace for it, and only the rest are fast. Sends
 `quit` at the end. Exit status 1 when it cannot connect, an echo is wrong, or
 no round trip was timed (--count 0).
 
-Usage: tcp-rtt.py HOST PORT [--count N] [--gap-ms MS] [--connect-timeout S]
+Usage: tcp-rtt.py HOST PORT [--count N] [--gap-ms MS] [--connect-timeout S] [--io-timeout S]
 
 --gap-ms waits that long between exchanges (an interactive peer's pace).
+--io-timeout bounds each connect and each round trip's reply (default 5 s; an
+upload's transfer has its own 120 s): longer for a
+forwarded port whose guest is still starting, where the forward accepts at
+once and the guest answers once its server listens.
 --upload-mib N instead sends N MiB, half-closes, waits for the server to
 close (it has everything), and prints `UPLOAD mib=<N> secs=<s> mb_s=<r>`.
 """
@@ -27,11 +31,11 @@ import sys
 import time
 
 
-def connect(host: str, port: int, deadline: float) -> socket.socket:
+def connect(host: str, port: int, deadline: float, io_timeout: float = 5.0) -> socket.socket:
     last: OSError | None = None
     while time.monotonic() < deadline:
         try:
-            s = socket.create_connection((host, port), timeout=5)
+            s = socket.create_connection((host, port), timeout=io_timeout)
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             return s
         except OSError as e:
@@ -50,9 +54,9 @@ def recv_line(s: socket.socket, want: bytes) -> bytes:
     return got
 
 
-def upload(host: str, port: int, mib: int, connect_timeout: float) -> int:
+def upload(host: str, port: int, mib: int, connect_timeout: float, io_timeout: float) -> int:
     try:
-        s = connect(host, port, time.monotonic() + connect_timeout)
+        s = connect(host, port, time.monotonic() + connect_timeout, io_timeout)
     except OSError as e:
         print(f"UPLOAD error: {e}")
         return 1
@@ -78,12 +82,13 @@ def main() -> int:
     ap.add_argument("--connect-timeout", type=float, default=60.0)
     ap.add_argument("--gap-ms", type=float, default=0.0)
     ap.add_argument("--upload-mib", type=int, default=0)
+    ap.add_argument("--io-timeout", type=float, default=5.0)
     a = ap.parse_args()
     if a.upload_mib > 0:
-        return upload(a.host, a.port, a.upload_mib, a.connect_timeout)
+        return upload(a.host, a.port, a.upload_mib, a.connect_timeout, a.io_timeout)
 
     try:
-        s = connect(a.host, a.port, time.monotonic() + a.connect_timeout)
+        s = connect(a.host, a.port, time.monotonic() + a.connect_timeout, a.io_timeout)
     except OSError as e:
         print(f"RTT error: {e}")
         return 1

@@ -14,6 +14,8 @@
 # so it is CI-friendly. Auxiliary; opts out of the test-axl.sh ratchet.
 # x86-only (CI integration job is x64).
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,7 +41,7 @@ fi
 TEST_MAC="de:ad:be:ef:00:01"
 
 FIX="$(mktemp -d)"
-trap 'rm -rf "$FIX"' EXIT
+axl_trap_exit 'rm -rf "$FIX"'
 cat > "$FIX/net.json" <<EOF
 {
   "count": 1,
@@ -67,7 +69,7 @@ if grep -q "$TEST_MAC" <<< "$OUT"; then
     pass "guest SNP reports the fixture's captured MAC ($TEST_MAC)"
 else
     fail "captured MAC did not reach the guest" \
-         "$(grep -iE 'IF#|[0-9a-f]{2}:[0-9a-f]{2}:' <<< "$OUT" | head)"
+         "$(grep -m10 -iE 'IF#|[0-9a-f]{2}:[0-9a-f]{2}:' <<< "$OUT")"
 fi
 
 # Sanity: the QEMU default MAC must NOT appear — proves the knob
@@ -87,7 +89,7 @@ if grep -q "$TEST_MAC" <<< "$OUT2"; then
     pass "run-qemu.sh --mac sets the guest NIC address directly"
 else
     fail "run-qemu.sh --mac did not reach the guest" \
-         "$(grep -iE 'IF#|[0-9a-f]{2}:[0-9a-f]{2}:' <<< "$OUT2" | head)"
+         "$(grep -m10 -iE 'IF#|[0-9a-f]{2}:[0-9a-f]{2}:' <<< "$OUT2")"
 fi
 
 echo

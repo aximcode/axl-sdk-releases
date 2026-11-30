@@ -21,14 +21,21 @@
 #   AXL_TEST_CACHE    the skip cache's directory; unset = no cache
 #   AXL_ONE_POOL_SOCK     the pool service's socket; unset = every test boots
 #   AXL_ONE_PROJECT_DIR   the tree (default: this checkout)
+#   AXL_TEST_OBSERVED     where a GREEN attempt's staged images are recorded
+#                     (default test/integration/.test-observed; test
+#                     selection, docs/AXL-Test-Selection-Design.md §4.3). The
+#                     attempt's AXL_STAGE_OBSERVE is <name>.staged here, and
+#                     the record's own output <name>.observed -- never the log.
 #
 # Exit: 0 PASS or CACHED, 77 SKIP or UNJUDGED, anything else FAIL (124 when
 # the limit killed it, 128 + N when signal N stopped the run -- SIGNALS below).
 #
 # UNJUDGED: a test that exits 77 having printed a line `UNJUDGED: <why>` ran,
-# and every check it failed was a timing bound missed while the host starved
-# its guest of CPU (test-net-latency-qemu.sh; the rule is
-# scripts/qloop-verdict.sh's). That is no verdict, so unlike a SKIP it is
+# and every check it failed was something other than the code under test:
+# a timing bound missed while the host starved its guest of CPU
+# (test-net-latency-qemu.sh; the rule is scripts/qloop-verdict.sh's), or a
+# package install whose mirror did not answer (test-consumer-install.sh; the
+# rule is lib/pkg-outage.sh's). That is no verdict, so unlike a SKIP it is
 # RETRIED like a failure and the retry's verdict stands; it reads UNJUDGED
 # only when no attempt judged. Never cached. To ctest it is the 77 skip, so
 # nothing goes red; ctest-report.py tells it from a skip by the line below.
@@ -132,10 +139,9 @@ _ro_now() {   # microseconds; no fork on bash 5
 # REAPED so far -- the test, and through it each QEMU, build and tool it
 # waited for -- from /proc/$$/stat's cutime + cstime (fields 16-17, after the
 # parenthesised comm). No fork. Orphans are reaped here too (the subreaper
-# above) -- counted in the attempt during which they END, so one that
-# outlives a failed first attempt lands in the retry's figure. What it cannot
-# see: a process still running when the last line is written, and a pooled
-# guest, whose QEMU is the pool's.
+# above) -- and one still running when its attempt ends is ended by
+# end_leftovers BEFORE the attempt's line is written, so it counts in its own
+# attempt. What it cannot see: a pooled guest, whose QEMU is the pool's.
 _RO_TCK=$(getconf CLK_TCK 2>/dev/null || echo 100)
 _ro_cpu() {   # VAR: ms, or -1 when /proc cannot say (then cpu=- is printed)
     local st f
@@ -162,11 +168,44 @@ _ro_timing() {   # <name> <via> <start us> <rc> <log> <cpu ms at start>
 
 # launch_test <test_path> <name> -- run it once into $LOGDIR/<name>.log; its
 # status. With --pool, a guest= test runs on a pooled guest under `axlpool
-# run`; a POOL failure there (77: a miss, the service gone) is not the test's
+# lease`; a POOL failure there (77: a miss, the service gone) is not the test's
 # verdict, so it is run booted instead -- the pool's log kept beside it as
 # <name>.pool-miss.log, and the reason said. Never a quiet SKIP: that would
 # drop the test's coverage whenever the pool hiccupped.
 launch_test() {
+    local rc
+    # What the attempt stages is observed at the staging points
+    # (axl_observe_staged) and recorded after a GREEN attempt, for test
+    # selection (docs/AXL-Test-Selection-Design.md §4.3).
+    export AXL_STAGE_OBSERVE="$LOGDIR/$2.staged"
+    : > "$AXL_STAGE_OBSERVE"
+    _launch_attempt "$@"
+    rc=$?
+    # GREEN attempts only, as the skip cache commits: an attempt that ended
+    # early (a timeout, a crash, a SKIP) staged a SUBSET, and a record of a
+    # subset would stop the selector treating the test as unknown. Never
+    # after a signal: a stopped run reports promptly.
+    [[ $rc -eq 0 && -z "${FWD_SIGNAL:-}" ]] && _ro_observe "$1" "$2"
+    return $rc
+}
+
+# _ro_observe <test_path> <name> -- record the images this attempt staged
+# (scripts/observed-images.py) into <name>.observed beside the test's log --
+# never the log itself, which tests of this runner read line for line. Its
+# own failure is said there, never the test's.
+_ro_observe() {
+    local a=x64 tree
+    [[ "$ARCH" == AARCH64 ]] && a=aa64
+    tree="$("$PROJECT_DIR/scripts/axl-build.sh" --print-prefix --abs "ARCH=$a")" || return 0
+    python3 "$PROJECT_DIR/scripts/observed-images.py" record --tree "$tree" --arch "$ARCH" \
+        --test "$2" --script "$1" --staged "$AXL_STAGE_OBSERVE" \
+        --store "${AXL_TEST_OBSERVED:-$PROJECT_DIR/test/integration/.test-observed}" \
+        >> "$LOGDIR/$2.observed" 2>&1 \
+        || echo "run-one: $2: the staged images were not recorded" >> "$LOGDIR/$2.observed"
+    return 0
+}
+
+_launch_attempt() {
     local t="$1" name="$2" g="" rc t0 c0
     ATTEMPT=$(( ATTEMPT + 1 ))
     # Every TIMING line a test's processes write lands in its own log: the
@@ -181,9 +220,16 @@ launch_test() {
         # The pooled attempt and its miss test are lib/pool-or-boot.sh's (one
         # copy, shared with the pooled unit.<App> registration): a 77 from
         # the TEST is its own SKIP, a POOL failure is marked AXLPOOL-MISS:.
+        # The lease's guest is recorded HERE, in the lease's child, before
+        # the test runs (lib/test-cache.sh cache_record_lease): every lease
+        # the runner holds, whether or not the test reaches common-test.sh's
+        # pooled block -- a test driven through run-qemu.sh does not.
         pool_attempt "$POOL_SOCK" "$PROJECT_DIR" "$g" "$ARCH" "$LOGDIR/$name.log" "$TIMEOUT" \
-            bash "$abs" --arch "$ARCH"
+            bash -c 'source "$1" && cache_record_lease "$2" "${AXL_POOL_CLASS:-}" "${AXL_POOL_CLASS_KEY:-}"
+                     shift 2; exec "$@"' lease-record "$(dirname "${BASH_SOURCE[0]}")/test-cache.sh" \
+            "$name" bash "$abs" --arch "$ARCH"
         rc=$?
+        end_leftovers "$name" "$rc"
         _ro_timing "$name" pool "$t0" "$rc" "$LOGDIR/$name.log" "$c0"
         [[ -z "$POOL_MISS" || -n "$FWD_SIGNAL" ]] && return $rc
         cp -f "$LOGDIR/$name.log" "$LOGDIR/$name.pool-miss.log"
@@ -197,6 +243,7 @@ launch_test() {
     : > "$LOGDIR/$name.log"
     fwd_run timeout "$TIMEOUT" bash "$t" --arch "$ARCH" >> "$LOGDIR/$name.log" 2>&1
     rc=$?
+    end_leftovers "$name" "$rc"
     _ro_timing "$name" boot "$t0" "$rc" "$LOGDIR/$name.log" "$c0"
     return $rc
 }
@@ -258,8 +305,44 @@ end_orphans() {
         kill -KILL $kids 2>/dev/null
         sleep 0.2
     done
-    [[ -n "$killed" ]] && echo "    (killed what the stopped run left behind after 10 s: PIDs$killed)"
+    [[ -n "$killed" ]] && echo "    (killed what the run left behind, still there after 10 s of TERM: PIDs$killed)"
     return 0
+}
+
+# end_leftovers <name> <rc> -- what the attempt that just ended left
+# running, named in its log (and on this script's output) and ended before
+# anything else runs: the retry, a booted rerun after a pool miss, or the
+# return to ctest. A test's processes are all gone when it ends -- unless
+# one escaped the process group its `timeout` killed: a nested `timeout`
+# puts itself in a NEW group, so the runner's kill missed it and it ran on,
+# reparented here. test-pool-state-qemu.sh's first attempt's cases kept
+# booting guests through its retry that way, and past it, handed to init.
+# Not after a signal from outside: report_stopped ends those itself.
+# Ended before the attempt's TIMING line, so their CPU counts in it.
+#
+# A GRACE first (2 s, re-read every 0.1 s): a `run-qemu.sh --background`
+# owner is still on its normal way out when a passing test returns -- it
+# writes its guest's TIMING line, then exits -- and a TERM there would both
+# raise a false alarm and turn that line's rc into `unfinished`. Only what
+# outlives the grace is named and ended.
+end_leftovers() {
+    local kids pid comm names="" n=0 line i
+    [[ -z "$FWD_SIGNAL" ]] || return 0
+    for (( i = 0; i < 20; i++ )); do
+        _ro_children kids
+        [[ -n "${kids// /}" ]] || return 0
+        sleep 0.1
+    done
+    for pid in $kids; do
+        comm=""
+        { read -r comm < "/proc/$pid/comm"; } 2>/dev/null
+        names+=" $pid(${comm:-?})"
+        n=$(( n + 1 ))
+    done
+    line="run-one: attempt $ATTEMPT (rc=$2) left $n process(es) running; ended before going on:$names"
+    echo "$line" >> "$LOGDIR/$1.log"
+    echo "  $1: $line"
+    end_orphans
 }
 
 # report_stopped <name> <start> -- a run a signal ended (ctest's TIMEOUT
@@ -286,9 +369,18 @@ run_one() {  # <idx> <test_path>
     # SKIP CACHE. Decided here and nowhere else, because this is the only place
     # that sees every test exactly once -- common-test.sh's test_setup runs
     # three times in some tests, and the run-qemu-only tests never reach it.
-    # Pooled or booted decides which cache this test's run belongs to.
+    # Pooled or booted decides which cache this test's run belongs to: a
+    # guest= test the runner leases for, or a leases= test that leases for
+    # itself in a pooled run (test_runs_pooled, lib/discover.sh) -- its pooled
+    # checks run only then, so a pass without them must not stand for one
+    # with them. Only a guest= test is leased HERE (_launch_attempt).
     export AXL_TEST_CACHE_MODE=
-    if [[ -n "$POOL_SOCK" && -n "$(test_meta_pool_class "$t")" ]]; then
+    # The key reads the test's own header from where it IS (a stub run's
+    # tests are not in this tree's test/integration). NOT exported: the cache
+    # is decided and committed in this shell, and a test run under the
+    # runner (test-test-cache.sh) must not inherit where ITS key would look.
+    AXL_TEST_CACHE_TEST_DIR="$(cd "$(dirname "$t")" && pwd)"
+    if test_runs_pooled "$t"; then
         export AXL_TEST_CACHE_MODE=pool
     fi
     if [[ -n "$CACHE_DIR" ]] && cache_is_fresh "$name"; then

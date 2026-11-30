@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=6 local-only=0
+# test-meta: arch=x64 needs= est=36 local-only=0
 # test-installer-truncation.sh — a truncated `curl | sh` must destroy nothing.
 #
 # THE FAILURE THIS GUARDS. install.sh is documented as usable via
@@ -17,6 +17,8 @@
 # "Doing nothing" is not observable by reading the script, so this asserts it:
 # feed sh every prefix of install.sh, with a populated install present, and
 # require that the install is byte-identical afterwards every time.
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,7 +27,7 @@ INSTALLER="$PROJECT_DIR/packaging/install.sh"
 [[ -f "$INSTALLER" ]] || { echo "FAIL: no $INSTALLER"; exit 1; }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 fail=0
 
 # A prefix that looks exactly like something worth destroying.

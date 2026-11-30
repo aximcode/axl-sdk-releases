@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)"
+	tests="8"
+	failures="2"
+	disabled="0"
+	skipped="2"
+	hostname=""
+	time="1"
+	timestamp="2026-11-24T00:55:31"
+	>
+	<testcase name="pytest.test_cr.py::test_pass" classname="pytest.test_cr.py::test_pass" time="0.160706" status="run">
+		<properties>
+			<property name="cmake_labels" value="case;module:tools;pytest"/>
+		</properties>
+		<system-out>.                                                                        [100%]
+
+  pytest.test_cr.py::test_pass PASS 0s
+1 passed in 0.00s
+</system-out>
+	</testcase>
+	<testcase name="pytest.test_cr.py::test_fail" classname="pytest.test_cr.py::test_fail" time="0.164746" status="fail">
+		<failure message="Failed"/>
+		<properties>
+			<property name="cmake_labels" value="case;module:tools;pytest"/>
+		</properties>
+		<system-out>F                                                                        [100%]
+=================================== FAILURES ===================================
+__________________________________ test_fail ___________________________________
+
+&gt;   def test_fail(): assert False, "boom"
+                     ^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: boom
+E   assert False
+
+test_cr.py:6: AssertionError
+
+  pytest.test_cr.py::test_fail FAIL 0s (after retry)
+    --- pytest.test_cr.py::test_fail failure (last 25 lines) ---
+    | &gt;   def test_fail(): assert False, "boom"
+    |                      ^^^^^^^^^^^^^^^^^^^^
+    | E   AssertionError: boom
+    | E   assert False
+    |
+    | test_cr.py:6: AssertionError
+    --- end pytest.test_cr.py::test_fail ---
+=========================== short test summary info ============================
+FAILED test_cr.py::test_fail - AssertionError: boom
+1 failed in 0.01s
+</system-out>
+	</testcase>
+	<testcase name="pytest.test_cr.py::test_skip" classname="pytest.test_cr.py::test_skip" time="0.167542" status="notrun">
+		<skipped message="SKIP_RETURN_CODE=77"/>
+		<properties>
+			<property name="cmake_labels" value="case;module:tools;pytest"/>
+		</properties>
+		<system-out>s                                                                        [100%]
+
+  pytest.test_cr.py::test_skip SKIP 0s (SKIP: no widget here)
+1 skipped in 0.00s
+</system-out>
+	</testcase>
+	<testcase name="pytest.test_cr.py::test_unjudged" classname="pytest.test_cr.py::test_unjudged" time="0.158194" status="notrun">
+		<skipped message="SKIP_RETURN_CODE=77"/>
+		<properties>
+			<property name="cmake_labels" value="case;module:tools;pytest"/>
+		</properties>
+		<system-out>s                                                                        [100%]
+
+  pytest.test_cr.py::test_unjudged UNJUDGED 0s (after retry; UNJUDGED: 1 timing bound missed while starved)
+1 skipped in 0.00s
+</system-out>
+	</testcase>
+	<testcase name="pytest.test_cr.py::test_flaky" classname="pytest.test_cr.py::test_flaky" time="0.163438" status="run">
+		<properties>
+			<property name="cmake_labels" value="case;module:tools;pytest"/>
+		</properties>
+		<system-out>.                                                                        [100%]
+
+  pytest.test_cr.py::test_flaky PASS 0s (retry; attempt 1 failed)
+1 passed in 0.01s
+</system-out>
+	</testcase>
+	<testcase name="pytest.test_cr.py::test_tool[grep_match]" classname="pytest.test_cr.py::test_tool[grep_match]" time="0.158603" status="run">
+		<properties>
+			<property name="cmake_labels" value="case;module:tools;pytest"/>
+		</properties>
+		<system-out>.                                                                        [100%]
+
+  pytest.test_cr.py::test_tool[grep_match] PASS 0s
+1 passed in 0.00s
+</system-out>
+	</testcase>
+	<testcase name="pytest.test_cr.py" classname="pytest.test_cr.py" time="0.173991" status="fail">
+		<failure message="Failed"/>
+		<properties>
+			<property name="cmake_labels" value="bundle;bundle:tools;integration;pytest"/>
+		</properties>
+		<system-out>.Fss..                                                                   [100%]
+=================================== FAILURES ===================================
+__________________________________ test_fail ___________________________________
+
+&gt;   def test_fail(): assert False, "boom"
+                     ^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: boom
+E   assert False
+
+test_cr.py:6: AssertionError
+
+  pytest.test_cr.py FAIL 0s (1 of 6 failed: test_fail)
+    --- pytest.test_cr.py::test_fail failure (last 25 lines) ---
+    | &gt;   def test_fail(): assert False, "boom"
+    |                      ^^^^^^^^^^^^^^^^^^^^
+    | E   AssertionError: boom
+    | E   assert False
+    |
+    | test_cr.py:6: AssertionError
+    --- end pytest.test_cr.py::test_fail ---
+=========================== short test summary info ============================
+FAILED test_cr.py::test_fail - AssertionError: boom
+1 failed, 3 passed, 2 skipped in 0.01s
+</system-out>
+	</testcase>
+	<testcase name="pytest.test_ok.py" classname="pytest.test_ok.py" time="0.167613" status="run">
+		<properties>
+			<property name="cmake_labels" value="bundle;bundle:tools;integration;pytest"/>
+		</properties>
+		<system-out>.s                                                                       [100%]
+
+  pytest.test_ok.py PASS 0s (1 passed, 1 skipped)
+1 passed, 1 skipped in 0.00s
+</system-out>
+	</testcase>
+</testsuite>

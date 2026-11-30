@@ -1,16 +1,16 @@
 @echo -off
 echo Connecting drivers...
 connect -r
-stall 1000000
+sleep.efi 1
 
 echo Configuring network via DHCP...
 ifconfig -s eth0 dhcp
-stall 3000000
+netinfo.efi wait
 
 echo Loading gen-0 service...
 load reload-svc-dxe.efi
-stall 3000000
+sleep.efi 3
 
 echo Reloading it from this Shell command...
 reload-svc.efi
-stall 10000000
+sleep.efi 10

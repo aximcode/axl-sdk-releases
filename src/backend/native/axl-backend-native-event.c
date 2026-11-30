@@ -683,6 +683,15 @@ axl_backend_tpl_raise(uintptr_t level)
     return (uintptr_t)prev;
 }
 
+uintptr_t
+axl_backend_tpl_raise_high(void)
+{
+    /* No clamp, unlike axl_backend_tpl_raise: nothing is above the
+       ceiling, so this raise is legal from every level and costs one
+       firmware call. AxlMem's critical section on every allocation. */
+    return (uintptr_t)gBS->RaiseTPL(TPL_HIGH_LEVEL);
+}
+
 void
 axl_backend_tpl_restore(uintptr_t level)
 {

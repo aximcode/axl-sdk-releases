@@ -45,9 +45,9 @@ cat << 'NSHEOF' | test_set_startup
 fs0:
 cd \
 connect -r
-stall 1000000
+sleep.efi 1
 ifconfig -s eth0 dhcp
-stall 3000000
+netinfo.efi wait
 upgrade-svc.efi start --detach
 echo USVC-LAUNCHED
 NSHEOF

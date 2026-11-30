@@ -91,7 +91,7 @@ root="$(pwd)"
 # shellcheck disable=SC2086  # GOALS is a word list
 if ! out=$(ninja -C "$TREE" -t inputs $GOALS 2>&1); then
     echo "size-gate-inputs: ninja -t inputs $GOALS failed in $TREE:" >&2
-    sed 's/^/    /' <<< "$out" | head -10 >&2
+    head -10 <<< "$out" | sed 's/^/    /' >&2
     return 1
 fi
 local -a objs=()
@@ -102,7 +102,7 @@ if (( ${#objs[@]} == 0 )); then
 fi
 if ! deps=$(ninja -C "$TREE" -t deps "${objs[@]}" 2>&1); then
     echo "size-gate-inputs: ninja -t deps failed in $TREE:" >&2
-    sed 's/^/    /' <<< "$deps" | head -10 >&2
+    head -10 <<< "$deps" | sed 's/^/    /' >&2
     return 1
 fi
 # Every COMPILED object (*.obj -- the published build/*.o are copies of them,
@@ -148,13 +148,17 @@ fi
 # repo_rel -- stdin paths (absolute, or relative to the tree) to the sorted
 # repo-relative files in the SOURCE tree; the build tree and anything outside
 # the repo (the toolchain's headers, CMake's own modules) drop out.
+# ONE realpath for every path, not one per line: a goal's depfiles name
+# ~15,000 headers (most of them repeats), and a process each was most of
+# this check's 25 s.
 repo_rel() {
     local line
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
         [[ "$line" == /* ]] || line="$TREE/$line"
         [[ -f "$line" ]] || continue
-        line="$(realpath -s "$line")"
+        printf '%s\n' "$line"
+    done | sort -u | xargs -r -d '\n' realpath -s -- | while IFS= read -r line; do
         [[ "$line" == "$root"/* && "$line" != "$TREE"/* ]] || continue
         printf '%s\n' "${line#"$root"/}"
     done | sort -u

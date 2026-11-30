@@ -57,6 +57,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export TEST_SKIP_RATCHET=1
 # shellcheck source=common-test.sh
 source "$SCRIPT_DIR/common-test.sh"
+# shellcheck source=lib/axl-log-lines.sh
+source "$SCRIPT_DIR/lib/axl-log-lines.sh"
 test_parse_args "$@"
 test_setup
 
@@ -73,44 +75,44 @@ STOPPING="stopping (teardown failed; 'stop' retries; a reset clears it)"
 STEPS=(
     "START-A|start --detach --fails 3||0x0"
     "STOP-1|stop|svc-tdfail: stop failed (rc=-1)|0x1"
-    "STATUS-1|status|svc-tdfail: $STOPPING|0x5"
+    "STATUS-1|status -n 0|svc-tdfail: $STOPPING|0x5"
     "START-A2|start --detach|svc-tdfail: $STOPPING|0x1"
     "STOP-2|stop|svc-tdfail: stop failed (rc=-1)|0x1"
-    "STATUS-2|status|svc-tdfail: $STOPPING|0x5"
+    "STATUS-2|status -n 0|svc-tdfail: $STOPPING|0x5"
     "RELOAD|reload|svc-tdfail: reload denied (state 3)|0x1"
-    "STATUS-3|status|svc-tdfail: $STOPPING|0x5"
+    "STATUS-3|status -n 0|svc-tdfail: $STOPPING|0x5"
     "STOP-3|stop|svc-tdfail: stopped|0x0"
-    "STATUS-4|status|svc-tdfail: stopped|0x1"
+    "STATUS-4|status -n 0|svc-tdfail: stopped|0x1"
     "START-B|start --detach --fails 1 --attach-fail|svc-tdfail: $STOPPING|0x1"
-    "STATUS-B1|status|svc-tdfail: $STOPPING|0x5"
+    "STATUS-B1|status -n 0|svc-tdfail: $STOPPING|0x5"
     "STOP-B|stop|svc-tdfail: stopped|0x0"
-    "STATUS-B2|status|svc-tdfail: stopped|0x1"
+    "STATUS-B2|status -n 0|svc-tdfail: stopped|0x1"
     "START-H|start --detach --fails 0 --setup-held|svc-tdfail: $STOPPING|0x1"
-    "STATUS-H1|status|svc-tdfail: $STOPPING|0x5"
+    "STATUS-H1|status -n 0|svc-tdfail: $STOPPING|0x5"
     "STOP-H|stop|svc-tdfail: stopped|0x0"
-    "STATUS-H2|status|svc-tdfail: stopped|0x1"
+    "STATUS-H2|status -n 0|svc-tdfail: stopped|0x1"
     "START-D|start --detach --fails 0 --degrade 1||0x0"
-    "STATUS-D1|status|svc-tdfail: degraded (set in setup)|0x0"
+    "STATUS-D1|status -n 0|svc-tdfail: degraded (set in setup)|0x0"
     "START-D2|start --detach|svc-tdfail: already running (degraded: set in setup)|0x0"
     "RELOAD-D|reload|svc-tdfail: reload rc=0|0x0"
-    "STATUS-D3|status|svc-tdfail: running|0x0"
+    "STATUS-D3|status -n 0|svc-tdfail: running|0x0"
     "STOP-D|stop|svc-tdfail: stopped|0x0"
     "START-T|start --detach --fails 0 --degrade 2||0x0"
-    "STATUS-T|status|svc-tdfail: degraded (set in a tick)|0x0"
+    "STATUS-T|status -n 100|svc-tdfail: degraded (set in a tick)|0x0"
     "STOP-T|stop|svc-tdfail: stopped|0x0"
     "START-C|start --detach --fails 0 --degrade 3||0x0"
-    "STATUS-C|status|svc-tdfail: running|0x0"
+    "STATUS-C|status -n 100|svc-tdfail: running|0x0"
     "STOP-C|stop|svc-tdfail: stopped|0x0"
     "START-G|start --detach --fails 0 --degrade 4||0x0"
-    "STATUS-G|status|svc-tdfail: degraded (grown struct)|0x0"
+    "STATUS-G|status -n 0|svc-tdfail: degraded (grown struct)|0x0"
     "STOP-G|stop|svc-tdfail: stopped|0x0"
     "START-S|start --detach --fails 0 --degrade 5||0x0"
-    "STATUS-S|status|svc-tdfail: degraded (short)|0x0"
+    "STATUS-S|status -n 0|svc-tdfail: degraded (short)|0x0"
     "STOP-S|stop|svc-tdfail: stopped|0x0"
     "START-R1|start --detach --fails 0 --setup-rc 1|svc-tdfail: start failed (rc=-5)|0x1"
-    "STATUS-R1|status|svc-tdfail: stopped|0x1"
+    "STATUS-R1|status -n 0|svc-tdfail: stopped|0x1"
     "START-N|start --detach --fails 0 --held-no-teardown|svc-tdfail: start failed (rc=-5)|0x1"
-    "STATUS-N|status|svc-tdfail: stopped|0x1"
+    "STATUS-N|status -n 0|svc-tdfail: stopped|0x1"
 )
 LABELS=()
 for st in "${STEPS[@]}"; do LABELS+=("${st%%|*}"); done
@@ -125,7 +127,7 @@ LABELS+=(DONE)
         echo "echo TDFAIL-$label"
         echo "svc_tdfail.efi $args"
         echo "echo TDFAIL-RC=%lasterror%"
-        echo "stall 300000"
+        echo "sleep.efi 0.3"
     done
     echo "echo TDFAIL-DONE"
     echo "reset -s"
@@ -139,7 +141,19 @@ test_build_qemu_cmd
 test_add_no_network
 test_run_foreground 90
 test_clean_log
-cp "$TEST_CLEAN_LOG" "$TEST_TMPDIR/boot1.log"
+# The driver's tick logs at TPL_CALLBACK ("degrade from a tick", "clear from
+# a tick"). A running service's lines now go to its own log, which STATUS-T
+# and STATUS-C read with `status -n 100` (every other status row passes
+# `-n 0`, so its one verb line is all it prints). The log was once repaired
+# here because such a line landed in the middle of the Shell's echo --
+# "T" <log line> "DFAIL-RC=0x0"; the repair stays, as a driver that logs
+# while its console is on (setup, a stopping image) can still do it. Read the log with
+# every log line lifted onto its own line and the Shell's text joined back
+# (lib/axl-log-lines.sh); test_slice_log reads TEST_CLEAN_LOG, so that is
+# what it holds from here on. The unrepaired log stays beside it.
+cp "$TEST_CLEAN_LOG" "$TEST_TMPDIR/boot1-raw.log"
+axl_log_unsplice "$TEST_TMPDIR/boot1-raw.log" "$TEST_TMPDIR/boot1.log"
+cp "$TEST_TMPDIR/boot1.log" "$TEST_CLEAN_LOG"
 
 count() { grep -acE -- "$1" "$TEST_TMPDIR/boot1.log" || true; }
 
@@ -223,9 +237,9 @@ else
 fi
 
 expect_driver START-D 'svc-tdfail: degrade from setup rc=0$' "D: set_degraded from setup returned AXL_OK"
-expect_driver START-T 'svc-tdfail: degrade from a tick rc=0$' "T: set_degraded from a loop tick returned AXL_OK"
+expect_driver STATUS-T 'svc-tdfail: degrade from a tick rc=0$' "T: set_degraded from a loop tick returned AXL_OK (read from status: a running service logs to its own log)"
 expect_driver START-C 'svc-tdfail: degrade from setup rc=0$' "C: set_degraded from setup returned AXL_OK (so the clear had a tag to remove)"
-expect_driver START-C 'svc-tdfail: clear from a tick rc=0$' "C: clearing from a loop tick returned AXL_OK"
+expect_driver STATUS-C 'svc-tdfail: clear from a tick rc=0$' "C: clearing from a loop tick returned AXL_OK (read from status)"
 expect_driver START-G 'svc-tdfail: hand tag 4 rc=0$' "G: the larger degraded tag was published"
 expect_driver START-S 'svc-tdfail: hand tag 5 rc=0$' "S: the smaller degraded tag was published"
 expect_driver START-R1 'svc-tdfail: setup returning 1$' "R1: setup returned 1"
@@ -256,9 +270,10 @@ fi
 
 # One verdict per launcher run, and one per driver that unloaded: A, B, H,
 # D and its reload's replacement, T, C, G, S. R1 and N failed at entry, which
-# prints no verdict. No leak report anywhere.
+# prints no verdict. No leak report anywhere. Counted from the log lines
+# themselves, wherever they landed; a leak report counts anywhere at all.
 want_clean=$(( ${#STEPS[@]} + 9 ))
-n_clean=$(count 'mem: no leaks detected$')
+n_clean=$(axl_log_count "$TEST_TMPDIR/boot1.log" 'mem: no leaks detected')
 n_any=$(count '=== AxlMem leak report: ')
 if [[ "$n_clean" == "$want_clean" && "$n_any" == 0 ]]; then
     test_host_pass "verdicts: $want_clean clean (${#STEPS[@]} launcher exits + 9 driver unloads), no leak"
@@ -303,6 +318,8 @@ for a in "${TEST_QEMU_CMD[@]}"; do [[ "$a" == -no-reboot ]] || _cmd+=("$a"); don
 TEST_QEMU_CMD=("${_cmd[@]}")
 test_run_foreground 120
 test_clean_log
+cp "$TEST_CLEAN_LOG" "$TEST_TMPDIR/boot2-raw.log"
+axl_log_unsplice "$TEST_TMPDIR/boot2-raw.log" "$TEST_CLEAN_LOG"
 boot2="$TEST_CLEAN_LOG"
 
 slice_soft="$TEST_TMPDIR/r-soft.log"

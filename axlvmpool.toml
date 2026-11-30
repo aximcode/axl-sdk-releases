@@ -1,0 +1,131 @@
+# axlvmpool.toml -- how axlvmpool (the Rust guest pool) boots this tree.
+#
+# The classes are test/pool/classes.toml, which axlpool reads too; this file
+# includes them, and holds only the classes axlpool cannot serve (below),
+# never [defaults]. axlpool never reads it.
+# [boot] is the boot disk: axl-shell-launcher with
+# the firmware's Shell and -nonest -- what axlpool's guests boot -- instead
+# of axlvmpool's generic default (the bare Shell and its 5 s countdown).
+#
+# `build` is argv, run in the tree once per arch: ${native} is x64/aa64,
+# ${arch} X64/AARCH64, ${tree} this checkout; its stdout is ${build}.
+
+[tree]
+classes = "test/pool/classes.toml"
+build = ["${tree}/scripts/build-prefix.sh", "${native}", "--abs"]
+
+[boot]
+loader = "${build}/axl-shell-launcher.efi"
+files = [
+  { path = "EFI/BOOT/Shell.efi", source = "${firmware_dir}/Shell_${arch}.efi" },
+  { path = "EFI/BOOT/axl-shell.opt", text = "-nonest\n" },
+]
+
+# The off-network sshd tests (test-sshd-*-qemu.sh, guest=none), one class per
+# NIC set, named <test>_<boot> (sshd-rtk's boots share one): each NIC set is
+# the boot's own, every NIC ROM-less (romfile=), its agent off the network on
+# this pool's resident agent (axlvmpool DESIGN.md §11 item 99), reached on the
+# serial channel alone.
+# test-sshd-start-two-qemu.sh, test-sshd-start-race-qemu.sh.
+[class.sshd_start_two]
+extends = "plain"
+args = ["--bridges"]
+agent = "resident"
+agent_runner = true
+slots = 1
+nics = [
+  { rom = "", mac = "52:54:00:12:00:01", forward = [22] },
+  { rom = "", mac = "52:54:00:12:00:02", netdev = "user,net=10.0.3.0/24,dhcpstart=10.0.3.15" },
+]
+
+[class.sshd_start_race]
+extends = "sshd_start_two"
+nics = [
+  { rom = "", mac = "52:54:00:12:00:11", forward = [22] },
+  { rom = "", mac = "52:54:00:12:00:12", netdev = "user,net=10.0.3.0/24,dhcpstart=10.0.3.15" },
+]
+
+# test-sshd-start-{linkdown,alldown,nonic}-qemu.sh.
+[class.sshd_nonet_linkdown]
+extends = "plain"
+args = ["--bridges"]
+agent = "resident"
+agent_runner = true
+slots = 1
+nics = [
+  { rom = "", mac = "52:54:00:aa:00:00", link = "down", netdev = "user,net=10.10.0.0/24" },
+  { rom = "", mac = "52:54:00:bb:00:01", forward = [22] },
+]
+
+[class.sshd_nonet_alldown]
+extends = "sshd_nonet_linkdown"
+nics = [
+  { rom = "", mac = "52:54:00:aa:00:00", link = "down" },
+  { rom = "", mac = "52:54:00:aa:00:01", link = "down" },
+]
+
+# A NIC no firmware driver binds: the agent is the serial one alone.
+[class.sshd_nonet_nonic]
+extends = "sshd_nonet_linkdown"
+nics = [{ model = "e1000", rom = "" }]
+
+# test-sshd-start-nolease-qemu.sh: nolease.
+[class.sshd_nolease]
+extends = "plain"
+args = ["--bridges"]
+agent = "resident"
+agent_runner = true
+slots = 1
+nics = [
+  { rom = "", mac = "52:54:00:12:00:03", netdev = "hubport" },
+  { rom = "", mac = "52:54:00:12:00:04", netdev = "hubport" },
+]
+
+# test-sshd-sweep-{linkdown,nolease,race}-qemu.sh: boots A, B, C. The e1000 is
+# x64's alone: QEMU ships no aarch64 e1000 driver.
+[class.sshd_sweep_linkdown]
+extends = "plain"
+args = ["--bridges"]
+agent = "resident"
+agent_runner = true
+slots = 1
+nics = [
+  { rom = "", mac = "52:54:00:aa:00:00", link = "down", netdev = "user,net=10.10.0.0/24" },
+  { model = "e1000", rom = "", mac = "52:54:00:ee:00:01", forward = [22] },
+]
+arch.AARCH64.nics = [
+  { rom = "", mac = "52:54:00:aa:00:00", link = "down", netdev = "user,net=10.10.0.0/24" },
+]
+
+[class.sshd_sweep_nolease]
+extends = "sshd_sweep_linkdown"
+nics = [
+  { rom = "", mac = "52:54:00:12:00:03", netdev = "hubport" },
+  { model = "e1000", rom = "", mac = "52:54:00:ee:00:01", forward = [22] },
+]
+arch.AARCH64.nics = [{ rom = "", mac = "52:54:00:12:00:03", netdev = "hubport" }]
+
+[class.sshd_sweep_race]
+extends = "sshd_sweep_linkdown"
+nics = [
+  { rom = "", mac = "52:54:00:12:00:03", netdev = "hubport" },
+  { rom = "", mac = "52:54:00:12:00:04", netdev = "hubport" },
+  { rom = "", mac = "52:54:00:12:00:05", netdev = "hubport" },
+  { model = "e1000", rom = "", mac = "52:54:00:ee:00:01", forward = [22] },
+]
+arch.AARCH64.nics = [
+  { rom = "", mac = "52:54:00:12:00:03", netdev = "hubport" },
+  { rom = "", mac = "52:54:00:12:00:04", netdev = "hubport" },
+  { rom = "", mac = "52:54:00:12:00:05", netdev = "hubport" },
+]
+
+# test-sshd-rtk-qemu.sh: both boots (one, nodir) share one NIC set. A ROM-less e1000 only sshd-rtk's embedded driver binds; no NIC on
+# aarch64.
+[class.sshd_rtk]
+extends = "plain"
+args = ["--bridges"]
+agent = "resident"
+agent_runner = true
+slots = 1
+nics = [{ model = "e1000", rom = "", mac = "52:54:00:ee:00:01", forward = [22] }]
+arch.AARCH64.nics = []

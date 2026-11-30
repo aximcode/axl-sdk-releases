@@ -56,7 +56,7 @@ cleanup() {
     if [[ -n "$QEMU_PID" ]]; then kill "$QEMU_PID" 2>/dev/null || true; fi
     if [[ -n "$WORK" ]]; then rm -rf "$WORK"; fi
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 die() { log_error "$1"; exit "${2:-1}"; }
 
@@ -154,10 +154,10 @@ SSHD_CMD="sshd -p $GUEST_PORT -x $HOST_AS_SEEN"
     echo "cd \\"
     echo "echo Connecting drivers..."
     echo "connect -r"
-    echo "stall 1000000"
+    echo "sleep.efi 1"
     echo "echo Configuring network via DHCP..."
     echo "ifconfig -s eth0 dhcp"
-    echo "stall 3000000"
+    echo "netinfo.efi wait"
     echo "$SSHD_CMD"
     if ! $CHECK; then
         # run-qemu's interactive screen is an alternate one, which hides what
@@ -174,7 +174,8 @@ SSHD_CMD="sshd -p $GUEST_PORT -x $HOST_AS_SEEN"
 } > "$WORK/startup.nsh"
 
 QEMU_ARGS=(--arch "$QARCH" --net --hostfwd "$PORT:$GUEST_PORT"
-           --extra "$WORK/authorized_keys" --nsh "$WORK/startup.nsh")
+           --extra "$WORK/authorized_keys" --nsh "$WORK/startup.nsh"
+           --extra "$PREFIX/tools/sleep.efi" --extra "$PREFIX/tools/netinfo.efi")
 
 if ! $CHECK; then
     echo

@@ -574,6 +574,9 @@ process_request_data(
             conn->upload_req.request_id = conn->request_id;
             axl_memcpy(conn->upload_req.client_addr, conn->client_addr,
                        sizeof(conn->upload_req.client_addr));
+            /* The identity the gate above admitted, for every call. */
+            conn->upload_req.auth     = mw_req.auth;
+            conn->upload_req.auth_set = mw_req.auth_set;
 
             axl_memset(&conn->upload_resp, 0, sizeof(conn->upload_resp));
             conn->upload_resp.status_code = 200;

@@ -2,6 +2,8 @@
 # test-meta: arch=both needs=tmux,socat,mcopy,iconv est=115 local-only=0 builds=stderr-row,stderr-tick,console-device-hold,pack-fixture-w,stdio-bridge-fix guest=none
 # guest=none: it types into the guest Shell (test_send_stdin) and
 #   screendumps the display; a leased guest takes neither.
+#   For the Rust pool (Mike, 2026-11-11): it is to give a lease serial input and
+#   an interactive serial Shell, and this test converts after the switch.
 # test-stderr-row-qemu.sh -- standard error shares the console's one cursor
 # with standard output, as on a Unix terminal: a line AXL writes to stderr
 # starts where stdout left the cursor, and the Shell's next prompt starts on
@@ -683,14 +685,32 @@ run_wrap_boot_mode() {
 
 # The Shell's scroll-back (x64): the Shell's console logger keeps its own
 # copy of the screen, and Page Up redraws the display from it. In the mode
-# the firmware boots in (display 100 columns, serial terminal 80), a line of
-# 80 wraps the terminal and not the display, so the logger -- 100 columns,
-# like the display -- must still be given its line break, or the copy has
-# the next line on the same row. Read off the display after Page Up: a row
-# of the 80 wide line's cells, then a row of SR-H-NEXT's 9.
+# the firmware boots in (the display wider than the serial terminal's 80
+# columns -- 100x31 on older edk2, 160x42 on edk2-stable202602; READ here,
+# not assumed), a line of 80 wraps the terminal and not the display, so the
+# logger -- as wide as the display -- must still be given its line break, or
+# the copy has the next line on the same row. Read off the display after
+# Page Up, as a grid of the console's own size: a row of the 80 wide line's
+# cells, then a row of SR-H-NEXT's 9.
+# history_grid PPM COLS ROWS -- the display's text cells now, one row a line
+# ('#' for a drawn glyph), read from a fresh screendump; empty when none.
+history_grid() {
+    local ppm="$1" i
+    rm -f "$ppm"
+    printf 'screendump %s\n' "$ppm" \
+        | timeout 10 socat - "UNIX-CONNECT:$TEST_TMPDIR/mon.sock" > /dev/null 2>&1 || true
+    for ((i = 0; i < 50; i++)); do
+        [[ -s "$ppm" ]] && break
+        sleep 0.1
+    done
+    sleep 0.2
+    python3 "$(dirname "$0")/lib/gop-cells.py" "$ppm" "$2" "$3" 2>/dev/null || true
+}
+
 run_history_boot() {
     local ppm="$TEST_TMPDIR/hist.ppm" grid i
     if [[ "$TEST_ARCH" != X64 ]]; then
+        skip "history: Page Up redrew the display from the scroll-back (no display on $TEST_ARCH)"
         skip "history: the scroll-back has the wide line and the next on rows of their own (no display on $TEST_ARCH)"
         return
     fi
@@ -714,33 +734,65 @@ run_history_boot() {
         wait "$TEST_QEMU_PID" 2>/dev/null || true
         return
     fi
+    local size="" hcols hrows
+    test_send_stdin 'stderr-row.efi size\r'
+    for ((i = 0; i < 150; i++)); do
+        sleep 0.2
+        test_clean_log
+        size=$(grep -aoE 'SR-SIZE [0-9]+x[0-9]+$' "$TEST_CLEAN_LOG" | tail -1 || true)
+        [[ -n "$size" ]] && break
+    done
+    size=${size#SR-SIZE }
+    hcols=${size%x*} hrows=${size#*x}
+    if [[ ! "$hcols" =~ ^[0-9]+$ || ! "$hrows" =~ ^[0-9]+$ || "$hcols" -le 80 ]]; then
+        fail "history: the boot console is wider than the terminal's 80 columns (${size:-no size reported})"
+        poweroff
+        return
+    fi
+    echo "  console: ${hcols}x${hrows}"
     sleep 1
     test_send_stdin 'cls\r'
     sleep 1
-    test_send_stdin 'stderr-row.efi history\r'
-    wait_line "SR-H-END" 30 || true
+    test_send_stdin "stderr-row.efi history $hrows\\r"
+    # The wide line is as wide as the narrowest ConOut device, which the
+    # fixture names on its last line: the firmware picks the mode.
+    local hwide=""
+    for ((i = 0; i < 150; i++)); do
+        test_clean_log
+        hwide=$(grep -aoE 'SR-H-END [0-9]+$' "$TEST_CLEAN_LOG" | tail -1 || true)
+        [[ -n "$hwide" ]] && break
+        sleep 0.2
+    done
+    hwide=${hwide#SR-H-END }
+    if [[ ! "$hwide" =~ ^[0-9]+$ ]]; then
+        fail "history: the fixture names the wide line's width (no SR-H-END <width>)"
+        poweroff
+        return
+    fi
     sleep 1
+    # The live screen, before paging: the check below reads the display Page
+    # Up REDREW from the Shell's copy, so a Page Up that changed nothing (no
+    # history to page to) would read the live screen and prove nothing.
+    local before
+    before=$(history_grid "$ppm" "$hcols" "$hrows")
     printf 'sendkey pgup\n' | timeout 10 socat - "UNIX-CONNECT:$TEST_TMPDIR/mon.sock" > /dev/null 2>&1 || true
     local wide next ok=0 t
-    wide=$(printf '%*s' 80 '' | tr ' ' '#')
+    wide=$(printf '%*s' "$hwide" '' | tr ' ' '#')
     next=$(printf '%*s' 9 '' | tr ' ' '#')
     # The redraw takes its own time: read the display until the two rows are
     # there, for up to 10 s, rather than once after a guess.
     for ((t = 0; t < 20 && ok == 0; t++)); do
         sleep 0.5
-        rm -f "$ppm"
-        printf 'screendump %s\n' "$ppm" \
-            | timeout 10 socat - "UNIX-CONNECT:$TEST_TMPDIR/mon.sock" > /dev/null 2>&1 || true
-        for ((i = 0; i < 50; i++)); do
-            [[ -s "$ppm" ]] && break
-            sleep 0.1
-        done
-        sleep 0.2
-        grid=$(python3 "$(dirname "$0")/lib/gop-cells.py" "$ppm" 100 31 2>/dev/null || true)
-        if [[ "$(grep -x -A1 -- "$wide" <<< "$grid" | sed -n 2p)" == "$next" ]]; then
+        grid=$(history_grid "$ppm" "$hcols" "$hrows")
+        if [[ "$grid" != "$before" && "$(grep -x -A1 -- "$wide" <<< "$grid" | sed -n 2p)" == "$next" ]]; then
             ok=1
         fi
     done
+    if [[ -n "$before" && -n "$grid" && "$grid" != "$before" ]]; then
+        pass "history: Page Up redrew the display from the scroll-back"
+    else
+        fail "history: Page Up redrew the display from the scroll-back"
+    fi
     if (( ok == 1 )); then
         pass "history: the scroll-back has the wide line and the next on rows of their own"
     else

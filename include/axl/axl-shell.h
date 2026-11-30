@@ -104,6 +104,10 @@ axl_shell_launch_fv(
  * distinguishes but a naive `LocateProtocol(EFI_SHELL_PROTOCOL)` misses
  * entirely.
  *
+ * A Ctrl-C that ends the line does not end the caller (as POSIX `system(3)`;
+ * see @ref axl_shell_execute_status, which also reports it); one already
+ * pending for the caller stays pending.
+ *
  * The command's own output goes wherever `Execute` sends it — the current
  * console, same as running it interactively. This call does not capture or
  * redirect it; embed a `>`/`>>a` redirect in @p cmd for that. It is a
@@ -148,6 +152,9 @@ typedef struct {
     bool            reset_ok;       ///< `%lasterror%` was reset to 0 before the line ran (see below)
     bool            status_written; ///< `Execute` wrote its StatusCode out-parameter
     uint64_t        execute_status; ///< `Execute`'s own return (a UEFI status)
+    bool            interrupted;    ///< a Ctrl-C ended the line: the break was pending when `Execute`
+                                    ///< returned, as an AXL program a Ctrl-C ended leaves it (taken here,
+                                    ///< not left for the caller -- see below)
 } AxlShellResult;
 
 /**
@@ -192,10 +199,21 @@ typedef struct {
  * 14, `exit /b 14`. Those read NOT_RUN: the error is in the safe direction, a
  * failure reported and never a success invented.
  *
- * **A line cut short by Ctrl-C reads as if it finished**: a script stops at
- * the break, but the Shell consumes the break before `Execute` returns and
- * reports the last completed command's status -- RAN, often 0. A caller that
- * must not trust such a line has to know about the break itself.
+ * **A Ctrl-C that ends the line is the line's, as in POSIX `system(3)`.** An
+ * AXL program a Ctrl-C ended hands the Shell's break back as it exits, so a
+ * script running it stops; left there, it would end this caller too (an
+ * agent serving many lines would quit on one line's Ctrl-C). So it is taken
+ * here and reported: `interrupted` true. A break already pending before the
+ * call is the caller's own: set aside while the line runs, and pending again
+ * when this returns. Not every interrupted line can be told: when the Shell's
+ * script runner consumed the break itself (a script stopped between two
+ * lines), or the program the Ctrl-C ended does not hand it back (one that is
+ * not AXL, or an AXL one whose handler did not call axl_signal_reraise()),
+ * the line reads as if it finished -- RAN, with the last completed command's
+ * status, often 0 -- and `interrupted` is false. In a nested Shell the line's
+ * program hands the break to that inner Shell, so nothing is reported; but
+ * there a real keystroke can reach this caller's Shell too, and then
+ * `interrupted` is true for whatever line ran.
  *
  * **`exit` is refused** (AXL_DENIED, nothing run): a line whose first word is
  * `exit` as the Shell parses that word -- quoted, partly quoted (`ex"it"`) or

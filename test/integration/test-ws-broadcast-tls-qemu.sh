@@ -166,7 +166,7 @@ except Exception:
 PYEOF
 )
 echo "  WS client result: $WS_RESULT"
-echo "$WS_RESULT" | grep -q "BURST_OK 8" \
+grep -q "BURST_OK 8" <<< "$WS_RESULT" \
     && pass "all 8 TLS WS broadcasts arrived in order, byte-exact (no desync)" \
     || fail "TLS WS broadcast burst (got '$WS_RESULT')"
 

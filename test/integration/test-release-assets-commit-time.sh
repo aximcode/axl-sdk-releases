@@ -18,6 +18,8 @@
 #
 # Usage: ./test/integration/test-release-assets-commit-time.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,7 +36,7 @@ check() {   # check NAME GOT WANT
 }
 
 WORK="$(mktemp -d -t axl-commit-time.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # The build wrapper stand-in: it is first asked for a tree (--print-prefix),
 # and says what SOURCE_DATE_EPOCH the driver resolved before refusing.

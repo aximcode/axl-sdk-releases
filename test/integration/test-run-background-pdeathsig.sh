@@ -27,6 +27,8 @@
 #
 # Usage: ./test/integration/test-run-background-pdeathsig.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,7 +41,7 @@ cleanup() {
     for p in "${QPIDS[@]}"; do kill -9 "$p" 2>/dev/null; done
     rm -rf "$WORK"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
@@ -76,7 +78,11 @@ mkdir -p "\$TEST_TMPDIR"
 TEST_QEMU_CMD=($(printf '%q ' "${IDLE_QEMU[@]}"))
 $body
 echo "\$QPID" > "$WORK/$name.qpid"
-sleep 600
+# exec, not a child: the shell BECOMES the sleep, same pid, so it is still the
+# QEMU's parent the SIGKILL below exercises -- and nothing is left behind. A
+# plain \`sleep 600\` was the shell's child, orphaned to init by that SIGKILL,
+# and lived on for ten minutes after every run (two per run).
+exec sleep 600
 EOF
     bash "$WORK/$name.sh" > "$WORK/$name.out" 2>&1 &
     child=$!

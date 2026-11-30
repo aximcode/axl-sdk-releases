@@ -23,6 +23,23 @@
  *     _axl_cleanup prints a one-line "Interrupted (Ctrl-C)" notice to
  *     stderr on this default path (suppressed when a handler is
  *     installed — that app owns its own interrupt messaging).
+ *   - An interrupted application hands the Ctrl-C back to the Shell
+ *     as it ends: it signals the Shell's ExecutionBreak again, after
+ *     the teardown, on both exit paths (main's return, axl_exit).
+ *     Observing the break consumed it, and the Shell's script runner
+ *     checks that event after each line, so without this a script
+ *     running the program would go on as if no Ctrl-C had come. With
+ *     it, the script stops, as for any Shell command; the interactive
+ *     Shell clears the event before each command it reads. Which
+ *     programs hand it back is bash's rule ("wait and cooperative
+ *     exit"): with no handler, always -- the break is what ended it;
+ *     with a handler, only when it calls axl_signal_reraise(), whatever
+ *     its exit code -- a program that handled the interrupt is taken to
+ *     have dealt with it. A driver image never does. Not covered: a
+ *     --minimal-runtime image, and a Ctrl-C that only axl_readline saw
+ *     (it ends the read without marking the program interrupted). A
+ *     program that runs Shell lines (axl_shell_execute_status) takes a
+ *     line's Ctrl-C for the line, as POSIX system(3), and goes on.
  *
  * @code
  * static volatile bool g_should_quit;
@@ -94,6 +111,28 @@ axl_signal_default(void);
  */
 AXL_WARN_UNUSED bool
 axl_interrupted(void);
+
+/**
+ * @brief End as a program the Ctrl-C ended: stop the script that ran it.
+ *
+ * The analogue of a POSIX handler re-raising SIGINT on itself
+ * (`kill(getpid(), SIGINT)`) so the shell knows the interrupt ended it.
+ * A program with a handler that cleans up and then ends because of the
+ * Ctrl-C calls this before it exits; as it ends, the runtime signals the
+ * Shell's break again, and the script that ran the program stops there,
+ * as for any Shell command. Without this call a program with a handler
+ * lets the script go on, whatever its exit code -- bash's rule: a child
+ * that handled the interrupt and exited is taken to have dealt with it.
+ * A program with no handler needs no call (the Ctrl-C is what ends it).
+ *
+ * It takes effect when the program ends, not at the call, and cannot be
+ * undone. It applies whether or not the runtime observed a Ctrl-C -- so a
+ * program that saw one only through axl_readline (which does not mark it
+ * interrupted) can still hand it on. No effect in a driver image, or in a
+ * --minimal-runtime image (which has no runtime teardown).
+ */
+void
+axl_signal_reraise(void);
 
 /**
  * @brief Terminate the app with guaranteed cleanup. Does not return.

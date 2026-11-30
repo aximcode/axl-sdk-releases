@@ -41,19 +41,30 @@ Checks: >
   -bugprone-multi-level-implicit-pointer-conversion,
   -bugprone-reserved-identifier,
   clang-analyzer-*,
-  -clang-analyzer-valist.Uninitialized,
+  -clang-analyzer-security.VAList,
   -clang-analyzer-security.ArrayBound
 
 # Checks disabled (and why), continued:
 #
-# - clang-analyzer-valist.Uninitialized
-#     False-positives on correct C variadic functions (every
-#     axl_*printf / log / format wrapper): the analyzer mis-models the
-#     path where an early return precedes va_start and reports va_end as
-#     "uninitialized" even when va_start always runs on the reaching
-#     path. Pure noise here — zero true positives — and it surfaces
-#     nondeterministically as unrelated header edits shift the analyzer's
-#     per-TU budget, blocking releases.
+# - clang-analyzer-security.VAList
+#     LLVM 22 folded the old valist.Uninitialized / Unterminated /
+#     CopyToSelf checkers into this one, and it does not recognise C23's
+#     va_start: under -std=gnu2x (our build) `va_start` expands to
+#     __builtin_c23_va_start, which the checker never matches, so every
+#     va_arg / va_end on a correctly started va_list reads as
+#     "uninitialized" once a path splits before it (an early return, a
+#     loop). Repro: a plain `va_start; va_arg loop; va_end` function is
+#     flagged with -std=c23 and clean with -std=gnu17. Fixed upstream by
+#     LLVM PR #192024 (merged 2026-05-06, after the 22.x branch; not in
+#     22.1.8): https://github.com/llvm/llvm-project/pull/192024
+#     RE-ENABLE when AXL_CLANG_TIDY_VERSION (cmake/AxlLint.cmake) moves to
+#     an LLVM that carries that fix (23+). Cost while off: the
+#     unterminated-va_list and va_copy-to-self reports LLVM 21's
+#     valist.Unterminated / valist.CopyToSelf gave; review covers those
+#     until the fix lands.
+#     It replaces the `-clang-analyzer-valist.Uninitialized` entry this
+#     file carried for the same symptom under LLVM 18-21; that name no
+#     longer exists in LLVM 22.
 #
 # - clang-analyzer-security.ArrayBound
 #     Spurious out-of-bounds reports on flexible-array / struct-field and

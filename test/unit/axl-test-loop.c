@@ -8,6 +8,7 @@
 #include <axl/axl-time.h>
 #include <axl/axl-wait.h>
 #include <uefi/axl-uefi.h>
+#include "../../src/loop/axl-loop-internal.h"  /* wait-event seams */
 
 /* WHY gBS->Stall AND NOT axl_usleep, throughout this file.
    axl_usleep/axl_msleep are the right answer nearly everywhere -- they idle
@@ -3507,6 +3508,178 @@ test_iterate_until_fails_closed(void)
 }
 
 // ---------------------------------------------------------------------------
+// A source whose event was closed while still registered. gBS->WaitForEvent
+// refuses a set holding an invalid event, so every wait failed at once; the
+// loop read that as "nothing fired" and waited again -- 100% CPU, and no
+// source, its own timers included, ever fired again (the AxlTcp nested-close
+// wedge, 3fbb831d). The loop names the source and removes it, once, and the
+// rest of the loop goes on. Driven twice on one loop: the second run must
+// not report it again, which it would were the source only skipped.
+// ---------------------------------------------------------------------------
+
+static char g_bad_event_expect[128];
+static int  g_bad_event_matches;
+static int  g_bad_event_errors;
+
+static void
+bad_event_capture(
+    int                level,
+    const char        *domain,
+    const char        *message,
+    const AxlRealtime *stamp,
+    void              *data)
+{
+    (void)domain;
+    (void)stamp;
+    (void)data;
+    if (level != AXL_LOG_ERROR) {
+        return;
+    }
+    g_bad_event_errors++;
+    if (axl_strcmp(message, g_bad_event_expect) == 0) {
+        g_bad_event_matches++;
+    }
+}
+
+static bool
+bad_event_noop(
+    void *data)
+{
+    (void)data;
+    return AXL_SOURCE_CONTINUE;
+}
+
+static bool
+bad_event_done(
+    void *data)
+{
+    axl_event_signal((AxlEvent *)data);
+    return AXL_SOURCE_REMOVE;
+}
+
+static void
+test_closed_event_source_removed(void)
+{
+    AxlLoop    *loop = axl_loop_new();
+    AxlEvent   *victim = axl_event_new();
+    AxlEvent   *done = axl_event_new();
+    AxlSourceId id = 0;
+    AxlStatus   rc1 = AXL_ERR;
+    AxlStatus   rc2 = AXL_ERR;
+    bool        hooked;
+
+    g_bad_event_matches = 0;
+    g_bad_event_errors  = 0;
+    hooked = axl_log_add_handler(bad_event_capture, NULL) == AXL_OK;
+    if (loop != NULL && victim != NULL && done != NULL) {
+        id = axl_loop_add_event(loop, axl_event_handle(victim), bad_event_noop, NULL);
+        axl_snprintf(g_bad_event_expect, sizeof(g_bad_event_expect),
+                     "loop: source %llu's event is not valid (closed while registered?) -- "
+                     "removing the source", (unsigned long long)id);
+        /* Every event the first wait uses exists BEFORE the close, and the
+           wait makes none (no timeout): an event created after it could be
+           given the closed one's memory -- a valid event again, which no
+           check can tell from the original. A wedge therefore hangs here
+           rather than failing; the harness names the stalled binary.
+           `done` is already signalled: the victim, in the first slot, fails
+           the wait before the firmware reaches it, and the loop's search
+           for the bad event consumes that signal -- it must not be lost. */
+        axl_event_free(victim);   /* closes the event under the registered source */
+        victim = NULL;
+        axl_event_signal(done);
+        rc1 = axl_loop_iterate_until(loop, done, 0);
+        axl_event_reset(done);
+        axl_loop_add_timeout(loop, 50, bad_event_done, done);
+        rc2 = axl_loop_iterate_until(loop, done, 2000000);
+    }
+    if (hooked) {
+        axl_log_remove_handler(bad_event_capture);
+    }
+    test_check(hooked && id != 0, "loop: closed event source: setup (log hook, source)");
+    test_check(rc1 == AXL_OK,
+               "loop: a source whose event was closed under it does not wedge the loop, nor "
+               "cost a signal already pending");
+    test_check(rc2 == AXL_OK,
+               "loop: after a closed event source is removed, a timer still fires");
+    test_check(g_bad_event_matches == 1 && g_bad_event_errors == 1,
+               "loop: closed event source: named once, exactly, and removed (the second run "
+               "does not report it again)");
+    axl_event_free(victim);
+    axl_event_free(done);
+    axl_loop_free(loop);
+}
+
+/* The loop's console key event and the Shell's break event are not the
+   loop's: it waits on whatever the console and the Shell hand it at
+   creation, and a console tap or device closes its own key event when it is
+   removed. A loop that outlives one would fail every wait. It says so once,
+   stops waiting on that event, and goes on. Each is installed through a
+   seam (the live ones belong to the firmware) and closed before the wait. */
+static void
+stale_wait_event_case(
+    bool        keypress,
+    const char *expect,
+    const char *what)
+{
+    AxlLoop  *loop = axl_loop_new();
+    AxlEvent *stale = axl_event_new();
+    AxlEvent *done = axl_event_new();
+    AxlStatus rc1 = AXL_ERR;
+    AxlStatus rc2 = AXL_ERR;
+    bool      hooked;
+    char      msg[160];
+
+    g_bad_event_matches = 0;
+    g_bad_event_errors  = 0;
+    axl_snprintf(g_bad_event_expect, sizeof(g_bad_event_expect), "%s", expect);
+    hooked = axl_log_add_handler(bad_event_capture, NULL) == AXL_OK;
+    if (loop != NULL && stale != NULL && done != NULL) {
+        if (keypress) {
+            /* The loop waits on the console's key event only without a
+               Shell (a boot target): model that, or it is never waited on. */
+            _axl_loop_set_break_event(loop, NULL);
+            _axl_loop_set_keypress_event(loop, axl_event_handle(stale));
+        } else {
+            _axl_loop_set_break_event(loop, axl_event_handle(stale));
+        }
+        /* The timer exists before the close (an event made after it could
+           take the closed one's memory), and is not yet signalled, so the
+           first wait reaches the stale event: the loop's own events sort
+           after every source, and a signalled source would win first. */
+        axl_loop_add_timeout(loop, 50, bad_event_done, done);
+        axl_event_free(stale);   /* closed while the loop holds it */
+        stale = NULL;
+        rc1 = axl_loop_iterate_until(loop, done, 0);
+        axl_event_reset(done);
+        axl_loop_add_timeout(loop, 50, bad_event_done, done);
+        rc2 = axl_loop_iterate_until(loop, done, 2000000);
+    }
+    if (hooked) {
+        axl_log_remove_handler(bad_event_capture);
+    }
+    axl_snprintf(msg, sizeof(msg), "loop: a stale %s does not wedge the loop, and a timer "
+                 "still fires after it", what);
+    test_check(hooked && rc1 == AXL_OK && rc2 == AXL_OK, msg);
+    axl_snprintf(msg, sizeof(msg), "loop: a stale %s is reported once, exactly, and not "
+                 "waited on again", what);
+    test_check(g_bad_event_matches == 1 && g_bad_event_errors == 1, msg);
+    axl_event_free(stale);
+    axl_event_free(done);
+    axl_loop_free(loop);
+}
+
+static void
+test_stale_loop_wait_events(void)
+{
+    stale_wait_event_case(true,
+                          "loop: the console's key event is not valid (console replaced?) "
+                          "-- no longer waiting on it", "console key event");
+    stale_wait_event_case(false,
+                          "loop: the Shell's break event is not valid -- no longer waiting "
+                          "on it", "Shell break event");
+}
+
+// ---------------------------------------------------------------------------
 // Dispatch fairness: sources that stay signalled share the loop round-robin
 //
 // Each iteration dispatches ONE source. gBS->WaitForEvent returns the
@@ -3720,6 +3893,8 @@ test_loop_main(
     test_intercept_break_flag();
     test_source_ids_globally_unique();
     test_iterate_until_fails_closed();
+    test_closed_event_source_removed();
+    test_stale_loop_wait_events();
     test_dispatch_fairness_non_blocking();
     test_dispatch_fairness_blocking();
 

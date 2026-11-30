@@ -1187,6 +1187,83 @@ test_time_set(void)
                "time: a rejected set leaves the read path intact");
 }
 
+/* Seconds from @a a to @a b, both read within a day of each other. */
+static int64_t
+realtime_delta_s(
+    const AxlRealtime  *a,
+    const AxlRealtime  *b
+    )
+{
+    int64_t sa = (int64_t)a->hour * 3600 + a->minute * 60 + a->second;
+    int64_t sb = (int64_t)b->hour * 3600 + b->minute * 60 + b->second;
+
+    if (b->day != a->day) {
+        sb += 86400;
+    }
+    return sb - sa;
+}
+
+/* A clock read above TPL_CALLBACK. GetTime is callable only up to
+   TPL_CALLBACK (UEFI 2.11 Table 7.1), and EDK2's PcRtc takes its lock AT
+   TPL_CALLBACK -- a call from TPL_NOTIFY wedges x64 OVMF. Every log record
+   stamps itself with this read, so a log line from a TPL_NOTIFY notify
+   (the console input registry's, a TPL_NOTIFY loop callback) used to hang
+   the box. The read is served from the last reading instead, ADVANCED by
+   the monotonic time since: the stall below makes a frozen reading (the
+   last one, served as it was) fail on every arch, not only where the
+   firmware would have hung. */
+static void
+test_time_above_callback(void)
+{
+    AxlRealtime before;
+    AxlRealtime at_notify;
+    AxlRealtime at_high;
+    AxlRealtime after;
+    int         rc_notify;
+    int         rc_high;
+    int         rc_set;
+    int         rc_wake;
+    bool        enabled = false;
+    unsigned    prev;
+    int64_t     moved;
+
+    test_check(axl_time_realtime(&before) == AXL_OK && before.year >= 2000,
+               "time: a read at the caller's level primes the cache");
+    axl_msleep(1500);
+
+    prev      = axl_tpl_raise(AXL_TPL_NOTIFY);
+    rc_notify = axl_time_realtime(&at_notify);
+    axl_tpl_restore(prev);
+    moved = realtime_delta_s(&before, &at_notify);
+    test_check(rc_notify == AXL_OK && moved >= 1 && moved <= 5,
+               "time: a read at TPL_NOTIFY is the last reading advanced by the time since");
+
+    prev    = axl_tpl_raise(AXL_TPL_HIGH_LEVEL);
+    rc_high = axl_time_realtime(&at_high);
+    axl_tpl_restore(prev);
+    moved = realtime_delta_s(&before, &at_high);
+    test_check(rc_high == AXL_OK && moved >= 1 && moved <= 5,
+               "time: a read at TPL_HIGH_LEVEL is the last reading advanced by the time since");
+
+    test_check(axl_time_realtime(&after) == AXL_OK
+               && realtime_delta_s(&at_high, &after) >= -1
+               && realtime_delta_s(&at_high, &after) <= 1,
+               "time: a firmware read once the level drops agrees with the served one");
+
+    /* The rest of the RTC group has the same limit and no cached answer:
+       refused without reaching firmware. The write names the time just
+       read, so a broken guard that DID reach firmware moves the clock by
+       at most the read's age. */
+    prev    = axl_tpl_raise(AXL_TPL_NOTIFY);
+    rc_set  = axl_time_set_realtime(&after);
+    rc_wake = axl_time_get_wakeup(&enabled, NULL, NULL);
+    axl_tpl_restore(prev);
+    test_check(rc_set == AXL_ERR,
+               "time: a clock write at TPL_NOTIFY is refused");
+    test_check(rc_wake == AXL_ERR,
+               "time: a wake-alarm read at TPL_NOTIFY is refused");
+}
+
 /* RTC wake alarm.
  *
  * Firmware-lifecycle API, so the assertions are the SAFE ones: what this
@@ -1437,6 +1514,82 @@ test_timer_resolution(void)
     test_check(axl_timer_resolution_end(a) == AXL_OK
                    && axl_timer_period_us() == 10000,
                "timer_res: and its end restores 10 ms");
+}
+
+// axl_timer_resolution_relax -- the other direction: a slower tick while
+// nothing asks for a finer one. Every case ends where it started, at 10 ms.
+static void
+test_timer_resolution_relax(void)
+{
+    AxlTimerResolutionId r = 0;
+    AxlTimerResolutionId r2 = 0;
+    AxlTimerResolutionId a = 0;
+    uint32_t granted = 0;
+
+    test_check(axl_timer_resolution_relax(50000, NULL, NULL) == AXL_INVALID,
+               "timer_relax: NULL id -> AXL_INVALID");
+    test_check(axl_timer_resolution_relax(0, &r, NULL) == AXL_INVALID && r == 0,
+               "timer_relax: period 0 -> AXL_INVALID, id untouched");
+    test_check(axl_timer_resolution_relax(AXL_TIMER_RESOLUTION_MAX_US + 1, &r, NULL)
+                   == AXL_INVALID && r == 0,
+               "timer_relax: period over the maximum -> AXL_INVALID");
+    test_check(axl_timer_period_us() == 10000,
+               "timer_relax: refused relaxes change nothing");
+
+    test_check(axl_timer_resolution_relax(50000, &r, &granted) == AXL_OK
+                   && r != 0 && granted == 50000,
+               "timer_relax: relax(50000) granted 50000");
+    test_check(axl_timer_period_us() == 50000,
+               "timer_relax: the firmware now ticks at 50 ms");
+    test_check(timer_res_fires_in_100ms() <= 3,
+               "timer_relax: at 50 ms a 1 ms loop timer fires at most ~2x in 100 ms");
+
+    test_check(axl_timer_resolution_begin(1000, &a, &granted) == AXL_OK
+                   && a != 0 && a != r && granted == 1000,
+               "timer_relax: a begin(1000) under a relax is granted 1000");
+    test_check(axl_timer_resolution_end(a) == AXL_OK
+                   && axl_timer_period_us() == 50000,
+               "timer_relax: ending the begin puts the relax back in force");
+
+    test_check(axl_timer_resolution_relax(20000, &r2, &granted) == AXL_OK
+                   && r2 != 0 && r2 != r && granted == 20000,
+               "timer_relax: of two relaxes the finer applies");
+    test_check(axl_timer_resolution_end(r2) == AXL_OK
+                   && axl_timer_period_us() == 50000,
+               "timer_relax: ending the finer relax leaves the other");
+
+    test_check(axl_timer_resolution_relax(5000, &r2, &granted) == AXL_OK
+                   && granted == 10000 && axl_timer_period_us() == 10000,
+               "timer_relax: a relax under the found 10 ms holds the tick at 10 ms");
+    test_check(axl_timer_resolution_end(r2) == AXL_OK
+                   && axl_timer_period_us() == 50000,
+               "timer_relax: and its end lets the 50 ms relax apply again");
+
+    test_check(axl_timer_resolution_end(r) == AXL_OK
+                   && axl_timer_period_us() == 10000,
+               "timer_relax: ending the last relax restores 10 ms");
+    test_check(axl_timer_resolution_end(r) == AXL_INVALID,
+               "timer_relax: ending a relax twice -> AXL_INVALID");
+
+    test_check(axl_timer_resolution_begin(1000, &a, NULL) == AXL_OK
+                   && axl_timer_resolution_relax(50000, &r, &granted) == AXL_OK
+                   && granted == 1000 && axl_timer_period_us() == 1000,
+               "timer_relax: a relax made while a begin is held changes nothing yet");
+    test_check(axl_timer_resolution_end(a) == AXL_OK
+                   && axl_timer_period_us() == 50000,
+               "timer_relax: it applies once the begin ends");
+    test_check(axl_timer_resolution_end(r) == AXL_OK
+                   && axl_timer_period_us() == 10000,
+               "timer_relax: and its end restores 10 ms");
+
+    /* Under 1 ms is accepted (rounded up to 1 ms), not refused like 0 --
+       and, being under the found tick, changes nothing. */
+    test_check(axl_timer_resolution_relax(300, &r, &granted) == AXL_OK
+                   && granted == 10000,
+               "timer_relax: a period under 1 ms is accepted, and under the found tick changes nothing");
+    test_check(axl_timer_resolution_end(r) == AXL_OK
+                   && axl_timer_period_us() == 10000,
+               "timer_relax: and its end leaves 10 ms");
 }
 
 static void
@@ -7238,6 +7391,7 @@ extern void _axl_console_tap_test_setup(AxlConsoleTap *t, const AxlConsoleOps *o
                                         void *user, uint32_t cols, uint32_t rows,
                                         bool auto_alt, bool input_capture);
 extern void _axl_console_tap_test_conout_begin(AxlConsoleTap *t, bool passthrough);
+extern EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *_axl_console_tap_test_conout(AxlConsoleTap *t);
 extern void _axl_console_tap_test_teardown(void);
 extern bool _axl_console_tap_test_pop_key(AxlConsoleTap *t, uint16_t *scan,
                                           uint16_t *unicode);
@@ -7703,6 +7857,136 @@ test_console_vt_enc_colour_live_equals_repaint(void)
         axl_console_vt_enc_free(e);
     }
 }
+
+/* A SIMPLE_TEXT_OUTPUT producer re-sets its attribute around every character
+   (the Shell does), and the encoder used to send each one: `type` of 972 KB sent
+   20.4 MB, an SGR before and after every character. The terminal already has
+   the pen, so an SGR goes out only when the pen CHANGES -- and the late-join
+   model, fed from the bytes that went out, must end with the same cells as a
+   model fed the old, repeated stream. */
+#define VT_SGR_A "\x1b[0;37;40m"   /* UEFI EFI_LIGHTGRAY on EFI_BLACK */
+#define VT_SGR_B "\x1b[0;93;44m"   /* UEFI EFI_YELLOW on EFI_BLUE */
+
+static char   vt_ref_cap[512];
+static size_t vt_ref_len;
+
+static void
+vt_ref_sink(const char *bytes, size_t len, void *user)
+{
+    (void)user;
+    for (size_t i = 0; i < len && vt_ref_len < sizeof(vt_ref_cap) - 1; i++) {
+        vt_ref_cap[vt_ref_len++] = bytes[i];
+    }
+    vt_ref_cap[vt_ref_len] = '\0';
+}
+
+static void
+test_console_vt_enc_sgr_on_change_only(void)
+{
+    AxlConsoleVtEncConfig cfg = { .sink = cm_cap_sink, .cols = 10, .rows = 2 };
+    AxlConsoleVtEnc      *e   = axl_console_vt_enc_new(&cfg);
+    void                 *u   = NULL;
+    const AxlConsoleOps  *ops = axl_console_vt_enc_ops(e, &u);
+    test_check(e != NULL && ops != NULL, "vt_enc sgr: new");
+    if (e == NULL || ops == NULL) {
+        axl_console_vt_enc_free(e);
+        return;
+    }
+    AxlConsolePen a = { .fg = { .kind = AXL_CONSOLE_COLOR_INDEXED, .idx = 7 },
+                        .bg = { .kind = AXL_CONSOLE_COLOR_INDEXED, .idx = 0 } };
+    AxlConsolePen b = { .fg = { .kind = AXL_CONSOLE_COLOR_INDEXED, .idx = 14 },
+                        .bg = { .kind = AXL_CONSOLE_COLOR_INDEXED, .idx = 1 } };
+
+    /* The Shell's shape: pen, char, pen, pen, char, pen -- then a change and back. */
+    cm_cap_reset();
+    ops->clear_screen(u);
+    ops->set_pen(u, &a);
+    ops->output_text(u, "a", 1);
+    ops->set_pen(u, &a);
+    ops->set_pen(u, &a);
+    ops->output_text(u, "b", 1);
+    ops->set_pen(u, &a);
+    ops->set_pen(u, &b);
+    ops->output_text(u, "c", 1);
+    ops->set_pen(u, &a);
+    ops->output_text(u, "d", 1);
+    test_check(axl_strcmp(cm_cap, "\x1b[2J\x1b[H" VT_SGR_A "ab" VT_SGR_B "c" VT_SGR_A "d") == 0,
+               "vt_enc sgr: one SGR per real pen change, none for a repeat");
+
+    /* The model those bytes fed holds the same screen as one fed the repeats. */
+    AxlConsoleScreen *ref = axl_console_screen_new(2, 10);
+    static const char old_stream[] =
+        "\x1b[2J\x1b[H" VT_SGR_A "a" VT_SGR_A VT_SGR_A "b" VT_SGR_A VT_SGR_B "c"
+        VT_SGR_A "d";
+    test_check(ref != NULL, "vt_enc sgr: reference model");
+    if (ref != NULL) {
+        axl_console_screen_feed(ref, (const uint8_t *)old_stream, sizeof(old_stream) - 1);
+        vt_ref_len    = 0;
+        vt_ref_cap[0] = '\0';
+        test_check(axl_console_screen_snapshot(ref, vt_ref_sink, NULL) == AXL_OK,
+                   "vt_enc sgr: reference snapshot");
+        vt_ref_sink(VT_SGR_A, sizeof(VT_SGR_A) - 1, NULL);   /* the console's pen, last */
+        cm_cap_reset();
+        test_check(axl_console_vt_enc_snapshot(e, cm_cap_sink, NULL) == AXL_OK,
+                   "vt_enc sgr: snapshot");
+        test_check(axl_strcmp(cm_cap, vt_ref_cap) == 0,
+                   "vt_enc sgr: repaint equals one from the repeated stream");
+        axl_console_screen_free(ref);
+    }
+
+    /* A general (axl-vterm) pen dedups the same way. */
+    AxlConsolePen t = { .fg = { .kind = AXL_CONSOLE_COLOR_RGB, .r = 1, .g = 2, .b = 3 },
+                        .bg = { .kind = AXL_CONSOLE_COLOR_DEFAULT } };
+    cm_cap_reset();
+    ops->set_pen(u, &t);
+    ops->set_pen(u, &t);
+    test_check(axl_strcmp(cm_cap, "\x1b[0;38;2;1;2;3;49m") == 0,
+               "vt_enc sgr: a repeated truecolour pen goes out once");
+
+    /* An alternate-screen switch repaints and ends on the console's pen, so the
+       same pen after it is still a repeat. */
+    AxlConsoleValue on  = { .kind = AXL_CONSOLE_VALUE_BOOL, .u.boolean = true };
+    AxlConsoleValue off = { .kind = AXL_CONSOLE_VALUE_BOOL, .u.boolean = false };
+    static const char t_sgr[] = "\x1b[0;38;2;1;2;3;49m";
+    cm_cap_reset();
+    (void)ops->set_term_prop(u, AXL_CONSOLE_PROP_ALT_SCREEN, &on);
+    test_check(cm_cap_len >= sizeof(t_sgr) - 1
+               && axl_strcmp(cm_cap + cm_cap_len - (sizeof(t_sgr) - 1), t_sgr) == 0,
+               "vt_enc sgr: a 1049 repaint ends on the console's pen");
+    cm_cap_reset();
+    ops->set_pen(u, &t);
+    test_check(cm_cap_len == 0, "vt_enc sgr: the pen after a 1049 repaint is a repeat");
+
+    /* Out of memory the switch goes out bare -- and 1049l restores the pen
+       the terminal saved at 1049h -- so the pen after it is unknown. */
+    axl_mem_fail_next_alloc(1);
+    cm_cap_reset();
+    (void)ops->set_term_prop(u, AXL_CONSOLE_PROP_ALT_SCREEN, &off);
+    axl_mem_fail_next_alloc(0);   /* disarm, should the switch not have allocated */
+    test_check(axl_strcmp(cm_cap, "\x1b[?1049l") == 0,
+               "vt_enc sgr: CONTROL: the failed allocation sent the switch bare");
+    cm_cap_reset();
+    ops->set_pen(u, &t);
+    test_check(axl_strcmp(cm_cap, t_sgr) == 0, "vt_enc sgr: a bare 1049 switch re-arms the pen");
+
+    /* reset() says the far terminal's state is unknown: the pen goes out again. */
+    axl_console_vt_enc_reset(e);
+    cm_cap_reset();
+    ops->set_pen(u, &t);
+    test_check(axl_strcmp(cm_cap, "\x1b[0;38;2;1;2;3;49m") == 0,
+               "vt_enc sgr: reset re-arms the pen");
+
+    /* Text carrying a raw ESC can change the terminal's pen behind the encoder's
+       back, so the next pen goes out even if it is the same. */
+    cm_cap_reset();
+    ops->output_text(u, "\x1b[7mX", 5);
+    ops->set_pen(u, &t);
+    test_check(axl_strcmp(cm_cap, "\x1b[7mX\x1b[0;38;2;1;2;3;49m") == 0,
+               "vt_enc sgr: a raw ESC in text re-arms the pen");
+    axl_console_vt_enc_free(e);
+}
+#undef VT_SGR_A
+#undef VT_SGR_B
 
 static void
 test_console_vt_enc_cursor_tracking(void)
@@ -8883,6 +9167,251 @@ test_console_device_uninstall_in_call(void)
                "device_uninstall: the device is gone");
 }
 
+/* A line the image logs from INSIDE a call into its own console wrapper -- an op
+   the Shell's OutputString drove into a share or a renderer that logs -- went
+   back through that same wrapper while the Shell's string was still being
+   emitted: it landed between the encoder's 256-byte chunks, it moved the cursor
+   the outer write's tracking then counted from, and an op that logs on every
+   write recursed without bound. The fixture points gST's ConOut and StdErr at a
+   seam device, so the log's real console path IS the re-entry. */
+extern void _axl_log_set_console_quiet_raised(bool on);
+
+#define LIC_RUN    300   /* past the encoder's 256-byte chunk: two output_text ops */
+#define LIC_FLOOD  100   /* more lines than the hold keeps */
+
+static char   lic_cap[4096];
+static size_t lic_len;
+static int    lic_mode;     /* 0: the op only records; 1: it logs on its first
+                               call; 2: it logs on every call; 3: it logs
+                               LIC_FLOOD lines on its first call */
+static int    lic_logged;
+static int    lic_seen;     /* "op line" records a handler received */
+
+static void
+lic_output_text(void *u, const char *utf8, size_t len)
+{
+    (void)u;
+    for (size_t i = 0; i < len && lic_len < sizeof(lic_cap) - 1; i++) {
+        lic_cap[lic_len++] = utf8[i];
+    }
+    lic_cap[lic_len] = '\0';
+    if (lic_mode == 2 || (lic_mode == 1 && lic_logged == 0)) {
+        lic_logged++;
+        axl_log_full(AXL_LOG_WARNING, NULL, NULL, 0, "op line %d", lic_logged);
+    } else if (lic_mode == 3 && lic_logged == 0) {
+        while (lic_logged < LIC_FLOOD) {
+            lic_logged++;
+            axl_log_full(AXL_LOG_WARNING, NULL, NULL, 0, "op line %d", lic_logged);
+        }
+    }
+}
+
+static void
+lic_handler(int level, const char *domain, const char *message,
+            const AxlRealtime *stamp, void *data)
+{
+    (void)level;
+    (void)domain;
+    (void)stamp;
+    (void)data;
+    if (axl_strncmp(message, "op line", 7) == 0) {
+        lic_seen++;
+    }
+}
+
+static const AxlConsoleOps lic_ops = { .output_text = lic_output_text };
+
+/* test_check under "log_in_call <producer>: <what>". */
+static void
+lic_check(const char *who, bool cond, const char *what)
+{
+    char name[192];
+    axl_snprintf(name, sizeof(name), "log_in_call %s: %s", who, what);
+    test_check(cond, name);
+}
+
+/* Make @p co gST's console (ConOut and StdErr), plain lines without a time or
+   colour, or put the saved console back. Nothing may print through
+   test_check while @p co stands in: its output is the thing under test. */
+static void
+lic_console(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *co)
+{
+    static EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *save_out;
+    static EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *save_err;
+
+    if (co != NULL) {
+        save_out = gST->ConOut;
+        save_err = gST->StdErr;
+        axl_log_set_console_timestamp(false);
+        axl_log_set_console_color(false);
+        gST->ConOut = co;
+        gST->StdErr = co;
+    } else {
+        gST->ConOut = save_out;
+        gST->StdErr = save_err;
+        axl_log_set_console_timestamp(true);
+        axl_log_set_console_color(true);
+    }
+}
+
+/* One write of @p s through @p co with the op in @p mode, capture reset. */
+static void
+lic_write(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *co, int mode, const CHAR16 *s)
+{
+    lic_len    = 0;
+    lic_mode   = mode;
+    lic_logged = 0;
+    co->OutputString(co, (CHAR16 *)s);
+    lic_mode = 0;
+}
+
+/* A line logged outside every console call: it writes the held lines first. */
+static void
+lic_after(void)
+{
+    axl_log_full(AXL_LOG_WARNING, NULL, NULL, 0, "after");
+}
+
+/* Drive @p co -- a console wrapper's ConOut, standing in for gST's -- through
+   every case, judged under @p who. @p at_return is what the first case's
+   write alone leaves: the tap writes held lines when its call returns (it is
+   the outermost console code); the device never does (ConSplitter's loop is
+   still running around it), so its lines wait for the next line logged
+   outside a call. @p every_want is the bounded-recursion case's whole output,
+   which differs by that same rule. Each case is judged before the next runs,
+   and the one that would recurse without the hold runs last, so a broken hold
+   fails the cases before it rather than only crashing. */
+static void
+lic_drive(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *co, const char *who, bool flushes_on_return,
+          const char *every_want)
+{
+    static CHAR16 run[LIC_RUN + 1];
+    static char   ret_want[LIC_RUN + 64];
+    static char   want[LIC_RUN + 64];
+    for (size_t i = 0; i < LIC_RUN; i++) {
+        run[i]  = L'a';
+        want[i] = 'a';
+    }
+    run[LIC_RUN] = 0;
+    want[LIC_RUN] = '\0';
+    axl_strlcpy(ret_want, want, sizeof(ret_want));
+    if (flushes_on_return) {
+        axl_strlcat(ret_want, "[WARN]  op line 1\r\n", sizeof(ret_want));
+    }
+    axl_strlcat(want, "[WARN]  op line 1\r\n[WARN]  after\r\n", sizeof(want));
+
+    /* Loud (no service log): the line never lands inside the call; it comes
+       out whole, after the string and before the next line. */
+    static char at_return[sizeof(lic_cap)];
+    lic_console(co);
+    lic_write(co, 1, run);
+    axl_strlcpy(at_return, lic_cap, sizeof(at_return));
+    lic_after();
+    int32_t col = co->Mode->CursorColumn;
+    int32_t row = co->Mode->CursorRow;
+    lic_console(NULL);
+    lic_check(who, axl_strcmp(at_return, ret_want) == 0,
+              flushes_on_return
+                  ? "the held line is written as the call returns, after the string"
+                  : "nothing is written as the call returns (inside ConSplitter)");
+    lic_check(who, axl_strcmp(lic_cap, want) == 0,
+              "a line logged inside OutputString follows the whole string and "
+              "precedes the next line, not between its chunks");
+    /* 300 cells from (0,0) end at row 3 col 60; the 17-cell line fits, its
+       CRLF homes row 4, and "[WARN]  after" homes row 5. Tracking the held
+       line before the string would leave col 60. */
+    lic_check(who, col == 0 && row == 5, "the cursor counts the string, then the lines");
+
+    /* Quiet (a running service): the line stays off the console; the
+       service's log -- a handler -- still receives it. */
+    lic_console(co);
+    _axl_log_set_console_quiet_raised(true);
+    axl_log_add_handler(lic_handler, NULL);
+    lic_seen = 0;
+    lic_write(co, 1, L"q");
+    lic_after();   /* a flush point: a line held instead of dropped shows here */
+    axl_log_remove_handler(lic_handler);
+    _axl_log_set_console_quiet_raised(false);
+    lic_console(NULL);
+    lic_check(who, axl_strcmp(lic_cap, "q[WARN]  after\r\n") == 0,
+              "quiet, the line stays off the console entirely");
+    lic_check(who, lic_seen == 1, "quiet, a handler still receives the line");
+
+    /* More lines than the hold keeps: the rest are counted, and the flush
+       says how many, so none vanish unannounced. Shown lines run
+       "op line 1".."op line N" in order, then one count line, then "after". */
+    lic_console(co);
+    lic_write(co, 3, L"f");
+    lic_after();
+    lic_console(NULL);
+    unsigned    shown = 0;
+    const char *p     = lic_cap + 1;   /* after the "f" */
+    char        expect[40];
+    for (;;) {
+        int n = axl_snprintf(expect, sizeof(expect), "[WARN]  op line %u\r\n", shown + 1);
+        if (axl_strncmp(p, expect, (size_t)n) != 0) {
+            break;
+        }
+        p += n;
+        shown++;
+    }
+    char tail[160];
+    axl_snprintf(tail, sizeof(tail), "[WARN]  %u console line(s) logged during a "
+                 "console write were not shown\r\n[WARN]  after\r\n",
+                 LIC_FLOOD - shown);
+    lic_check(who, lic_cap[0] == 'f' && shown > 0 && shown < LIC_FLOOD
+                       && axl_strcmp(p, tail) == 0,
+              "a full hold shows what it kept, in order, then the exact count it "
+              "could not");
+
+    /* An op that logs on EVERY write: writing a held line logs another,
+       which waits for the next flush rather than recursing. The op stays on
+       through the "after" line, then a second, with the op off, drains. */
+    static char every[sizeof(lic_cap)];
+    lic_console(co);
+    lic_write(co, 2, L"x");
+    lic_mode = 2;
+    lic_after();
+    lic_mode = 0;
+    axl_log_full(AXL_LOG_WARNING, NULL, NULL, 0, "after2");
+    axl_strlcpy(every, lic_cap, sizeof(every));
+    lic_console(NULL);
+    lic_check(who, axl_strcmp(every, every_want) == 0,
+              "an op logging on every write is bounded -- each held line's own "
+              "line waits for the next flush");
+}
+
+static void
+test_console_device_log_in_call(void)
+{
+    AxlConsoleDevice *d = _axl_console_device_new_for_test();
+    _axl_console_device_test_begin_output(d, &lic_ops, NULL);
+    /* "x": op line 1 held. "after" flushes it, and its write logs 2; the
+       "after" write itself logs 3. "after2" (op off) flushes 2 and 3. */
+    lic_drive(_axl_console_device_test_conout(d), "device", false,
+              "x[WARN]  op line 1\r\n[WARN]  after\r\n"
+              "[WARN]  op line 2\r\n[WARN]  op line 3\r\n[WARN]  after2\r\n");
+    _axl_console_device_test_end(d);
+}
+
+static void
+test_console_tap_log_in_call(void)
+{
+    AxlConsoleTap *t = _axl_console_tap_new_for_test();
+    _axl_console_tap_test_setup(t, &lic_ops, NULL, 80, 25, false, false);
+    _axl_console_tap_test_conout_begin(t, /*passthrough=*/false);
+    /* "x": op line 1 is written as the call returns, and its write logs 2.
+       "after" flushes 2 (whose write logs 3), and its own write logs 4; that
+       write's return flushes 3 and 4, whose writes log 5 and 6. "after2" (op
+       off) flushes 5 and 6. Every flush wrote only what it found. */
+    lic_drive(_axl_console_tap_test_conout(t), "tap", true,
+              "x[WARN]  op line 1\r\n[WARN]  op line 2\r\n[WARN]  after\r\n"
+              "[WARN]  op line 3\r\n[WARN]  op line 4\r\n"
+              "[WARN]  op line 5\r\n[WARN]  op line 6\r\n[WARN]  after2\r\n");
+    _axl_console_tap_test_teardown();
+    axl_free(t);
+}
+
 /* A keyboard driver fires a key's notifies when the key is PRESSED, even when its
    queue is full and the key itself is dropped (EDK2 TerminalDxe
    EfiKeyFiFoInsertOneKey runs the notify scan before its full check). Without
@@ -8929,6 +9458,439 @@ test_console_device_notify_full_ring(void)
     ex->UnregisterKeyNotify(ex, hc);
     ex->UnregisterKeyNotify(ex, ha);
     _axl_console_device_test_end(d);
+}
+
+/* The registry has no fixed capacity. Each UEFI Shell registers 8 key notifies
+   through ConSplitter, so two Shells (an agent Shell plus a nested one) put 17
+   on the device; a fixed table of 16 refused the 17th, ConSplitter's ConInEx
+   add failed, its ConIn binding could never be stopped, and every uninstall was
+   refused. Forty distinct keys: each registration succeeds, each fires exactly
+   its own notify once, each unregisters once, and the instance tears down with
+   nothing leaked (the leak gate checks that). */
+#define NOTIFY_MANY      40
+#define NOTIFY_MANY_BASE 0x100
+
+/* The registry changes only at TPL_NOTIFY and keeps allocation and free out of
+   those sections (and out of the firing walk), so it never depends on the
+   allocator being safe there. The engine counts every section that moved the
+   allocator's counters while this check is on; each registry test runs under
+   it and requires zero. */
+extern void   _axl_console_input_test_mem_check(bool on);
+extern size_t _axl_console_input_test_mem_violations(void);
+
+static void
+notify_mem_check_end(const char *what)
+{
+    size_t v = _axl_console_input_test_mem_violations();
+    _axl_console_input_test_mem_check(false);
+    if (v != 0) {
+        axl_printf("  (%s: %u registry sections allocated or freed at TPL_NOTIFY)\n",
+                   what, (unsigned)v);
+    }
+    test_check(v == 0, what);
+}
+
+static int g_notify_many_hits[NOTIFY_MANY];
+
+static EFI_STATUS EFIAPI
+notify_many_cb(EFI_KEY_DATA *kd)
+{
+    uint16_t u = kd->Key.UnicodeChar;
+    if (u >= NOTIFY_MANY_BASE && u < NOTIFY_MANY_BASE + NOTIFY_MANY) {
+        g_notify_many_hits[u - NOTIFY_MANY_BASE]++;
+    }
+    return EFI_SUCCESS;
+}
+
+static void
+test_console_device_notify_many(void)
+{
+    AxlConsoleDevice *d = _axl_console_device_new_for_test();
+    _axl_console_device_test_begin(d, /*take_input=*/true);
+    _axl_console_input_test_mem_check(true);
+    EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *ex = _axl_console_device_test_coninex(d);
+    EFI_SIMPLE_TEXT_INPUT_PROTOCOL    *in = _axl_console_device_test_conin(d);
+    void   *h[NOTIFY_MANY];
+    size_t  ok = 0;
+    size_t  distinct = 0;
+
+    for (size_t i = 0; i < NOTIFY_MANY; i++) {
+        EFI_KEY_DATA reg = key_data(0, (uint16_t)(NOTIFY_MANY_BASE + i), 0, 0);
+        h[i] = NULL;
+        if (ex->RegisterKeyNotify(ex, &reg, notify_many_cb, &h[i]) == EFI_SUCCESS
+            && h[i] != NULL) {
+            ok++;
+        }
+    }
+    test_check(ok == NOTIFY_MANY,
+               "notify_many: all 40 RegisterKeyNotify calls return EFI_SUCCESS");
+    for (size_t i = 0; i < NOTIFY_MANY; i++) {
+        bool unique = true;
+        for (size_t j = 0; j < i; j++) {
+            if (h[j] == h[i]) {
+                unique = false;
+            }
+        }
+        distinct += unique ? 1 : 0;
+    }
+    test_check(distinct == NOTIFY_MANY, "notify_many: the 40 handles are distinct");
+
+    axl_memset(g_notify_many_hits, 0, sizeof(g_notify_many_hits));
+    for (size_t i = 0; i < NOTIFY_MANY; i++) {
+        axl_console_device_inject_key(d, 0, (uint16_t)(NOTIFY_MANY_BASE + i));
+        dev_ring_drain_count(in);
+    }
+    size_t once = 0;
+    for (size_t i = 0; i < NOTIFY_MANY; i++) {
+        once += (g_notify_many_hits[i] == 1) ? 1 : 0;
+    }
+    test_check(once == NOTIFY_MANY,
+               "notify_many: each of the 40 keys fires its own notify exactly once");
+
+    /* Unregister in an order that is neither registration order nor its
+       reverse, so removal from the middle is exercised. */
+    size_t unreg = 0;
+    for (size_t k = 0; k < NOTIFY_MANY; k++) {
+        size_t i = (k * 7) % NOTIFY_MANY;   /* 7 is coprime with 40 */
+        unreg += (ex->UnregisterKeyNotify(ex, h[i]) == EFI_SUCCESS) ? 1 : 0;
+    }
+    test_check(unreg == NOTIFY_MANY,
+               "notify_many: all 40 UnregisterKeyNotify calls return EFI_SUCCESS");
+    test_check(ex->UnregisterKeyNotify(ex, h[0]) == EFI_INVALID_PARAMETER,
+               "notify_many: a second unregister of a handle is EFI_INVALID_PARAMETER");
+    test_check(ex->UnregisterKeyNotify(ex, &ok) == EFI_INVALID_PARAMETER,
+               "notify_many: a handle we never minted is EFI_INVALID_PARAMETER");
+
+    axl_memset(g_notify_many_hits, 0, sizeof(g_notify_many_hits));
+    for (size_t i = 0; i < NOTIFY_MANY; i++) {
+        axl_console_device_inject_key(d, 0, (uint16_t)(NOTIFY_MANY_BASE + i));
+        dev_ring_drain_count(in);
+    }
+    size_t fired = 0;
+    for (size_t i = 0; i < NOTIFY_MANY; i++) {
+        fired += (size_t)g_notify_many_hits[i];
+    }
+    test_check(fired == 0, "notify_many: no unregistered notify fires");
+
+    /* A slot freed after the table was full is reusable, and the device can
+       still be torn down with registrations outstanding (ConSplitter does not
+       always unregister before it is disconnected): _test_end frees them, and
+       the leak gate fails the run if it did not. */
+    ok = 0;
+    for (size_t i = 0; i < NOTIFY_MANY; i++) {
+        EFI_KEY_DATA reg = key_data(0, (uint16_t)(NOTIFY_MANY_BASE + i), 0, 0);
+        ok += (ex->RegisterKeyNotify(ex, &reg, notify_many_cb, &h[i]) == EFI_SUCCESS) ? 1 : 0;
+    }
+    test_check(ok == NOTIFY_MANY,
+               "notify_many: all 40 register again once the registry has been emptied");
+    notify_mem_check_end("notify_many: no registry section allocates or frees at TPL_NOTIFY");
+    _axl_console_device_test_end(d);
+}
+
+/* Registering the same (key, function) pair again hands back the EXISTING
+   handle and does not add a second entry, as EDK2's own input drivers do
+   (TerminalConInRegisterKeyNotify, the PS/2 and USB keyboard drivers). With
+   no capacity bound, a registrant that re-registers its list (ConSplitter
+   re-adding a member it never unregistered from) would otherwise grow the
+   registry without end and fire each callback once per copy. The same key
+   with another function is a separate registration. */
+static int g_dedupe_other_hits;
+
+static EFI_STATUS EFIAPI
+dedupe_other_cb(EFI_KEY_DATA *kd)
+{
+    (void)kd;
+    g_dedupe_other_hits++;
+    return EFI_SUCCESS;
+}
+
+static void
+test_console_device_notify_dedupe(void)
+{
+    AxlConsoleDevice *d = _axl_console_device_new_for_test();
+    _axl_console_device_test_begin(d, /*take_input=*/true);
+    _axl_console_input_test_mem_check(true);
+    EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *ex = _axl_console_device_test_coninex(d);
+    EFI_SIMPLE_TEXT_INPUT_PROTOCOL    *in = _axl_console_device_test_conin(d);
+    EFI_KEY_DATA reg = key_data(0, 'd', CTRL_C_SHIFT, 0);
+    void        *h1  = NULL;
+    void        *h2  = NULL;
+    void        *h3  = NULL;
+
+    test_check(ex->RegisterKeyNotify(ex, &reg, on_key_notify, &h1) == EFI_SUCCESS
+                   && h1 != NULL,
+               "notify_dedupe: the first registration returns a handle");
+    test_check(ex->RegisterKeyNotify(ex, &reg, on_key_notify, &h2) == EFI_SUCCESS
+                   && h2 == h1,
+               "notify_dedupe: the same (key, function) again returns the same handle");
+    test_check(ex->RegisterKeyNotify(ex, &reg, dedupe_other_cb, &h3) == EFI_SUCCESS
+                   && h3 != NULL && h3 != h1,
+               "notify_dedupe: the same key with another function is its own registration");
+
+    notify_calls        = 0;
+    g_dedupe_other_hits = 0;
+    axl_console_device_inject_key_ex(d, 0, 'd', CTRL_C_SHIFT, 0);
+    dev_ring_drain_count(in);
+    test_check(notify_calls == 1 && g_dedupe_other_hits == 1,
+               "notify_dedupe: one key fires each distinct registration exactly once");
+
+    test_check(ex->UnregisterKeyNotify(ex, h1) == EFI_SUCCESS,
+               "notify_dedupe: the shared handle unregisters");
+    test_check(ex->UnregisterKeyNotify(ex, h2) == EFI_INVALID_PARAMETER,
+               "notify_dedupe: there was only one entry behind it");
+    test_check(ex->UnregisterKeyNotify(ex, h3) == EFI_SUCCESS,
+               "notify_dedupe: the other function's registration unregisters");
+    notify_mem_check_end("notify_dedupe: no registry section allocates or frees at TPL_NOTIFY");
+    _axl_console_device_test_end(d);
+}
+
+/* A notify callback may register or unregister notifies while the registry is
+   being fired (a Shell's break handler tearing itself down, a nested Shell
+   starting from a notify). Iteration must stay sound: a notify unregistered by an
+   earlier callback in the same pass does not fire (its code may be gone), and
+   one registered during the pass does not fire for the key that was already
+   pressed -- it fires from the next key on. A notify after both still fires
+   exactly once: removing entries mid-pass must not shift it past the walk. And
+   the entries released mid-pass are not freed at TPL_NOTIFY -- the pass only
+   unlinks them -- but by the next registry call made at TPL_APPLICATION. */
+static void        *g_reent_self;
+static void        *g_reent_victim;
+static void        *g_reent_added;
+static int          g_reent_self_hits;
+static int          g_reent_victim_hits;
+static int          g_reent_added_hits;
+static int          g_reent_bystander_hits;
+static EFI_STATUS   g_reent_unreg_self_st;
+static EFI_STATUS   g_reent_unreg_victim_st;
+static EFI_STATUS   g_reent_reg_st;
+static EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *g_reent_ex;
+
+static long g_reent_cb_free_delta;   /* live allocations across a call in a callback */
+
+/* Fires from the second key on. A registry call made here, at TPL_NOTIFY, must
+   not free the records the first pass released: they are freed only by a call
+   at TPL_CALLBACK or below. */
+static EFI_STATUS EFIAPI
+reent_added_cb(EFI_KEY_DATA *kd)
+{
+    (void)kd;
+    g_reent_added_hits++;
+    AxlMemStats a;
+    AxlMemStats b;
+    axl_mem_get_stats(&a);
+    g_reent_ex->UnregisterKeyNotify(g_reent_ex, NULL);
+    axl_mem_get_stats(&b);
+    g_reent_cb_free_delta = (long)b.count - (long)a.count;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+reent_victim_cb(EFI_KEY_DATA *kd)
+{
+    (void)kd;
+    g_reent_victim_hits++;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+reent_bystander_cb(EFI_KEY_DATA *kd)
+{
+    (void)kd;
+    g_reent_bystander_hits++;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+reent_self_cb(EFI_KEY_DATA *kd)
+{
+    g_reent_self_hits++;
+    EFI_KEY_DATA reg = *kd;
+    g_reent_unreg_victim_st = g_reent_ex->UnregisterKeyNotify(g_reent_ex, g_reent_victim);
+    g_reent_unreg_self_st   = g_reent_ex->UnregisterKeyNotify(g_reent_ex, g_reent_self);
+    g_reent_reg_st = g_reent_ex->RegisterKeyNotify(g_reent_ex, &reg, reent_added_cb,
+                                                   &g_reent_added);
+    return EFI_SUCCESS;
+}
+
+static void
+test_console_device_notify_reentrant(void)
+{
+    AxlConsoleDevice *d = _axl_console_device_new_for_test();
+    _axl_console_device_test_begin(d, /*take_input=*/true);
+    _axl_console_input_test_mem_check(true);
+    EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *ex = _axl_console_device_test_coninex(d);
+    EFI_SIMPLE_TEXT_INPUT_PROTOCOL    *in = _axl_console_device_test_conin(d);
+    EFI_KEY_DATA reg = key_data(0, 'r', 0, 0);
+    void        *pad[20];
+    void        *bystander = NULL;
+    AxlMemStats  before;
+    AxlMemStats  after;
+
+    g_reent_ex = ex;
+    g_reent_self = g_reent_victim = g_reent_added = NULL;
+    g_reent_self_hits = g_reent_victim_hits = g_reent_added_hits = 0;
+    g_reent_bystander_hits = 0;
+    g_reent_unreg_self_st = g_reent_unreg_victim_st = g_reent_reg_st = EFI_NOT_STARTED;
+
+    /* Fill past 16 first with other keys so the reentrant pair sits where the
+       old fixed table had no room. */
+    for (size_t i = 0; i < 20; i++) {
+        EFI_KEY_DATA p = key_data(0, (uint16_t)(NOTIFY_MANY_BASE + i), 0, 0);
+        ex->RegisterKeyNotify(ex, &p, notify_many_cb, &pad[i]);
+    }
+    test_check(ex->RegisterKeyNotify(ex, &reg, reent_self_cb, &g_reent_self) == EFI_SUCCESS,
+               "notify_reentrant: the self-unregistering notify registers");
+    test_check(ex->RegisterKeyNotify(ex, &reg, reent_victim_cb, &g_reent_victim)
+                   == EFI_SUCCESS,
+               "notify_reentrant: the victim notify registers after it");
+    test_check(ex->RegisterKeyNotify(ex, &reg, reent_bystander_cb, &bystander)
+                   == EFI_SUCCESS,
+               "notify_reentrant: the bystander notify registers after both");
+
+    /* inject + drain allocate nothing, so the live-allocation count moves only
+       with the registry's records. */
+    axl_mem_get_stats(&before);
+    axl_console_device_inject_key(d, 0, 'r');
+    dev_ring_drain_count(in);
+    axl_mem_get_stats(&after);
+    test_check(g_reent_bystander_hits == 1,
+               "notify_reentrant: a notify after the ones released mid-pass fires once");
+    test_check(after.count == before.count + 1,
+               "notify_reentrant: the pass frees nothing at TPL_NOTIFY -- the record the "
+               "callback added is the only change (live allocations +1)");
+    test_check(g_reent_self_hits == 1, "notify_reentrant: the first notify fires once");
+    test_check(g_reent_unreg_victim_st == EFI_SUCCESS
+                   && g_reent_unreg_self_st == EFI_SUCCESS,
+               "notify_reentrant: unregistering itself and a later notify from inside "
+               "a notify both return EFI_SUCCESS");
+    test_check(g_reent_reg_st == EFI_SUCCESS && g_reent_added != NULL,
+               "notify_reentrant: registering from inside a notify returns EFI_SUCCESS");
+    test_check(g_reent_victim_hits == 0,
+               "notify_reentrant: a notify unregistered earlier in the pass does not fire");
+    test_check(g_reent_added_hits == 0,
+               "notify_reentrant: a notify registered during the pass does not fire for "
+               "the key already pressed");
+
+    g_reent_cb_free_delta = 99;
+    axl_console_device_inject_key(d, 0, 'r');
+    dev_ring_drain_count(in);
+    test_check(g_reent_self_hits == 1 && g_reent_victim_hits == 0
+                   && g_reent_added_hits == 1 && g_reent_bystander_hits == 2,
+               "notify_reentrant: the next key fires the added notify and the bystander, not "
+               "the released ones");
+    test_check(g_reent_cb_free_delta == 0,
+               "notify_reentrant: a registry call from a callback (TPL_NOTIFY) frees none of "
+               "the records the first pass released");
+    test_check(ex->UnregisterKeyNotify(ex, g_reent_victim) == EFI_INVALID_PARAMETER,
+               "notify_reentrant: the victim's handle is gone once the pass ends");
+    axl_mem_get_stats(&after);
+    test_check(after.count + 1 == before.count,
+               "notify_reentrant: the next call at TPL_APPLICATION frees the two records "
+               "released in the pass (live allocations -2 +1 overall)");
+    test_check(ex->UnregisterKeyNotify(ex, g_reent_added) == EFI_SUCCESS,
+               "notify_reentrant: the added notify unregisters");
+    ex->UnregisterKeyNotify(ex, bystander);
+    for (size_t i = 0; i < 20; i++) {
+        ex->UnregisterKeyNotify(ex, pad[i]);
+    }
+    notify_mem_check_end("notify_reentrant: no registry section allocates or frees at TPL_NOTIFY");
+    _axl_console_device_test_end(d);
+}
+
+/* A key-notify callback that uninstalls the producer it was fired from must be
+   refused: the dispatch is still walking the registrations (and the instance)
+   the uninstall would free. AXL_BUSY, nothing changed, and the producer then
+   uninstalls normally once the callback has returned. */
+static AxlConsoleDevice *g_busy_dev;
+static AxlConsoleTap    *g_busy_tap;
+static int               g_busy_rc;
+
+static EFI_STATUS EFIAPI
+uninstall_dev_cb(EFI_KEY_DATA *kd)
+{
+    (void)kd;
+    g_busy_rc = axl_console_device_uninstall(g_busy_dev);
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+uninstall_tap_cb(EFI_KEY_DATA *kd)
+{
+    (void)kd;
+    g_busy_rc = axl_console_tap_uninstall(g_busy_tap);
+    return EFI_SUCCESS;
+}
+
+static void
+test_console_device_uninstall_in_notify(void)
+{
+    AxlConsoleDevice *d = _axl_console_device_new_for_test();
+    _axl_console_device_test_begin(d, /*take_input=*/true);
+    EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *ex  = _axl_console_device_test_coninex(d);
+    EFI_KEY_DATA                       reg = key_data(0, 'u', 0, 0);
+    void                              *h   = NULL;
+
+    g_busy_dev = d;
+    g_busy_rc  = 12345;
+    ex->RegisterKeyNotify(ex, &reg, uninstall_dev_cb, &h);
+    axl_console_device_inject_key(d, 0, 'u');
+    test_check(g_busy_rc == AXL_BUSY,
+               "uninstall_in_notify: device uninstall from a key-notify callback is "
+               "AXL_BUSY");
+    if (g_busy_rc == AXL_BUSY) {   /* otherwise d is already gone */
+        test_check(axl_console_device_uninstall(d) == AXL_OK,
+                   "uninstall_in_notify: the device uninstalls once the callback returned");
+    }
+}
+
+static void
+test_console_tap_uninstall_in_notify(void)
+{
+    /* cm_tap_begin() minus its ConOut stub: the REAL uninstall below restores
+       gST->ConOut from the saved original, which here must stay NULL. */
+    AxlConsoleTap       *t        = _axl_console_tap_new_for_test();
+    const AxlConsoleOps *ops      = NULL;
+    void                *ops_user = NULL;
+    cm_enc = _axl_console_mirror_new_for_test();
+    _axl_console_mirror_test_bind(cm_enc, cm_cap_sink, NULL, t, &ops, &ops_user);
+    _axl_console_tap_test_setup(t, ops, ops_user, 80, 25, false, /*input_capture=*/true);
+    EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *ex  = _axl_console_tap_test_coninex(t);
+    EFI_KEY_DATA                       reg = key_data(0, 'u', 0, 0);
+    void                              *h   = NULL;
+
+    g_busy_tap = t;
+    g_busy_rc  = 12345;
+    ex->RegisterKeyNotify(ex, &reg, uninstall_tap_cb, &h);
+    axl_console_tap_inject_key(t, 0, 'u');
+    test_check(g_busy_rc == AXL_BUSY,
+               "uninstall_in_notify: tap uninstall from a key-notify callback is AXL_BUSY");
+    if (g_busy_rc == AXL_BUSY) {   /* otherwise t is already gone */
+        test_check(axl_console_tap_uninstall(t) == AXL_OK,
+                   "uninstall_in_notify: the tap uninstalls once the callback returned");
+    }
+    _axl_console_mirror_test_free(cm_enc);
+    cm_enc = NULL;
+}
+
+/* The swap-form tap shares the engine's registry under input_capture, so it
+   takes more than 16 registrations too, and frees what is left at teardown. */
+static void
+test_console_tap_notify_many(void)
+{
+    AxlConsoleTap *t = cm_tap_begin(80, 25, false, /*input_capture=*/true, false);
+    _axl_console_input_test_mem_check(true);
+    size_t         ok = 0;
+
+    for (size_t i = 0; i < NOTIFY_MANY; i++) {
+        ok += tap_register_notify(t, key_data(0, (uint16_t)(NOTIFY_MANY_BASE + i), 0, 0))
+                  != NULL ? 1 : 0;
+    }
+    test_check(ok == NOTIFY_MANY, "tap notify_many: all 40 registrations succeed");
+    notify_calls = 0;
+    axl_console_tap_inject_key(t, 0, NOTIFY_MANY_BASE + NOTIFY_MANY - 1);
+    test_check(notify_calls == 1, "tap notify_many: the 40th registration fires once");
+    notify_mem_check_end("tap notify_many: no registry section allocates or frees at TPL_NOTIFY");
+    cm_tap_end(t);   /* the 40 are still registered: teardown frees them */
 }
 
 /* A call that reaches a method after the uninstall freed the instance -- the
@@ -13494,6 +14456,13 @@ test_shm(void)
                "shm: open missing without CREATE -> NULL");
     test_check(!axl_shm_exists(SHM_A, NULL), "shm: exists(missing) -> false");
 
+    /* A region near SIZE_MAX: axl_shm_open's own sum does not wrap, so it
+       went to the firmware's AllocatePool, which never returned for a size
+       that close to SIZE_MAX (2026-11-16). axl_backend_alloc refuses it. */
+    test_check(axl_shm_open(SHM_A, SIZE_MAX - 256, AXL_SHM_CREATE, NULL) == NULL,
+               "shm: create SIZE_MAX-256 -> NULL, and returned");
+    test_check(!axl_shm_exists(SHM_A, NULL), "shm: the refused create left nothing");
+
     /* create */
     sz = 0;
     uint8_t *p = (uint8_t *)axl_shm_open(SHM_A, 128, AXL_SHM_CREATE, &sz);
@@ -15019,6 +15988,7 @@ test_util_main(int argc, char **argv)
     test_console_vt_enc_utf8_malformed();
     test_console_vt_enc_wide_at_last_column();
     test_console_vt_enc_colour_live_equals_repaint();
+    test_console_vt_enc_sgr_on_change_only();
     test_console_mirror();
     test_console_input_modifiers();
     test_console_tap_guards();
@@ -15031,7 +16001,15 @@ test_util_main(int argc, char **argv)
     test_console_device_inject_partial();
     test_console_device_queued_keys();
     test_console_device_uninstall_in_call();
+    test_console_device_log_in_call();
+    test_console_tap_log_in_call();
     test_console_device_notify_full_ring();
+    test_console_device_notify_many();
+    test_console_device_notify_dedupe();
+    test_console_device_notify_reentrant();
+    test_console_tap_notify_many();
+    test_console_device_uninstall_in_notify();
+    test_console_tap_uninstall_in_notify();
     test_console_device_late_call();
     test_console_device_notify_scrub();
     test_console_device_pointer_evict();
@@ -15065,10 +16043,12 @@ test_util_main(int argc, char **argv)
     test_hexdump();
     test_time();
     test_time_set();
+    test_time_above_callback();
     test_time_wakeup();
     test_memmap_snapshot();
     test_time_get_us();
     test_timer_resolution();
+    test_timer_resolution_relax();
     test_clock_gettime();
     test_time_sleep();
     test_config();

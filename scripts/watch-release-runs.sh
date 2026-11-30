@@ -150,7 +150,7 @@ done
 # than rely on $?. Use `set -o pipefail` in the caller's shell if
 # you want the original exit to propagate through pipelines.
 echo
-if printf '%s\n' "$gating" | awk -F'\t' 'NF {print $3}' | grep -qvE "^SUCCESS$"; then
+if awk -F'\t' 'NF && $3 !~ /^SUCCESS$/ {bad = 1} END {exit !bad}' <<< "$gating"; then
     echo "FAIL — a workflow this tag is responsible for did not succeed."
     echo "RELEASE_VERDICT: FAIL"
     exit 1

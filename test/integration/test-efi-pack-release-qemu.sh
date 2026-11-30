@@ -4,6 +4,8 @@
 # test-meta: size-gate-paths=src/,include/,deps/,tools/sshd,scripts/elf_x86_64_efi.lds,scripts/efi-localize.ver,scripts/axl-efi-pack.c,scripts/pe-set-debug.c,scripts/axl-toolchains.conf,scripts/axl-lists.conf,cmake/,CMakeLists.txt,CMakePresets.json,tools/CMakeLists.txt,scripts/axl-list.sh,VERSION,packaging/system/
 # guest=none: a second disk attached READ-ONLY (TEST_DISK2,
 #   TEST_DISK_READONLY) and typed input: a machine no class gives.
+#   For the Rust pool (Mike, 2026-11-11): it is to give a lease serial input and
+#   an interactive serial Shell, and this test converts after the switch.
 # test-efi-pack-release-qemu.sh -- the RELEASE images, WRAPPED, run exactly as
 # a remote user runs them: the tools tarball's layout copied onto a USB stick
 # attached READ-ONLY (BMC virtual media often is), booted, and driven from the
@@ -159,7 +161,94 @@ SSHD_TARGET=204800
 #              and the packed image, which sat exactly AT the cap, crossed
 #              one 512 B file-alignment unit. Measured 2026-11-09 against
 #              5fb8d48c (274,432 B).
-SSHD_LIMIT=274944
+#   275,456 B  sshd's console binding lifted into AxlConsoleShare (+512):
+#              the binding is now a library a second consumer shares --
+#              a heap session object per shell channel instead of static
+#              state, the share's release/mute/foreach/getters and its own
+#              optional timer, logging under the consumer's name, and the
+#              repaint cut that keeps every piece whole UTF-8 and whole
+#              escape sequences. RELEASE sshd-dxe.efi 534,016 -> 536,064 B
+#              (+2,048 raw), measured against f2634ca3 the same day.
+#   275,968 B  the VT encoder sends an SGR only when the pen changes (+512):
+#              the remembered pen's known flag, its compare, and the places
+#              that forget it (reset, a raw ESC in text, a bare 1049
+#              switch). RELEASE sshd-dxe.efi 536,064 -> 536,576 B (+512
+#              raw), measured against 6a1a3b3a on 2026-11-11.
+#   276,992 B  x64 takes the TSC frequency where the platform states it
+#              (+1,024): CPUID leaf reads, the KVM leaf-base scan, KVM's
+#              paravirtual-clock read (register a page, read under the
+#              version protocol, restore the MSR), the TDX/SEV guard, and
+#              the frequency's source. Measured on the clock-fix tree on
+#              2026-11-11 (836af8e6 passed at 275,968); RELEASE sshd-dxe.efi
+#              now 538,112 B raw.
+#   277,504 B  the console key-notify registry has no fixed capacity
+#              (+512): an intrusive list of heap records, linked at
+#              TPL_NOTIFY but allocated and freed outside it, with deferred
+#              removal during a firing pass and (key, function) dedupe,
+#              replacing a 16-slot table a nested Shell overflowed (its
+#              ConSplitter ConIn could then never be stopped). RELEASE raw
+#              sshd.efi 724,992 -> 726,016 B, measured against b48e2a31 on
+#              2026-11-13.
+#   278,016 B  A clock read above TPL_CALLBACK is served from the last
+#              reading advanced by the monotonic time, the other RTC
+#              calls are refused there, and the runtime takes one reading
+#              at start-up (+512). Measured at 9774fd7c on 2026-11-14
+#              without -> with: packed sshd.efi 277,504 -> 278,016 B, raw
+#              sshd.efi 726,528 -> 727,552 B, RELEASE sshd-dxe.efi
+#              540,672 -> 541,184 B. (The entry above records raw
+#              726,016 B; 472540c8 as committed measures 726,528 B raw,
+#              277,504 B packed -- it moved the baseline, and nothing after
+#              it did.)
+#   278,528 B  AxlMem is safe against preemption by an event notify
+#              (+512): each bookkeeping update in a raise to
+#              TPL_HIGH_LEVEL, calls above TPL_NOTIFY refused and reported
+#              later, no logging above TPL_CALLBACK, the leak report copied
+#              out in chunks; the page functions refused too. Measured on
+#              2026-11-14 over the clock change above: packed sshd.efi
+#              278,016 -> 278,528 B, raw sshd.efi 727,552 -> 729,600 B,
+#              RELEASE sshd-dxe.efi 541,184 -> 542,208 B.
+#   279,040 B  AxlSsh's rekey lines name what a reader needs to judge them
+#              (+512): the start's trigger path (`on send|read`), the
+#              completion's bytes sealed under the new key and when the
+#              peer's NEWKEYS arrived (with the input-stream counters that
+#              witness takes), and a line when the held storage grows --
+#              the rekey test's load-proof audits. Measured on 2026-11-14
+#              over the AxlMem change above: packed sshd.efi 278,528 ->
+#              279,040 B, raw sshd.efi 729,600 -> 730,112 B, RELEASE
+#              sshd-dxe.efi 542,208 -> 542,720 B.
+#   279,552 B  An abortive TCP close no longer waits, and a close token the
+#              firmware never completes is abandoned to it, logged
+#              (axl-tcp-sync.c's close_token_owed, _axl_mem_abandon)
+#              (+512): measured on 2026-11-16 over 37542cec, whose tree is
+#              exactly at the old limit: packed sshd.efi 279,040 ->
+#              279,552 B; raw sshd.efi (730,624 B) and RELEASE sshd-dxe.efi
+#              (543,232 B) unchanged -- the step is the packer's, the code
+#              moved within their 512 B sections.
+#   280,576 B  A running service logs to its own log, which `status` shows
+#              (+1,024): every service image now formats transcript lines
+#              (axl_log_format_line, axl_time_format_at) and links the
+#              reader (axl_service_log_text/print); sshd's own kept log, its
+#              append and its reader went. Measured on 2026-11-18 over
+#              0abb190c, whose tree was exactly at the old limit: packed
+#              sshd.efi 279,552 -> 280,576 B, raw sshd.efi 730,624 ->
+#              732,672 B, RELEASE sshd-dxe.efi 543,232 -> 544,768 B.
+#   281,088 B  The service log, second round (+512): a running service's
+#              console is quiet only above TPL_APPLICATION (a per-record
+#              TPL check in the log engine), the tag carries a quiet mark
+#              and a load epoch, and `status` prints through the shared
+#              axl_service_status_print. Measured on 2026-11-18 over the
+#              280,576 B tree above (22fbad1a): packed sshd.efi 280,576 ->
+#              281,088 B, raw sshd.efi 732,672 -> 733,184 B, RELEASE
+#              sshd-dxe.efi 544,768 -> 545,280 B.
+#   281,600 B  A line logged inside a console tap or device call is held
+#              and written after the write (+512): the log engine's call
+#              depth, its 1.4 KB hold and its flush, and the brackets in
+#              both wrappers -- sshd's console share runs on the tap.
+#              Measured on 2026-11-19 over the 281,088 B tree above
+#              (527e74d8): packed sshd.efi 281,088 -> 281,600 B, raw
+#              sshd.efi 733,184 -> 735,744 B, RELEASE sshd-dxe.efi
+#              545,280 -> 546,304 B.
+SSHD_LIMIT=281600
 # Every assertion below is counted once per arch, run or skipped.
 TOTAL=38
 SKIPPED=0
@@ -238,7 +327,7 @@ fi
 # THE TEST SEAMS STAY OUT OF WHAT SHIPS (P5). Every library test point
 # (`_axl_*_test_point`, sshd's `_sshd_test_point`) is WEAK and always false,
 # and a test links a STRONG one -- test/integration/sshd-test-hook.c for
-# sshd-t, armed by a file anyone can drop on the boot volume. Symbols are
+# sshd-t, armed by a file anyone can drop in the Shell's current directory. Symbols are
 # localized in a linked image, so weak and strong look alike to nm's type
 # letter; their SIZE does not: the always-false stub is 3 bytes on x64 and 8
 # on aa64, and every strong definition is larger (final review F10). So ANY

@@ -33,7 +33,7 @@ echo "=== rfbrowse Redfish Integration Test ($TEST_ARCH) ==="
 python3 "$(dirname "$0")/redfish-mock-server.py" "$MOCK_PORT" &
 MOCK_PID=$!
 
-trap 'test_cleanup; kill $MOCK_PID 2>/dev/null || true' EXIT
+axl_trap_exit 'test_cleanup; kill $MOCK_PID 2>/dev/null || true'
 
 sleep 1
 echo "  Mock Redfish server PID: $MOCK_PID, port: $MOCK_PORT"

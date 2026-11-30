@@ -1,8 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=30 local-only=0 builds=stderr-stale guest=none
-# guest=none: written for the X64 debugcon (TEST_QEMU_DEBUGCON), which a
-#   pooled X64 guest did not have; every one has it now, and this has not
-#   been tried pooled yet (it reads load lines from the run's part alone).
+# test-meta: arch=x64 needs= est=21 local-only=0 builds=stderr-stale guest=debug_ovmf
 # test-stderr-stale-qemu.sh -- a resident image never writes to a Shell
 # handle the Shell has freed.
 #
@@ -53,18 +50,10 @@ BUILD_DIR="$(test_build_dir x64)"
 test_add_efi "$BUILD_DIR/stderr-stale.efi"
 test_add_efi "$BUILD_DIR/stderr_tick-dxe.efi"
 
-{
-    echo "@echo -off"
-    echo "fs0:"
-    echo "cd \\"
-    echo "stderr-stale.efi"
-    # The service's 70 lines run from 1 s to 8 s after it starts.
-    echo "stall 10000000"
-    echo "echo STALE_TYPE"
-    echo "type t.txt"
-    echo "echo STALE_DONE"
-    echo "reset -s"
-} | test_set_startup
+# The commands: test-stderr-stale-qemu.nsh, run from the directory holding
+# the staged files (fs0:\ booted, the lease's directory pooled -- t.txt is
+# named relatively, so it is the run's own).
+test_use_nsh
 
 test_build_image
 
@@ -87,11 +76,17 @@ check() {
     fi
 }
 
-# The debugcon log must exist and carry the firmware's own output, or its
-# silence about ASSERTs says nothing.
+# The debugcon log must carry the firmware's own output FROM THIS RUN, or its
+# silence about ASSERTs says nothing: DxeCore's line for the run's own load of
+# the driver. Booted, the log is the whole boot's; pooled, the part the
+# leased guest wrote during the run -- whose boot's lines are not in it, so a
+# boot-time line would not do.
+# (A process substitution, not a pipe: under pipefail `grep -q` leaving early
+# would fail the pipeline exactly when it matched.)
 seen_dbg=0
-[[ -s "$DEBUGCON" ]] && grep -aq "Loading driver" "$DEBUGCON" && seen_dbg=1
-check "$seen_dbg" "the firmware's DEBUG log was captured"
+grep -aqE '^Loading driver at 0x[0-9A-F]+ EntryPoint=0x[0-9A-F]+ stderr_tick-dxe\.efi$' \
+    < <(tr -d '\r' < "$DEBUGCON" 2>/dev/null) && seen_dbg=1
+check "$seen_dbg" "the firmware's DEBUG log of this run was captured (its load of stderr_tick-dxe.efi)"
 
 done_marker=$(grep -acx 'STALE_DONE' "$TEST_CLEAN_LOG" || true)
 check "$(( done_marker >= 1 ))" "the Shell ran the script to its end"

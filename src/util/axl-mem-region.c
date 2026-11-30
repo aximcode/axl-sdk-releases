@@ -34,18 +34,27 @@
 #include <axl/axl-atexit.h>
 #include <axl/axl-log.h>
 
+#include "axl-mem-region-internal.h"
+
 AXL_LOG_DOMAIN("mem-region");
+
+/* The x86 legacy BIOS window [0xE0000, 0x100000) is always decoded by the
+   chipset (shadow ROM), and $RCI, $SCB, the SMBIOS 2.x anchor and the ACPI
+   RSDP live there -- but firmware need not say so: a PowerEdge R6725's maps
+   leave it UNMAPPED (absent, or GCD NonExistent), which made every gated
+   read skip a $RCI that was present. On x64 the merge reports it RESERVED
+   wherever it would otherwise be UNMAPPED. No such window exists on AArch64. */
+#if defined(__x86_64__)
+#define MEM_REGION_BIOS_WINDOW_RULE  true
+#else
+#define MEM_REGION_BIOS_WINDOW_RULE  false
+#endif
 
 // ---------------------------------------------------------------------------
 // Internal interval type
 // ---------------------------------------------------------------------------
 
-typedef struct {
-    uint64_t         lo;    // inclusive start
-    uint64_t         hi;    // exclusive end
-    AxlMemRegionType type;
-    uint64_t         attr;
-} MemIv;
+typedef AxlMemRegionIv MemIv;
 
 // ---------------------------------------------------------------------------
 // State (UEFI is single-threaded / BSP — plain process-global)
@@ -335,6 +344,19 @@ classify_at(uint64_t at, const MemIv *efi, size_t ne, const MemIv *gcd,
     *attr = 0;
 }
 
+// classify_at, plus the BIOS-window rule (see _axl_mem_region_merge).
+static void
+classify_interval(uint64_t at, const MemIv *efi, size_t ne, const MemIv *gcd,
+                  size_t ng, bool bios_window, AxlMemRegionType *type,
+                  uint64_t *attr)
+{
+    classify_at(at, efi, ne, gcd, ng, type, attr);
+    if (bios_window && *type == AXL_MEM_REGION_UNMAPPED
+        && at >= AXL_MEM_BIOS_WINDOW_LO && at < AXL_MEM_BIOS_WINDOW_HI) {
+        *type = AXL_MEM_REGION_RESERVED;
+    }
+}
+
 static void
 region_cleanup(void *unused)
 {
@@ -345,30 +367,36 @@ region_cleanup(void *unused)
     g_built = false;
 }
 
-static int
-build_regions(void)
+int
+_axl_mem_region_merge(
+    const MemIv    *efi,
+    size_t          ne,
+    const MemIv    *gcd,
+    size_t          ng,
+    bool            bios_window,
+    AxlMemRegion  **out,
+    size_t         *out_n)
 {
-    size_t ne = 0, ng = 0;
-    MemIv *efi = collect_efi(&ne);
-    if (efi == NULL) {
-        return AXL_ERR;            /* the EFI map is the minimum we need */
+    if (out == NULL || out_n == NULL) {
+        return AXL_ERR;
     }
-    MemIv *gcd = collect_gcd(&ng); /* may be NULL (EFI-map-only mode) */
-
-    /* Sorted, de-duplicated boundary set from both maps. */
-    size_t cap = (ne + ng) * 2;
+    /* Sorted boundary set from both maps, plus the BIOS window's edges when
+       its rule applies, so the rule covers exactly that span. */
+    size_t cap = (ne + ng) * 2 + 2;
     uint64_t *bnd = axl_malloc(cap * sizeof(*bnd));
-    AxlMemRegion *out = axl_calloc((cap ? cap : 1), sizeof(*out));
-    if (bnd == NULL || out == NULL) {
+    AxlMemRegion *reg = axl_calloc(cap, sizeof(*reg));
+    if (bnd == NULL || reg == NULL) {
         axl_free(bnd);
-        axl_free(out);
-        axl_free(efi);
-        axl_free(gcd);
+        axl_free(reg);
         return AXL_ERR;
     }
     size_t nb = 0;
     for (size_t i = 0; i < ne; i++) { bnd[nb++] = efi[i].lo; bnd[nb++] = efi[i].hi; }
     for (size_t i = 0; i < ng; i++) { bnd[nb++] = gcd[i].lo; bnd[nb++] = gcd[i].hi; }
+    if (bios_window) {
+        bnd[nb++] = AXL_MEM_BIOS_WINDOW_LO;
+        bnd[nb++] = AXL_MEM_BIOS_WINDOW_HI;
+    }
     axl_qsort(bnd, nb, sizeof(*bnd), cmp_u64);
 
     /* Each elementary interval [bnd[k], bnd[k+1]) gets one classification;
@@ -381,22 +409,43 @@ build_regions(void)
         }
         AxlMemRegionType type;
         uint64_t attr;
-        classify_at(lo, efi, ne, gcd, ng, &type, &attr);
-        if (tn > 0 && out[tn - 1].type == type
-            && (uint64_t)out[tn - 1].base + out[tn - 1].len == lo) {
-            out[tn - 1].len += (hi - lo);
+        classify_interval(lo, efi, ne, gcd, ng, bios_window, &type, &attr);
+        if (tn > 0 && reg[tn - 1].type == type
+            && (uint64_t)reg[tn - 1].base + reg[tn - 1].len == lo) {
+            reg[tn - 1].len += (hi - lo);
         } else {
-            out[tn].base = (uintptr_t)lo;
-            out[tn].len  = hi - lo;
-            out[tn].type = type;
-            out[tn].attr = attr;
+            reg[tn].base = (uintptr_t)lo;
+            reg[tn].len  = hi - lo;
+            reg[tn].type = type;
+            reg[tn].attr = attr;
             tn++;
         }
     }
-
     axl_free(bnd);
+    *out   = reg;
+    *out_n = tn;
+    return AXL_OK;
+}
+
+static int
+build_regions(void)
+{
+    size_t ne = 0, ng = 0;
+    MemIv *efi = collect_efi(&ne);
+    if (efi == NULL) {
+        return AXL_ERR;            /* the EFI map is the minimum we need */
+    }
+    MemIv *gcd = collect_gcd(&ng); /* may be NULL (EFI-map-only mode) */
+
+    AxlMemRegion *out = NULL;
+    size_t        tn  = 0;
+    int rc = _axl_mem_region_merge(efi, ne, gcd, ng, MEM_REGION_BIOS_WINDOW_RULE,
+                                   &out, &tn);
     axl_free(efi);
     axl_free(gcd);
+    if (rc != AXL_OK) {
+        return AXL_ERR;
+    }
 
     axl_free(g_regions);
     g_regions = out;

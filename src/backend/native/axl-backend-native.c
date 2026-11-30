@@ -79,7 +79,8 @@ get_shell(void)
 /**
  * @brief Allocate memory from the firmware allocator.
  *
- * @return pointer to allocated memory, or NULL on failure.
+ * @return pointer to allocated memory, or NULL on failure -- including any
+ *     @p size over `PTRDIFF_MAX`, which is never passed to the firmware.
  */
 void *
 axl_backend_alloc(
@@ -89,6 +90,13 @@ axl_backend_alloc(
     VOID       *ptr = NULL;
     EFI_STATUS  status;
 
+    /* EDK2's AllocatePool adds its own overhead and page rounding to the
+       request, and for a size near SIZE_MAX it never returned, on either
+       arch (2026-11-16): every pool request passes here, so the bound is
+       here, whoever asks -- axl_malloc, axl_shm_open, a firmware buffer. */
+    if (size > (size_t)PTRDIFF_MAX) {
+        return NULL;
+    }
     status = gBS->AllocatePool(EfiBootServicesData, (UINTN)size, &ptr);
     return EFI_ERROR(status) ? NULL : ptr;
 }
@@ -286,6 +294,85 @@ axl_backend_console_text_set_mode(
 static volatile bool  mRtcBusy      = false;
 static volatile bool  mHaveLastTime = false;
 static AxlTime        mLastTime;
+/* The monotonic clock (axl_backend_get_monotonic_us) when mLastTime was
+ * read; 0 when it could not be read. A served reading is advanced by the
+ * time since, so a component that reads the clock only above TPL_CALLBACK
+ * does not stamp every record with the same frozen second. */
+static uint64_t       mLastTimeMonoUs;
+
+/* days_from_civil is defined further down (used by the cached reading
+   below, axl_backend_clock_gettime and axl_backend_efi_time_to_unix). */
+static int64_t
+days_from_civil(uint32_t y, uint32_t m, uint32_t d);
+
+/* Whether an RTC service call may not reach firmware now: another one is
+ * busy (interrupted), or the caller is above TPL_CALLBACK, the highest level
+ * the RTC services may be called at (UEFI 2.11 Table 7.1). EDK2's PcRtc takes
+ * its lock AT TPL_CALLBACK, so a call from TPL_NOTIFY wedges x64 OVMF
+ * (measured) -- and every log record reads the clock, so a log line from a
+ * TPL_NOTIFY notify used to hang the box. */
+static bool
+rtc_unavailable(void)
+{
+    return mRtcBusy || axl_backend_tpl_current() > TPL_CALLBACK;
+}
+
+/* The last completed reading, advanced by the monotonic time since it was
+ * taken: the calendar fields roll over (seconds into days, months, years),
+ * the zone and daylight bits are kept. The copy is taken at TPL_HIGH_LEVEL,
+ * where the publish below cannot preempt it half-written. Without a
+ * monotonic time for it (0) the reading is served as it was taken. */
+static void
+rtc_cached_now(
+    AxlTime  *out
+    )
+{
+    AxlTime    t;
+    uint64_t   taken_us;
+    uint64_t   now_us;
+    uint64_t   elapsed_us = 0;
+    uint64_t   ns;
+    uint64_t   add_s;
+    uintptr_t  prev;
+
+    prev     = axl_backend_tpl_raise(TPL_HIGH_LEVEL);
+    t        = mLastTime;
+    taken_us = mLastTimeMonoUs;
+    axl_backend_tpl_restore(prev);
+
+    /* Only when the reading has a monotonic time: a nonzero one means the
+     * counter's frequency is memoized, so this read is a register read. A
+     * counter that failed to calibrate retries with LocateProtocol and
+     * Stalls, which are not callable at every level this serves. */
+    if (taken_us != 0) {
+        now_us = axl_backend_get_monotonic_us();
+        if (now_us > taken_us) {
+            elapsed_us = now_us - taken_us;
+        }
+    }
+    ns    = (uint64_t)t.nanosecond + (elapsed_us % 1000000u) * 1000u;
+    add_s = elapsed_us / 1000000u + ns / 1000000000u;
+    t.nanosecond = (uint32_t)(ns % 1000000000u);
+    if (add_s != 0) {
+        int64_t   days = days_from_civil(t.year, t.month, t.day);
+        uint64_t  sod  = (uint64_t)t.hour * 3600u + (uint64_t)t.minute * 60u
+                         + t.second + add_s;
+        int       y;
+        unsigned  m;
+        unsigned  d;
+
+        days += (int64_t)(sod / 86400u);
+        sod  %= 86400u;
+        axl_backend_civil_from_days(days, &y, &m, &d);
+        t.year   = (uint16_t)y;
+        t.month  = (uint8_t)m;
+        t.day    = (uint8_t)d;
+        t.hour   = (uint8_t)(sod / 3600u);
+        t.minute = (uint8_t)((sod % 3600u) / 60u);
+        t.second = (uint8_t)(sod % 60u);
+    }
+    *out = t;
+}
 
 /**
  * @brief Get the current date/time from firmware.
@@ -299,6 +386,8 @@ axl_backend_get_time(
 {
     EFI_TIME    efi_time;
     EFI_STATUS  status;
+    uint64_t    taken_us;
+    uintptr_t   prev;
 
     if (time == NULL) {
         return AXL_ERR;
@@ -329,11 +418,12 @@ axl_backend_get_time(
         return AXL_ERR;
     }
 
-    if (mRtcBusy) {
+    /* Above TPL_CALLBACK the same answer (rtc_unavailable). */
+    if (rtc_unavailable()) {
         if (!mHaveLastTime) {
             return AXL_ERR;
         }
-        *time = mLastTime;
+        rtc_cached_now(time);
         return AXL_OK;
     }
 
@@ -363,10 +453,15 @@ axl_backend_get_time(
      * reading and publishes it, after which this call overwrites the cache
      * with its own OLDER value -- so a later nested read could be stamped
      * earlier than a record already written. Ordering is what prevents a
-     * timestamp going backwards. */
-    mLastTime     = *time;
-    mHaveLastTime = true;
-    mRtcBusy      = false;
+     * timestamp going backwards. Published at TPL_HIGH_LEVEL so a served
+     * read (rtc_cached_now) never sees one field set and not the other. */
+    taken_us = axl_backend_get_monotonic_us();
+    prev     = axl_backend_tpl_raise(TPL_HIGH_LEVEL);
+    mLastTime       = *time;
+    mLastTimeMonoUs = taken_us;
+    mHaveLastTime   = true;
+    axl_backend_tpl_restore(prev);
+    mRtcBusy        = false;
     return AXL_OK;
 }
 
@@ -404,7 +499,7 @@ axl_backend_set_time(
     /* Same family, same exclusion (see axl_backend_get_time). A write cannot
      * be served from cache the way a read can, so a nested call fails rather
      * than silently not setting the clock. */
-    if (mRtcBusy) {
+    if (rtc_unavailable()) {
         return AXL_ERR;
     }
 
@@ -465,7 +560,7 @@ axl_backend_get_wakeup(
     /* Same RTC group as GetTime/SetTime (UEFI 2.11 Table 8.1). Unlike a
      * clock read there is no cached answer to fall back on -- an alarm has
      * no last-known-good equivalent -- so a nested call fails outright. */
-    if (mRtcBusy) {
+    if (rtc_unavailable()) {
         return AXL_ERR;
     }
 
@@ -509,7 +604,7 @@ axl_backend_set_wakeup(
     if (gRT == NULL) {
         return AXL_ERR;
     }
-    if (mRtcBusy) {
+    if (rtc_unavailable()) {
         return AXL_ERR;
     }
 
@@ -580,9 +675,14 @@ read_counter_freq(void)
 
    - aarch64: read CNTFRQ_EL0 (architectural register). Every UEFI
      process reads the same value; no calibration needed.
-   - x86_64: calibrate against short gBS->Stall samples on first call
-     (short and long Stalls, differenced; see get_counter_freq_hz), then
-     publish the result on a fresh UEFI handle carrying our private
+   - x86_64: where the platform states it, that (tsc_hz_exact: the
+     hypervisor's leaf, KVM's paravirtual clock, CPUID 0x15) -- ahead
+     of anything published, because a calibration made under load and
+     published is frozen for the boot, and in a restored VM snapshot for
+     every restore. Otherwise calibrate against gBS->Stall samples on first
+     call (short and long Stalls, differenced; see get_counter_freq_hz). Either
+     way, when nothing is published yet, publish it on a fresh UEFI handle
+     carrying our private
      AXL_TSC_FREQ_PROTOCOL_GUID. Subsequent processes within the same
      boot LocateProtocol → read the cached freq, no re-calibration.
      The interface struct is allocated from EfiBootServicesData pool
@@ -689,34 +789,348 @@ axl_backend_counter_freq_from_samples(const uint64_t *short_ticks,
     return diff < lowest ? lowest : diff;
 }
 
+/* Where the frequency in use came from (axl_backend_counter_hz_source). */
+static AxlCounterSource g_counter_src = AXL_COUNTER_SRC_NONE;
+
+#if defined(__x86_64__)
+/* The frequency in use, once found (get_counter_freq_hz). */
+static uint64_t g_counter_memo = 0;
+#endif
+
+/* Every source is bounded before it is used: a value outside this cannot be
+   a counter AXL targets. The ceiling is what keeps the gettime arithmetic
+   `(ticks % freq) * 1e9` inside 64 bits: (freq - 1) * 1e9 < 2^64 needs freq
+   under 18.4 GHz, far above any TSC. */
+#define AXL_COUNTER_HZ_MIN  1000000ull         /* 1 MHz */
+#define AXL_COUNTER_HZ_MAX  18000000000ull     /* 18 GHz */
+
+#if defined(__x86_64__)
+/* KVM's paravirtual clock: the MSR that registers a vCPU's time page, the
+   feature bit that offers it (CPUID 0x40000001 EAX), and the page's layout
+   (struct pvclock_vcpu_time_info, Linux arch/x86/include/asm/pvclock-abi.h). */
+#define AXL_MSR_KVM_SYSTEM_TIME_NEW   0x4b564d01u
+#define AXL_KVM_FEATURE_CLOCKSOURCE2  (1u << 3)
+
+typedef struct {
+    uint32_t version;
+    uint32_t pad0;
+    uint64_t tsc_timestamp;
+    uint64_t system_time;
+    uint32_t tsc_to_system_mul;
+    int8_t   tsc_shift;
+    uint8_t  flags;
+    uint8_t  pad[2];
+} AxlPvclockTimeInfo;
+
+/* Registered only for the moment it is read (tsc_hz_kvmclock), then
+   unregistered: KVM writes it by physical address, which UEFI's identity
+   map makes this address. */
+static AxlPvclockTimeInfo g_pvclock __attribute__((aligned(64)));
+
+static void
+tsc_cpuid(
+    uint32_t  leaf,
+    uint32_t *a,
+    uint32_t *b,
+    uint32_t *c,
+    uint32_t *d
+    )
+{
+    __asm__ volatile ("cpuid"
+                      : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d)
+                      : "a"(leaf), "c"(0u));
+}
+
+static uint64_t
+tsc_rdmsr(
+    uint32_t msr
+    )
+{
+    uint32_t lo;
+    uint32_t hi;
+
+    __asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static void
+tsc_wrmsr(
+    uint32_t msr,
+    uint64_t value
+    )
+{
+    __asm__ volatile ("wrmsr" : : "c"(msr), "a"((uint32_t)value),
+                      "d"((uint32_t)(value >> 32)) : "memory");
+}
+
+/* Running under a hypervisor (CPUID 1 ECX bit 31). */
+static bool
+tsc_hypervisor(void)
+{
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+    uint32_t d;
+
+    tsc_cpuid(1, &a, &b, &c, &d);
+    return (c & (1u << 31)) != 0;
+}
+
+/* The hypervisor's leaf range (CPUID 0x40000000 EAX), or 0 on bare metal. */
+static uint32_t
+tsc_hv_max_leaf(void)
+{
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+    uint32_t d;
+
+    if (!tsc_hypervisor()) {
+        return 0;
+    }
+    tsc_cpuid(0x40000000u, &a, &b, &c, &d);
+    return a;
+}
+
+/* The base of KVM's leaves, or 0. Not always 0x40000000: with Hyper-V
+   enlightenments KVM moves to 0x40000100, so look where Linux's
+   hypervisor_cpuid_base does, every 0x100 up to 0x40010000. */
+static uint32_t
+tsc_kvm_base(void)
+{
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+    uint32_t d;
+
+    if (!tsc_hypervisor()) {
+        return 0;
+    }
+    for (uint32_t base = 0x40000000u; base < 0x40010000u; base += 0x100u) {
+        tsc_cpuid(base, &a, &b, &c, &d);
+        if (b == 0x4b4d564bu && c == 0x564b4d56u && d == 0x4du  /* "KVMKVMKVM\0\0\0" */
+            && a >= base + 1u) {
+            return base;
+        }
+    }
+    return 0;
+}
+
+/* A TDX or SEV guest: KVM's paravirtual MSRs are not ours to touch there
+   (a write can fault, and an encrypted page reads back as noise). Either
+   signal is enough to leave kvmclock alone; the cost is a calibration. */
+static bool
+tsc_confidential_guest(void)
+{
+    uint32_t max;
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+    uint32_t d;
+
+    tsc_cpuid(0, &max, &b, &c, &d);
+    if (max >= 0x21u) {
+        tsc_cpuid(0x21u, &a, &b, &c, &d);
+        if (b == 0x65746e49u && d == 0x5844546cu && c == 0x20202020u) {  /* "IntelTDX    " */
+            return true;
+        }
+    }
+    tsc_cpuid(0x80000000u, &max, &b, &c, &d);
+    if (max >= 0x8000001fu) {
+        tsc_cpuid(0x8000001fu, &a, &b, &c, &d);
+        if ((a & (1u << 1)) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The hypervisor's own statement of the TSC frequency, in kHz (CPUID
+   0x40000010 EAX: VMware's convention, which QEMU and others follow). */
+static uint64_t
+tsc_hz_hv_leaf(void)
+{
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+    uint32_t d;
+
+    if (tsc_hv_max_leaf() < 0x40000010u) {
+        return 0;
+    }
+    tsc_cpuid(0x40000010u, &a, &b, &c, &d);
+    return (uint64_t)a * 1000u;
+}
+
+/* The TSC frequency KVM's paravirtual clock is scaled by -- what a Linux
+   KVM guest uses (kvm_get_tsc_khz). A static page is registered for the
+   read, and the MSR then put back as it was: a page someone else registered
+   is never read through its address, which may no longer be mapped. A
+   version that is odd is being written, and one that changes across the
+   read was. */
+static uint64_t
+tsc_hz_kvmclock(void)
+{
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+    uint32_t d;
+    uint32_t base = tsc_kvm_base();
+
+    if (base == 0) {
+        return 0;
+    }
+    tsc_cpuid(base + 1u, &a, &b, &c, &d);
+    if ((a & AXL_KVM_FEATURE_CLOCKSOURCE2) == 0 || tsc_confidential_guest()) {
+        return 0;
+    }
+
+    uint64_t                     prev = tsc_rdmsr(AXL_MSR_KVM_SYSTEM_TIME_NEW);
+    volatile AxlPvclockTimeInfo *pv   = &g_pvclock;
+
+    g_pvclock.version = 0;
+    g_pvclock.tsc_to_system_mul = 0;
+    tsc_wrmsr(AXL_MSR_KVM_SYSTEM_TIME_NEW, (uint64_t)(uintptr_t)&g_pvclock | 1u);
+
+    uint32_t mul   = 0;
+    int8_t   shift = 0;
+    bool     got   = false;
+    for (int i = 0; i < 100 && !got; i++) {
+        uint32_t v = pv->version;
+        __asm__ volatile ("" ::: "memory");
+        mul   = pv->tsc_to_system_mul;
+        shift = pv->tsc_shift;
+        __asm__ volatile ("" ::: "memory");
+        got = v != 0 && (v & 1u) == 0 && pv->version == v;
+    }
+    tsc_wrmsr(AXL_MSR_KVM_SYSTEM_TIME_NEW, prev);
+    return got ? axl_backend_tsc_hz_from_pvclock(mul, shift) : 0;
+}
+
+/* CPUID 0x15: what bare-metal Intel states. Intel only, as Linux reads it;
+   and not under a hypervisor, where the leaf is usually the HOST's, wrong
+   whenever the guest's TSC is scaled (a set tsc-frequency, a migration). */
+static uint64_t
+tsc_hz_cpuid15(void)
+{
+    uint32_t max;
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+    uint32_t d;
+
+    if (tsc_hypervisor()) {
+        return 0;
+    }
+    tsc_cpuid(0, &max, &b, &c, &d);
+    if (max < 0x15u || b != 0x756e6547u || d != 0x49656e69u || c != 0x6c65746eu) {
+        return 0;   /* not "GenuineIntel" */
+    }
+    tsc_cpuid(0x15u, &a, &b, &c, &d);
+    return axl_backend_tsc_hz_from_cpuid15(a, b, c);
+}
+
+static bool
+counter_hz_plausible(
+    uint64_t hz
+    )
+{
+    return hz >= AXL_COUNTER_HZ_MIN && hz <= AXL_COUNTER_HZ_MAX;
+}
+
+/* The frequency where the platform states it, or 0: the hypervisor's leaf
+   (FreeBSD's tsc_freq_cpuid_vm reads it on any hypervisor), KVM's clock (a
+   Linux KVM guest's kvm_get_tsc_khz), then CPUID 0x15 with its crystal
+   (Linux's native_calibrate_tsc, as a known frequency). */
+static uint64_t
+tsc_hz_exact(
+    AxlCounterSource *src
+    )
+{
+    uint64_t hz = tsc_hz_hv_leaf();
+
+    if (counter_hz_plausible(hz)) {
+        *src = AXL_COUNTER_SRC_HV_LEAF;
+        return hz;
+    }
+    hz = tsc_hz_kvmclock();
+    if (counter_hz_plausible(hz)) {
+        *src = AXL_COUNTER_SRC_KVMCLOCK;
+        return hz;
+    }
+    hz = tsc_hz_cpuid15();
+    if (counter_hz_plausible(hz)) {
+        *src = AXL_COUNTER_SRC_CPUID;
+        return hz;
+    }
+    return 0;
+}
+
+/* Publish @a freq for later images in this boot (they adopt it rather than
+   calibrate). Allocated from boot-services pool so it survives this image's
+   unload (the AXL leak tracker would free axl_malloc'd memory at exit). A
+   failure only means a later image finds its own value. */
+static void
+counter_hz_publish(
+    uint64_t freq
+    )
+{
+    void *pool = NULL;
+
+    if (!EFI_ERROR(gBS->AllocatePool(EfiBootServicesData,
+                                     sizeof(AxlTscFreqInterface), &pool))
+        && pool != NULL) {
+        ((AxlTscFreqInterface *)pool)->freq_hz = freq;
+        EFI_HANDLE pub_handle = NULL;
+        if (EFI_ERROR(gBS->InstallProtocolInterface(
+                &pub_handle, (EFI_GUID *)&AXL_TSC_FREQ_PROTOCOL_GUID,
+                EFI_NATIVE_INTERFACE, pool))) {
+            gBS->FreePool(pool);
+        }
+    }
+}
+#endif
+
 static uint64_t
 get_counter_freq_hz(void)
 {
 #if defined(__aarch64__)
+    g_counter_src = AXL_COUNTER_SRC_ARCH;
     return read_counter_freq();
 #elif defined(__x86_64__)
-    static uint64_t memo = 0;
-    if (memo != 0) {
-        return memo;
+    if (g_counter_memo != 0) {
+        return g_counter_memo;
     }
 
-    /* Already published by an earlier process? Sanity-bound the
-       cached value before trusting it — a buggy or hostile prior
-       publisher could land any uint64_t here, and the gettime
-       arithmetic `(ticks % freq) * 1e9` would overflow if freq is
-       extreme. Bounds chosen to cover every real CPU AXL targets:
-       1 MHz floor rejects pathologically-slow counters; 100 GHz
-       ceiling is well above any current or near-future TSC. */
+    /* Stated exactly by the platform: that, before anything an earlier
+       image published -- which may be a calibration made under load and
+       frozen for the rest of the boot (or, in a restored VM snapshot, for
+       every restore). Exact sources are cheap, so each image reads its own,
+       and the first publishes it for images that predate this order. */
     AxlTscFreqInterface *iface = NULL;
     EFI_STATUS status = gBS->LocateProtocol(
         (EFI_GUID *)&AXL_TSC_FREQ_PROTOCOL_GUID,
         NULL,
         (void **)&iface);
-    if (!EFI_ERROR(status) && iface != NULL
-        && iface->freq_hz >= 1000000ull
-        && iface->freq_hz <= 100000000000ull) {
-        memo = iface->freq_hz;
-        return memo;
+    bool published = !EFI_ERROR(status) && iface != NULL;
+    AxlCounterSource src = AXL_COUNTER_SRC_NONE;
+    uint64_t exact = tsc_hz_exact(&src);
+    if (exact != 0) {
+        if (!published) {
+            counter_hz_publish(exact);
+        }
+        g_counter_src = src;
+        g_counter_memo = exact;
+        return g_counter_memo;
+    }
+
+    /* Already published by an earlier process? Bounded before it is
+       trusted: a buggy or hostile prior publisher could land any uint64_t
+       there (counter_hz_plausible). */
+    if (published && counter_hz_plausible(iface->freq_hz)) {
+        g_counter_src = AXL_COUNTER_SRC_PUBLISHED;
+        g_counter_memo = iface->freq_hz;
+        return g_counter_memo;
     }
 
     /* First publisher: calibrate against gBS->Stall, AXL_TSC_CAL_PAIRS
@@ -758,42 +1172,18 @@ get_counter_freq_hz(void)
     uint64_t freq = axl_backend_counter_freq_from_samples(
         short_ticks, long_ticks, AXL_TSC_CAL_PAIRS, AXL_TSC_CAL_SHORT_US,
         AXL_TSC_CAL_LONG_US);
-    if (freq == 0) {
+    if (!counter_hz_plausible(freq)) {
         return 0;   /* no usable counter */
     }
 
-    /* Publish for future processes. Allocate from boot-services
-       pool so the interface survives image unload (the AXL leak
-       tracker would free axl_malloc'd memory at image exit). A
-       failure here just means subsequent processes re-calibrate —
-       not fatal. */
-    void *pool = NULL;
-    if (!EFI_ERROR(gBS->AllocatePool(EfiBootServicesData,
-                                     sizeof(AxlTscFreqInterface), &pool))
-        && pool != NULL) {
-        ((AxlTscFreqInterface *)pool)->freq_hz = freq;
-        EFI_HANDLE pub_handle = NULL;
-        gBS->InstallProtocolInterface(
-            &pub_handle,
-            (EFI_GUID *)&AXL_TSC_FREQ_PROTOCOL_GUID,
-            EFI_NATIVE_INTERFACE,
-            pool);
-        /* If InstallProtocolInterface fails the pool allocation
-           leaks for the rest of the boot — acceptable, this is the
-           calibration path not a hot path. */
-    }
-
-    memo = freq;
-    return memo;
+    counter_hz_publish(freq);
+    g_counter_src = AXL_COUNTER_SRC_CALIBRATED;
+    g_counter_memo = freq;
+    return g_counter_memo;
 #else
     return 0;
 #endif
 }
-
-/* days_from_civil is defined further down (used by both
-   axl_backend_clock_gettime and axl_backend_efi_time_to_unix). */
-static int64_t
-days_from_civil(uint32_t y, uint32_t m, uint32_t d);
 
 /* Single source of truth for converting a Gregorian civil date +
    time-of-day + signed timezone offset to Unix seconds. Returns a
@@ -836,6 +1226,56 @@ axl_backend_counter_ticks(void)
 #else
     return 0;
 #endif
+}
+
+uint64_t
+axl_backend_tsc_hz_from_pvclock(
+    uint32_t mul,
+    int8_t   shift
+    )
+{
+    if (mul == 0 || shift < -32 || shift > 32) {
+        return 0;
+    }
+    /* ns = ticks * mul / 2^32, scaled by 2^shift; so ticks per second is
+       1e9 * 2^32 / mul, unscaled. 1e9 * 2^32 fits in 64 bits. */
+    uint64_t hz = (1000000000ull << 32) / mul;
+    if (shift < 0) {
+        unsigned n = (unsigned)-shift;
+        if (hz > (UINT64_MAX >> n)) {
+            return 0;
+        }
+        return hz << n;
+    }
+    return hz >> (unsigned)shift;
+}
+
+uint64_t
+axl_backend_tsc_hz_from_cpuid15(
+    uint32_t eax_den,
+    uint32_t ebx_num,
+    uint32_t ecx_crystal
+    )
+{
+    if (eax_den == 0 || ebx_num == 0 || ecx_crystal == 0) {
+        return 0;
+    }
+    return (uint64_t)ecx_crystal * ebx_num / eax_den;
+}
+
+AxlCounterSource
+axl_backend_counter_hz_source(void)
+{
+    return g_counter_src;
+}
+
+void
+axl_backend_counter_hz_forget(void)
+{
+#if defined(__x86_64__)
+    g_counter_memo = 0;
+#endif
+    g_counter_src = AXL_COUNTER_SRC_NONE;
 }
 
 uint64_t
@@ -3073,6 +3513,35 @@ axl_backend_shell_chdir(
     return EFI_ERROR(status) ? AXL_ERR : AXL_OK;
 }
 
+/* Around a line the Shell runs for this image, as POSIX system(3): the
+   caller does not take the Ctrl-C that ended the line. An AXL program a
+   Ctrl-C ended hands the Shell's break back as it exits (so a script running
+   it stops); left there, the caller would read it as its own and end too --
+   an agent serving many lines would quit on one line's Ctrl-C. Before the
+   line: set aside a break already pending for the CALLER (returned). After
+   it: take the line's (returned by shell_line_end), then hand the caller's
+   back. Both before any deferred exit (axl_backend_exit_if_deferred), so a
+   caller ending there leaves neither break behind. */
+static bool
+shell_line_begin(
+    void
+    )
+{
+    return axl_backend_shell_break_flag();
+}
+
+static bool
+shell_line_end(
+    bool parent_break
+    )
+{
+    bool line_break = axl_backend_shell_break_flag();
+    if (parent_break) {
+        axl_backend_shell_break_raise();
+    }
+    return line_break;
+}
+
 int
 axl_backend_shell_execute(
     const unsigned short  *command
@@ -3091,10 +3560,12 @@ axl_backend_shell_execute(
            EFI_INVALID_PARAMETER before the command ever runs, on real
            OVMF/EDK2 shells. Pass this image's own handle by address, the
            same convention the old EFI 1.x branch below uses. */
+        bool parent_break = shell_line_begin();
         axl_backend_child_image_enter();
         EFI_STATUS status = shell->Execute(&gImageHandle, (CHAR16 *)command,
                                            NULL, NULL);
         axl_backend_child_image_leave();
+        shell_line_end(parent_break);
         axl_backend_exit_if_deferred();
         return EFI_ERROR(status) ? AXL_ERR : AXL_OK;
     }
@@ -3130,11 +3601,12 @@ axl_backend_shell_execute_status(
     const unsigned short  *command,
     uint64_t              *status,
     bool                  *written,
-    uint64_t              *execute_status
+    uint64_t              *execute_status,
+    bool                  *interrupted
     )
 {
     if (command == NULL || status == NULL || written == NULL
-        || execute_status == NULL) {
+        || execute_status == NULL || interrupted == NULL) {
         return AXL_ERR;
     }
     EFI_SHELL_PROTOCOL *shell = get_shell();
@@ -3143,9 +3615,11 @@ axl_backend_shell_execute_status(
     }
     /* &gImageHandle, not NULL: see axl_backend_shell_execute. */
     EFI_STATUS code = (EFI_STATUS)AXL_SHELL_STATUS_UNSET;
+    bool parent_break = shell_line_begin();
     axl_backend_child_image_enter();
     EFI_STATUS rc = shell->Execute(&gImageHandle, (CHAR16 *)command, NULL, &code);
     axl_backend_child_image_leave();
+    *interrupted = shell_line_end(parent_break);
     axl_backend_exit_if_deferred();
     *written        = ((uint64_t)code != AXL_SHELL_STATUS_UNSET);
     *status         = *written ? (uint64_t)code : 0;
@@ -3969,6 +4443,17 @@ axl_backend_shell_break_event(
         return NULL;
     }
     return (AxlEventHandle)shell->ExecutionBreak;
+}
+
+void
+axl_backend_shell_break_raise(
+    void
+    )
+{
+    EFI_SHELL_PROTOCOL *shell = get_shell();
+    if (shell != NULL && shell->ExecutionBreak != NULL) {
+        gBS->SignalEvent(shell->ExecutionBreak);
+    }
 }
 
 // ===================================================================

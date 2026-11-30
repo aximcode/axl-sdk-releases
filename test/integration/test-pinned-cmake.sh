@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=none needs=flock est=5 local-only=0
+# test-meta: arch=none needs=flock,python3 est=5 local-only=0
 # test-pinned-cmake.sh -- every local build and test entry point runs the
 # SAME CMake CI and the release do (scripts/axl-cmake-pin.sh;
 # docs/AXL-Build-System-Design.md §10.13).
@@ -26,6 +26,8 @@
 #
 # Host-only. Usage: ./test/integration/test-pinned-cmake.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,7 +44,7 @@ check() {   # check NAME GOT WANT
 }
 
 WORK="$(mktemp -d -t axl-pincmake.XXXXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 V="$("$PROJECT_DIR/scripts/ci-cmake.sh" --version)"
 M="$(uname -m)"
@@ -74,7 +76,8 @@ export CALL_LOG="$WORK/calls.log"
 
 # A stub scripts/ dir: the helper beside a copy of the real ci-cmake.sh.
 mkdir -p "$WORK/real/scripts"
-cp "$PROJECT_DIR/scripts/axl-cmake-pin.sh" "$PROJECT_DIR/scripts/ci-cmake.sh" "$WORK/real/scripts/"
+cp "$PROJECT_DIR/scripts/axl-cmake-pin.sh" "$PROJECT_DIR/scripts/ci-cmake.sh" \
+   "$PROJECT_DIR/scripts/axl-trap.sh" "$WORK/real/scripts/"
 # The same helper beside a STUB installer that installs pinned stubs.
 mkdir -p "$WORK/fake/scripts"
 cp "$PROJECT_DIR/scripts/axl-cmake-pin.sh" "$WORK/fake/scripts/"
@@ -330,7 +333,7 @@ bin=|usage: ci-cmake.sh --version | install DIR"
 echo "=== axl-build.sh reconfigures a tree another cmake configured ==="
 REPO="$WORK/repo"
 mkdir -p "$REPO/scripts" "$REPO/build/x64-debug" "$REPO/cmake"
-for f in axl-build.sh axl-cmake-pin.sh ci-cmake.sh; do cp "$PROJECT_DIR/scripts/$f" "$REPO/scripts/"; done
+for f in axl-build.sh axl-cmake-pin.sh ci-cmake.sh axl-trap.sh; do cp "$PROJECT_DIR/scripts/$f" "$REPO/scripts/"; done
 : > "$REPO/build/x64-debug/build.ninja"
 cache_names() { printf 'CMAKE_COMMAND:INTERNAL=%s\n' "$1" > "$REPO/build/x64-debug/CMakeCache.txt"; }
 # Through a variable: check-test-meta reads a literal `axl-build.sh ARGS`
@@ -446,6 +449,65 @@ wait "$cpid"; rc=$?
 check "a foreign tree's reconfigure waits for the tree's build lock, then asks again" \
     "$waited|$calls_while_held|$rc|$(cat "$CALL_LOG")" "yes||0|"
 
+echo "=== the Python runner (scripts/axltest) asks for the pinned one too ==="
+# `axltest test` (run-integration.sh's body since the runner port) runs ctest
+# itself, through axltest.runner.tree.use_pinned_cmake -- the helper ported.
+# Run through a checkout of its own whose scripts/ci-cmake.sh is a stub (the
+# runner asks its OWN checkout's installer, as the helper asks the one beside
+# it), with another cmake and ctest first on PATH.
+# mirror DIR -- give the stub scripts/ dir at DIR/scripts the runner's entry
+# points and an (empty) configured x64 tree.
+mirror() {
+    mkdir -p "$1/test/integration" "$1/build/x64-debug"
+    ln -sf "$PROJECT_DIR/scripts/axltest" "$1/scripts/axltest"
+    ln -sf "$PROJECT_DIR/test/integration/run-integration.sh" "$1/test/integration/run-integration.sh"
+    : > "$1/build/x64-debug/CTestTestfile.cmake"
+}
+mirror "$WORK/fake"
+mirror "$WORK/real"
+# run_runner CHECKOUT PATH-PREFIX -- that checkout's run-integration.sh --list,
+# a private cache, PATH-PREFIX first: its status, then its stderr.
+run_runner() {
+    env -u AXL_TEST_AS_RUN_INTEGRATION XDG_CACHE_HOME="$WORK/pycache" PATH="$2:/usr/bin:/bin" \
+        "$1/test/integration/run-integration.sh" --list > /dev/null 2> "$WORK/py-err.txt"
+    echo "rc=$?"
+    cat "$WORK/py-err.txt"
+}
+rm -rf "$WORK/pycache"; : > "$CALL_LOG"; : > "$WORK/installer.log"
+out="$(run_runner "$WORK/fake" "$WORK/sys")"
+# The stub installer's ctest answers every call `ctest version V`: the listing
+# quoting it is the PINNED ctest's -- the system stub's would have logged the
+# call and printed nothing.
+check "first use: installed in ONE line, then the listing runs the PINNED ctest" "$out" "rc=2
+axl: installing the pinned CMake $V (first use) into $WORK/pycache/axl-sdk/cmake/$V -- ~50 MB, once per user
+run-integration: cannot list $WORK/fake/build/x64-debug's tests (ctest -N --show-only=json-v1, exit 0):
+                     ctest version $V"
+check "...through ci-cmake.sh install into the per-user cache; the system ctest never ran" \
+    "$(cat "$WORK/installer.log")|$(cat "$CALL_LOG")" "ci-cmake.sh install $WORK/pycache/axl-sdk/cmake/$V|"
+: > "$WORK/installer.log"
+out="$(run_runner "$WORK/fake" "$WORK/sys")"
+check "later use: the cached pin, silently, nothing installed" \
+    "$out|$(cat "$WORK/installer.log")|$(cat "$CALL_LOG")" "rc=2
+run-integration: cannot list $WORK/fake/build/x64-debug's tests (ctest -N --show-only=json-v1, exit 0):
+                     ctest version $V||"
+# Control: a ctest that logs its calls IS seen when it is the one run -- CI's
+# no-op path, a pair reporting the pin already first on PATH (its empty
+# listing names no test: exit 0, as jq reads nothing).
+out="$(run_runner "$WORK/fake" "$WORK/ci")"
+check "control: a pinned pair already first on PATH is used as it is (its call logged)" \
+    "$(head -1 <<< "$out")|$(cut -d' ' -f1 "$CALL_LOG" | sort -u)" "rc=0|$WORK/ci/ctest"
+# A failed install: the same lines, word for word, as the shell helper's.
+rm -rf "$WORK/pycache"
+out="$(run_runner "$WORK/real" "$WORK/curlbin:$WORK/sys")"
+env XDG_CACHE_HOME="$WORK/pycache" PATH="$WORK/curlbin:$WORK/sys:/usr/bin:/bin" bash -c '
+    source "$1/axl-cmake-pin.sh"; axl_use_pinned_cmake' _ "$WORK/real/scripts" 2> "$WORK/err.txt"
+check "offline: the runner refuses (exit 2) with exactly the helper's lines" \
+    "$out" "rc=2
+$(cat "$WORK/err.txt")"
+check "...which name the download and the retry (control: the helper's lines are not empty)" \
+    "$(sed -n 3p "$WORK/err.txt")" \
+    "ci-cmake.sh: download failed: https://github.com/Kitware/CMake/releases/download/v$V/$NAME.tar.gz"
+
 echo "=== every entry point that runs cmake or ctest asks for the pinned one ==="
 # Inverted on purpose, as test-ci-cmake.sh's workflow scan is: every tracked
 # shell script that runs cmake or ctest AS A COMMAND must call the helper,
@@ -454,6 +516,7 @@ echo "=== every entry point that runs cmake or ctest asks for the pinned one ===
 NEVER_REAL=(
     # Sourced libraries: their callers (verify.sh, run-integration.sh) pin.
     test/integration/lib/ctest-session.sh
+    test/integration/lib/ctest-registration-lib.sh
     # Drive only stubs of cmake/ctest that the test itself puts on PATH.
     test/integration/test-release-suite.sh
     test/integration/test-ci-cmake.sh
@@ -463,6 +526,13 @@ NEVER_REAL=(
     test/integration/test-check-test-est.sh
     # Matches only inside expected-output strings ("(ctest never ran it").
     test/integration/test-ctest-report.sh
+    # The runner port's characterisation selftests (P0): they drive verify.sh,
+    # which-gates and affected-tests against stub ctest/cmake on PATH, and
+    # their matches are expected-output strings ("cannot list ... (ctest
+    # --show-only)", "configuring ... (cmake --preset ...)").
+    test/integration/test-select-characterise-selftest.sh
+    test/integration/test-verify-characterise-selftest.sh
+    test/integration/test-verify-run-characterise-selftest.sh
 )
 runs_cmake="$(cd "$PROJECT_DIR" && git ls-files '*.sh' | while read -r f; do
     # Command position: a line start or ; & | ( { ! $( or a backtick (an
@@ -482,6 +552,66 @@ missing="$(while read -r f; do
     grep -qE '^[^#]*axl_use_pinned_cmake([[:space:]]|$)' "$PROJECT_DIR/$f" || echo "$f"
 done <<< "$runs_cmake")"
 check "every script that runs cmake or ctest calls axl_use_pinned_cmake" "$missing" ""
+
+# AND THE PYTHON ONES: a tracked Python file under scripts/, the test
+# framework (test/integration/py), test/integration/lib or test/pool -- a .py,
+# or an extensionless one with a python #! line -- that
+# names cmake or ctest as an argv word ("ctest", ...) must ask for the pinned
+# one: use_pinned_cmake (axltest.runner.tree, the helper ported), or the
+# shell's axl_use_pinned_cmake it runs. Inverted as the shell scan is.
+NEVER_REAL_PY=(
+    # A library: its one caller, axltest.runner.test, pins before using it.
+    test/integration/py/axltest/runner/run.py
+    # Its "ctest" is a --format choice; it lists with the tree's own ctest.
+    test/integration/py/axltest/runner/select/affected.py
+    # The helper itself (use_pinned_cmake is defined here, and runs the
+    # binaries it found by path).
+    test/integration/py/axltest/runner/tree.py
+    # Tests of the runner: their "cmake"/"ctest" are stand-ins they write.
+    test/integration/py/harness/test_runner_tree.py
+    test/integration/py/harness/test_runner_test_units.py
+)
+py_runs="$(cd "$PROJECT_DIR" && git ls-files 'scripts/*' 'test/integration/py/*' \
+        'test/integration/lib/*.py' 'test/pool/*' | while read -r f; do
+    case "$f" in
+        *.py) ;;
+        *) [[ "$(head -c 200 "$f" | head -1)" == '#!'*python* ]] || continue ;;
+    esac
+    sed -e 's/[[:space:]]#.*$//' -e '/^[[:space:]]*#/d' "$f" \
+        | grep -E "[\"'](cmake|ctest)[\"'][[:space:]]*[],)]" > /dev/null && echo "$f"
+done)"
+check "control: the Python scan finds the runner's own (axltest test, which-gates' port)" \
+    "$(grep -cxE 'test/integration/py/axltest/runner/(test|select/gates)\.py' <<< "$py_runs")" "2"
+# The ask is a CALL, read by the parser (lib/py-calls.py): use_pinned_cmake(...)
+# in code, or axl_use_pinned_cmake handed to a shell to run (a `bash -c` argv,
+# an exec call's string). A docstring, a comment, or a message that names it
+# asks for nothing.
+PY_CALLS=(python3 "$PROJECT_DIR/test/integration/lib/py-calls.py"
+          --call use_pinned_cmake --shell axl_use_pinned_cmake)
+mkdir -p "$WORK/pyscan"
+printf '"""Runs ctest with the pinned one (use_pinned_cmake)."""\nimport subprocess\n# use_pinned_cmake() first\nsubprocess.run(["ctest", "-N"])\n' \
+    > "$WORK/pyscan/mention.py"
+printf 'from axltest.runner import tree\ntree.use_pinned_cmake(R, E, print)\n' > "$WORK/pyscan/call.py"
+printf 'import subprocess\nsubprocess.run(["bash", "-c", "source p.sh; axl_use_pinned_cmake"])\n' \
+    > "$WORK/pyscan/shell.py"
+printf 'import subprocess\nprint("hint: call axl_use_pinned_cmake first")\nsubprocess.run(["ctest", "-N"])\n' \
+    > "$WORK/pyscan/message.py"
+printf 'import os\nos.system("source p.sh && axl_use_pinned_cmake && ctest -N")\n' > "$WORK/pyscan/system.py"
+out="$("${PY_CALLS[@]}" "$WORK/pyscan/mention.py" "$WORK/pyscan/call.py" "$WORK/pyscan/shell.py" \
+       "$WORK/pyscan/message.py" "$WORK/pyscan/system.py")"
+check "control: a docstring, comment or message naming the helper is NOT a call; a call and a shell ask are" \
+    "$?|$out" "1|$WORK/pyscan/mention.py
+$WORK/pyscan/message.py"
+todo=()
+while read -r f; do
+    [[ -n "$f" ]] || continue
+    [[ " ${NEVER_REAL_PY[*]} " == *" $f "* ]] && continue
+    todo+=("$PROJECT_DIR/$f")
+done <<< "$py_runs"
+missing="$("${PY_CALLS[@]}" "${todo[@]}")"; rc=$?
+# 0 every file calls it, 1 some do not (named); anything else could not READ them.
+check "every Python file that runs cmake or ctest asks for the pinned one" \
+    "$(( rc <= 1 ))|$missing" "1|"
 
 echo ""
 echo "pinned-cmake: $PASS passed, $FAIL failed"

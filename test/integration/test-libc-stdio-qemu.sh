@@ -25,6 +25,8 @@
 #
 # Usage: ./test/integration/test-libc-stdio-qemu.sh [X64|AARCH64|both]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,7 +48,7 @@ C_SRC="$SCRIPT_DIR/libc-c-selftest.c"
 FD_SRC="$SCRIPT_DIR/libc-fd-selftest.c"
 AXL_CC="$("$PROJECT_DIR/scripts/sdk-prefix.sh" --abs)/bin/axl-cc"
 WORK="$(mktemp -d -t axl-libc-stdio.XXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # The plain-C half (P3). Separate fixture because it is built with axl-cc and
 # never mentions C++ -- the point is that ordinary C gets the C library, with

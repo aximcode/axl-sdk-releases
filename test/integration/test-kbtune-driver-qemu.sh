@@ -33,7 +33,7 @@ if [[ ! -f "$DRV" || ! -f "$APP" ]]; then
     echo "test-kbtune-driver: SKIP"; exit 0
 fi
 
-WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+WORK=$(mktemp -d); axl_trap_exit 'rm -rf "$WORK"'
 # End with `reset -s` so QEMU powers off promptly instead of idling to --timeout
 # (feedback_custom_nsh_reset_s).
 NSH="$WORK/kbt.nsh"

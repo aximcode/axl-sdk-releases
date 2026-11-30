@@ -1,7 +1,12 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=68 local-only=0 builds=sshd guest=none
-# guest=none: a second NIC with no DHCP server behind it, and typed input: a
-#   machine no class gives.
+# test-meta: arch=both needs= est=68 local-only=0 builds=sshd guest=sshd_nolease
+# guest=sshd_nolease: two NICs on hubs no DHCP server answers, none
+#   configured before sshd tries them -- a class of its own in axlvmpool.toml
+#   (P6 slice 5), its agent off the guest's network (axlvmpool's resident
+#   agent, on the serial channel alone). axlpool cannot serve it: on axlpool
+#   the registration boots the test, as before, and says so. The boot's NIC
+#   set is lib/sshd-pool-nics.sh's (sshd_boot_nics), which
+#   test-sshd-pool-nics.sh holds equal to the class's.
 # test-sshd-start-nolease-qemu.sh -- one part of the sshd start suite:
 # how its bring-up ends when no DHCP server answers -- at the timeout, at a
 # shorter --net-timeout, at a Ctrl-C.
@@ -39,12 +44,10 @@ echo "=== sshd-start nolease ($TEST_ARCH) ==="
 # ever answers DHCP. The first DHCP gives up after its own 15 s, and the
 # deadline (sshd.conf's 25 s) cuts the second's to what is left.
 SSHD_NO_DHCP=1
-SSHD_NET=()
 printf 'AxlNetworkTimeout 25\r\n' > "$TEST_STAGING/sshd.conf"
-for k in 3 4; do
-    SSHD_NET+=(-device "virtio-net-pci,netdev=net$k,mac=52:54:00:12:00:0$k,romfile="
-               -netdev "hubport,id=net$k,hubid=$((4 + k))")
-done
+# The boot's NIC set: lib/sshd-pool-nics.sh, booted; its class, on a lease.
+sshd_boot_nics sshd_nolease
+SSHD_NET=("${SSHD_NIC_ARGS[@]}")
 sshd_boot ""
 
 # policy_is LABEL WANT -- eth0's IP4Config2 policy, as `ifconfig -l` says.

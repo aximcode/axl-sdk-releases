@@ -1,7 +1,5 @@
 #!/bin/bash
-# test-meta: arch=both needs=ssh,ssh-keygen,tmux,mtools,xxd est=60 local-only=0 builds=sshd guest=none
-# guest=none: it types into the guest Shell (test_send_stdin, QMP send-key)
-#   and reads its boot disk back with mtools.
+# test-meta: arch=both needs=ssh,ssh-keygen,tmux,mtools,xxd est=35 local-only=0 builds=sshd guest=standard
 # test-sshd-edit-qemu.sh -- the UEFI Shell's `edit` driven over ssh through
 # several open / modify / save (F2) / exit (F3) cycles, with the file changed
 # from the Shell between them, and the file's EXACT bytes asserted after every
@@ -21,10 +19,17 @@
 #          line after it does not match the pattern). This is the per-step
 #          oracle: the image is live, so the host cannot read it mid-run
 #          without racing the guest's FAT cache.
-#   host   after the guest powers off, `mcopy` reads rt2.txt, new.txt and
-#          u.txt straight off the disk image and `cmp`s them with the
-#          expected bytes -- a second oracle that does not go through the
-#          guest at all.
+#   host   after the guest powers off (pooled: once the run has ended),
+#          rt2.txt, new.txt and u.txt are read straight off the guest's disk
+#          -- the image with mtools booted, the lease's share directory
+#          pooled (test_guest_fetch) -- and `cmp`d with the expected bytes:
+#          a second oracle that does not go through the guest at all. The
+#          disk's root is listed too: rt.txt is not in it, and rt2.txt is
+#          (the control that the listing sees the disk).
+#
+# The prompt the session waits for is the directory the Shell runs in
+# (TEST_GUEST_CWD: `FS0:\` booted, the lease's share directory pooled);
+# every file is named relatively, so the lines typed are the same on both.
 #
 # Each edit session ends at the Shell: after F3 the session types
 # `echo %T%-x<N>` and the serial log must show its output line. A key left in
@@ -205,7 +210,7 @@ if ! wait_guest "sshd: serving the UEFI Shell on $GUEST_IP port $GUEST_PORT" 1 6
     exit 1
 fi
 tmux_ssh_open E
-if ! tmux_wait_screen E 'FS0:\>' 40; then
+if ! tmux_wait_screen E "$TEST_GUEST_CWD>" 40; then
     echo "FAIL: the ssh session never showed the Shell"
     tmux_screen E; tail -20 "$TEST_TMPDIR/ssh-E.log"
     exit 1
@@ -292,19 +297,32 @@ expect_bytes s9b rt2.txt "$S5_BYTES"
 tmux_close E
 sshd_poweroff
 
-# The host's oracle: the disk image itself.
+# The host's oracle: the guest's disk itself (the image booted, the share
+# pooled), never through the guest.
 for f in rt2.txt:s9b new.txt:s7 u.txt:s8b; do
     name=${f%%:*} step=${f##*:}
-    if mcopy -n -i "$TEST_DISK" "::$name" "$TEST_TMPDIR/host-$name" 2>/dev/null \
+    if test_guest_fetch "$name" "$TEST_TMPDIR/host-$name" \
        && cmp -s "$TEST_TMPDIR/host-$name" "$TEST_TMPDIR/want-$step"; then
-        pass "host: $name on the disk image is exactly the bytes of $step"
+        pass "host: $name on the guest's disk is exactly the bytes of $step"
     else
-        fail "host: $name on the disk image is not the bytes of $step"
+        fail "host: $name on the guest's disk is not the bytes of $step"
         xxd "$TEST_TMPDIR/host-$name" 2>/dev/null | sed 's/^/      /'
     fi
 done
-check "host: rt.txt is gone from the disk image" \
-    test "$(mdir -b -i "$TEST_DISK" ::rt.txt 2>/dev/null)" = ""
+# The disk's root, one name a line, lower-cased (FAT matches any case):
+# rt2.txt in it is the control that the listing read the disk at all.
+if _test_pooled; then
+    ROOT=$(cd "${AXL_POOL_HOST_DIR:?}" && ls -1A) || ROOT=""
+else
+    ROOT=$(mdir -b -i "$TEST_DISK" ::/ 2>/dev/null | sed 's|^::/||') || ROOT=""
+fi
+ROOT=${ROOT,,}
+if grep -qxF rt2.txt <<< "$ROOT" && ! grep -qxF rt.txt <<< "$ROOT"; then
+    pass "host: rt.txt is gone from the guest's disk, and rt2.txt is there"
+else
+    fail "host: rt.txt is gone from the guest's disk, and rt2.txt is there"
+    sed 's/^/      /' <<< "${ROOT:-(no listing)}"
+fi
 
 n=$(heap_corruptions)
 check "no heap corruption reported in the run ($n)" test "$n" = 0

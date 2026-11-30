@@ -129,7 +129,10 @@ test_guest_stop
 # self-inits networking then blocks forever in a sync accept). This covers
 # the --cpu-report sampler/print path the harness measurement above does not.
 echo "  Checking run-qemu.sh --cpu-report output contract..."
-RREPORT=$("$PROJECT_DIR/scripts/run-qemu.sh" --net --cpu-report --timeout 16 \
+# The standard class's X64 machine (test/pool/classes.toml: --bridges, the
+# booted guest's e1000), so on the lease this test holds the run pools rather
+# than booting a second QEMU beside it.
+RREPORT=$("$PROJECT_DIR/scripts/run-qemu.sh" --bridges --nic-model e1000 --net --cpu-report --timeout 16 \
     "$TEST_BUILD_DIR/echo-server-sync.efi" 7000 2>&1 \
     | grep -oE 'CPU-REPORT: mean [0-9]+\.[0-9]+ cores, peak [0-9]+\.[0-9]+ cores' \
     | tail -1)

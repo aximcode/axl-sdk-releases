@@ -1,3 +1,3 @@
 @echo -off
 app\cxx-ctor-test.efi
-stall 1000000
+sleep.efi 1

@@ -60,7 +60,7 @@ test_build_qemu_cmd
 test_add_port_forward "$HOST_PORT" 8080
 test_run_background
 echo "  QEMU PID: $TEST_QEMU_PID, port: $HOST_PORT -> 8080"
-trap 'test_cleanup' EXIT
+axl_trap_exit 'test_cleanup'
 
 if ! test_wait_boot "READY" 90; then
     echo "FAIL: server did not reach READY within ${TEST_WAITED_S} seconds"

@@ -130,13 +130,16 @@ axl9p_split_host_port(
 );
 
 /**
- * @brief Print "<label>: running" or "<label>: stopped" for a service.
+ * @brief Print a service's state line (axl_service_status_print: running,
+ *     degraded, stopping or stopped) under @a label, then its newest
+ *     @a lines log lines.
  * @return true if the service is running.
  */
 bool
 axl9p_report_service(
     const char       *label,   ///< name printed before the colon
-    const AxlService *svc      ///< service whose residency to query
+    const AxlService *svc,     ///< service whose residency to query
+    size_t            lines    ///< log lines to show under it (0 = none)
 );
 
 /**

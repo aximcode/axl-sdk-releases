@@ -389,11 +389,26 @@ interval, below the human same-key minimum).
   slower reader surfaces fewer of them. QEMU confirms *that lever exists* — but it
   does NOT prove axedit's own rendering supplies enough of it, and the distinction
   matters:
+  - **CORRECTION (2026-11-12): QEMU does NOT show a cadence lever; the "5" was
+    AXL eating keys.** kbprobe's `--throttle` paused with `axl_msleep`, whose
+    event loop -- under a Shell, until 2026-11-12 -- read every console key while
+    it waited and DISCARDED all but a serial Ctrl-C. So the typematic repeats
+    that arrived during each 80 ms pause were thrown away by AXL, not dropped by
+    UsbKbDxe's queue. Measured on the same guest, hold 800 ms: with that loop,
+    `--throttle 80` **5**, but `--stall 80` (`gBS->Stall`, which reads nothing:
+    EDK2 `edit`'s per-pass pause) **16**; with the loop fixed (it reads ConIn only
+    without a Shell), `--throttle 80` **16** and `--stall 80` **17** -- greedy
+    **16-17**. A slower reader receives every repeat; UsbKbDxe's queue did not
+    drop them at this rate. So slowing the reader does NOT cure the burst in
+    QEMU, the bullets below that rest on "the lever exists" are superseded, and
+    the debounce gate is the only cure demonstrated. Whether a real KVM link or
+    a slow real GOP behaves differently is still a real-HW question.
   - **What QEMU proves (the mechanism).** `run-qemu --holdkey "a:MS"` holds a USB
     key down via QMP past the typematic delay, so OVMF's UsbKbDxe synthesizes
     repeats like a KVM's delayed key-up. `test/integration/test-kbtune-bounce-qemu.sh`
     reads it back through `kbprobe` with *explicit* cadence knobs (hold=800 ms):
-    greedy **16** → `--throttle 80` **5** → `--debounce 50` **2** (14 dropped);
+    greedy **16** → `--throttle 80` **5** (an artifact: see the correction
+    above) → `--debounce 50` **2** (14 dropped);
     a 60 ms tap is a clean **1**. So an explicit throttle and a debounce gate
     demonstrably suppress the burst.
   - **What QEMU does NOT prove (app-level immunity).** Running the real apps

@@ -20,6 +20,8 @@
 #
 # Usage: ./test/integration/test-netdiag-qemu.sh [--arch X64|AARCH64]
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,7 +41,7 @@ EFI="$("$PROJECT_DIR/scripts/build-prefix.sh" --abs "$NATIVE")/AxlTestNet.efi"
 WORK="$(mktemp -d)"
 LOG="$WORK/serial.log"
 cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 RUNQEMU_ARGS=(--timeout 100 --net)
 [[ "$ARCH" == "AARCH64" ]] && RUNQEMU_ARGS=(--arch AARCH64 --timeout 110 --net)

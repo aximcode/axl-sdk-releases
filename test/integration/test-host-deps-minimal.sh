@@ -33,6 +33,8 @@
 # installed, which is what makes dropping gcc-aarch64-linux-gnu and
 # binutils-aarch64-linux-gnu correct rather than merely untested.
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$DIR"
@@ -121,7 +123,7 @@ fi
 # shellcheck source=/dev/null
 source "$DIR/test/integration/lib/podman-run.sh"
 podman_owned_init
-OUT=$(mktemp -d); trap 'podman_owned_cleanup; rm -rf "$OUT"' EXIT
+OUT=$(mktemp -d); axl_trap_exit 'podman_owned_cleanup; rm -rf "$OUT"'
 
 podman_owned_run "$OUT/run.log" \
     -v "$STAGE:/opt/axl-sdk:ro" \

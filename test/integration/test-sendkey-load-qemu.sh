@@ -1,7 +1,9 @@
 #!/bin/bash
 # test-meta: arch=x64 needs=socat est=24 local-only=1 guest=none
-# guest=none: not converted yet (pool design §6.7 step 8 item 10):
-#   --screenshot and --sendkey, a machine no class gives yet.
+# guest=none: its subject is the BOOTED delivery path: keys typed while a
+#   slow-booting app has not yet bound ConIn, over run-qemu.sh's HMP sendkey
+#   (--sendkey-after's reason to exist). A lease has no boot, and types over
+#   QMP; pooled it would no longer exercise either.
 # test-sendkey-load-qemu.sh — run-qemu.sh --sendkey must deliver EVERY key,
 # including when the host is busy.
 #
@@ -71,7 +73,7 @@ cleanup() {
         rm -rf "$WORK"
     fi
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 EFI="$WORK/input-keys.efi"
 SHOT="$WORK/shot.ppm"

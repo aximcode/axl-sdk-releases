@@ -1,8 +1,12 @@
 #!/bin/bash
 # test-meta: arch=x64 needs= est=110 local-only=1 guest=none
 # test-meta: builds=ARCH=x64,console-device-smoke,console-device-restore-smoke,console-device-wide-smoke,console-device-passthrough-smoke,console-device-input-smoke,console-device-input-restore-smoke,console-device-wide-restore-smoke,console-device-cycle-smoke,fbcon
-# guest=none: not converted yet (pool design §6.7 step 8 item 10):
-#   --debugcon, --screenshot and --sendkey, a machine no class gives.
+# guest=none: it types `ver` at the Shell's interactive prompt after the
+#   driver loads (the relay under test delivers it there); a leased guest's
+#   Shell is the agent's, with no prompt reading the console (measured
+#   2026-11-11: pooled, the keys reached no shell).
+#   For the Rust pool (Mike, 2026-11-11): it is to give a lease serial input and
+#   an interactive serial Shell, and this test converts after the switch.
 # test-console-device-input-qemu.sh — input ownership and teardown: the coninex relay, its uninstall (the input mirror
 #
 # Input ownership and teardown: the ConInEx relay, its uninstall (the input mirror

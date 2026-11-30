@@ -16,7 +16,7 @@
 #include "../runtime/axl-runtime-internal.h" /* _axl_default_loop_free */
 #include "axl-image-internal.h"   /* _axl_init_image_path */
 #include "axl-driver-internal.h"  /* _axl_driver_ensure_with_embedded_info */
-#include "../pack/axl-pack-format.h" /* packed images: find + unpack */
+#include "../pack/axl-pack-format.h" /* packed images: find (unpack: the hook) */
 #include "../fs/axl-fs-read-chunk.h"  /* AXL_FS_READ_CHUNK */
 #include "../fs/axl-fs-internal.h"    /* axl_fs_path_canonical: file identity */
 #include <axl/axl-driver.h>
@@ -730,24 +730,17 @@ driver_apply_image_identity(
     image_dp_track(drv_handle, full, file_path);
 }
 
-static void *
-driver_pack_alloc(
-    void   *ctx,
-    size_t  n
-    )
-{
-    (void)ctx;
-    return axl_malloc(n);
-}
+/* The packed-image unpacker, NULL until axl_driver_support_packed installs
+ * it. Only a pointer lives here, so this TU never references axl_pack_unpack
+ * and an image that never opts in never links the LZMA decoder. */
+static AxlDriverUnpackFn g_driver_unpack;
 
-static void
-driver_pack_free(
-    void *ctx,
-    void *p
+void
+_axl_driver_set_unpack(
+    AxlDriverUnpackFn fn
     )
 {
-    (void)ctx;
-    axl_free(p);
+    g_driver_unpack = fn;
 }
 
 /* A failed LoadImage normally creates no handle, but EFI_SECURITY_VIOLATION
@@ -787,7 +780,9 @@ _axl_image_tpl_refused(
  * unpacked first and the ORIGINAL is handed to LoadImage, so the handle
  * returned is the original's and no stub is ever resident. A buffer that is
  * wrapped but cannot be unpacked is a load error, logged with the pack
- * status -- never loaded as the stub it is.
+ * status -- never loaded as the stub it is. So is one wrapped in an image
+ * that never called axl_driver_support_packed (no unpacker installed): the
+ * detection is always linked, the decoder only on request.
  *
  * @p file_dp, when non-NULL, is the device path of the file the bytes came
  * from: LoadImage gets it, so the image's FilePath/DeviceHandle are the
@@ -817,10 +812,23 @@ driver_load_from_buffer(
     size_t        raw_len = 0;
     AxlPackStatus ps      = axl_pack_find_payload(buf, len, &off, &pk_len,
                                                   NULL);
-    if (ps == AXL_PACK_OK) {
-        AxlPackAlloc a = { driver_pack_alloc, driver_pack_free, NULL };
-        ps = axl_pack_unpack((const uint8_t *)buf + off, pk_len,
-                             AXL_PACK_MACHINE_NATIVE, &a, &raw, &raw_len);
+    const uint8_t *payload = (const uint8_t *)buf + off;
+    if (ps == AXL_PACK_OK && g_driver_unpack == NULL) {
+        /* No unpacker: judge the payload by its header alone (no decoder),
+           so a section that is not a pack reads as raw and a damaged header
+           gives its status, exactly as with the unpacker installed. */
+        ps = axl_pack_parse(payload, pk_len, NULL);
+        if (ps == AXL_PACK_OK) {
+            /* log-level: the return is a bare AXL_ERR; that the image is
+               packed, and the one call that would load it, is said only
+               here */
+            axl_warning("cannot load %s: packed image, and packed-image "
+                        "support is not enabled -- call "
+                        "axl_driver_support_packed() first", what);
+            return AXL_ERR;
+        }
+    } else if (ps == AXL_PACK_OK) {
+        ps = g_driver_unpack(payload, pk_len, &raw, &raw_len);
     }
     if (ps != AXL_PACK_OK && ps != AXL_PACK_E_NOT_PACKED) {
         /* log-level: the return is a bare AXL_ERR; that the file is a packed

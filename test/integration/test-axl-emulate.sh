@@ -10,6 +10,8 @@
 # and prints the run-qemu.sh argv it would exec, one token per line
 # prefixed with "AXL_EMULATE_DRYRUN: ".
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -114,7 +116,7 @@ cat > "$FIX_ARM/cpu.json" <<'EOF'
 }
 EOF
 
-trap 'rm -rf "$FIX_EMPTY" "$FIX_FULL" "$FIX_ARM"' EXIT
+axl_trap_exit 'rm -rf "$FIX_EMPTY" "$FIX_FULL" "$FIX_ARM"'
 
 # --- syntax + help --------------------------------------------------------
 if python3 -c "compile(open('$AXL_EMULATE').read(), '$AXL_EMULATE', 'exec')" 2>/dev/null; then
@@ -198,7 +200,7 @@ FIX_SIG="$(mktemp -d)"
 mkdir -p "$FIX_SIG/acpi"
 printf 'MCFG' > "$FIX_SIG/acpi/innocuous.dat"   # filename clean, sig denylisted
 printf 'WAET' > "$FIX_SIG/acpi/MCFG.dat"        # filename denylisted, sig safe
-trap 'rm -rf "$FIX_EMPTY" "$FIX_FULL" "$FIX_SIG"' EXIT
+axl_trap_exit 'rm -rf "$FIX_EMPTY" "$FIX_FULL" "$FIX_SIG"'
 
 DRY_SIG=$(AXL_EMULATE_DRYRUN=1 "$AXL_EMULATE" "$FIX_SIG" 2>&1 || true)
 DRY_SIG_ARGV=$(grep "^AXL_EMULATE_DRYRUN: " <<< "$DRY_SIG" || true)
@@ -259,7 +261,7 @@ done
 for sig in APIC SSDT HPET WAET; do
     printf '%s' "$sig" > "$FIX_CORE/acpi/${sig,,}.dat"
 done
-trap 'rm -rf "$FIX_EMPTY" "$FIX_FULL" "$FIX_SIG" "$FIX_STRICT" "$DUMMY_EFI" "$FIX_CORE"' EXIT
+axl_trap_exit 'rm -rf "$FIX_EMPTY" "$FIX_FULL" "$FIX_SIG" "$FIX_STRICT" "$DUMMY_EFI" "$FIX_CORE"'
 
 DRY_CORE=$(AXL_EMULATE_DRYRUN=1 "$AXL_EMULATE" "$FIX_CORE" 2>&1 || true)
 DRY_CORE_ARGV=$(grep "^AXL_EMULATE_DRYRUN: " <<< "$DRY_CORE" || true)
@@ -293,7 +295,7 @@ mkdir -p "$FIX_STRICT/acpi"
 printf 'MCFG' > "$FIX_STRICT/acpi/mcfg.dat"
 printf 'SRAT' > "$FIX_STRICT/acpi/srat.dat"
 printf 'FACP' > "$FIX_STRICT/acpi/facp.dat"
-trap 'rm -rf "$FIX_EMPTY" "$FIX_FULL" "$FIX_SIG" "$FIX_STRICT"' EXIT
+axl_trap_exit 'rm -rf "$FIX_EMPTY" "$FIX_FULL" "$FIX_SIG" "$FIX_STRICT"'
 
 DRY_STRICT=$(AXL_EMULATE_DRYRUN=1 "$AXL_EMULATE" --strict-acpi "$FIX_STRICT" 2>&1 || true)
 DRY_STRICT_ARGV=$(grep "^AXL_EMULATE_DRYRUN: " <<< "$DRY_STRICT" || true)
@@ -368,7 +370,7 @@ fi
 
 # --- positional efi-file forwards to run-qemu.sh -------------------------
 DUMMY_EFI="$(mktemp --suffix=.efi)"
-trap 'rm -rf "$FIX_EMPTY" "$FIX_FULL" "$FIX_SIG" "$FIX_STRICT" "$DUMMY_EFI" "$FIX_ARM"' EXIT
+axl_trap_exit 'rm -rf "$FIX_EMPTY" "$FIX_FULL" "$FIX_SIG" "$FIX_STRICT" "$DUMMY_EFI" "$FIX_ARM"'
 
 DRY_EFI=$(AXL_EMULATE_DRYRUN=1 "$AXL_EMULATE" "$FIX_FULL" "$DUMMY_EFI" 2>&1 || true)
 if grep -qE "^AXL_EMULATE_DRYRUN: $DUMMY_EFI$" <<< "$DRY_EFI"; then

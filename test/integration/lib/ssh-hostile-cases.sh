@@ -157,6 +157,12 @@ HOST_PORT2=$(test_port 1)
 GUEST_PORT2=2223
 GRACE2_SEC=3
 HOSTILE_EXTRA_ARGS="${GUEST_PORT2} ${GRACE2_SEC}"
+# The penalty is judged on the guest's own audit times (penalty_guest_times,
+# below), and its refusals are logged at DEBUG only (on_accept: a peer
+# reconnecting in a loop would otherwise flood the console). So a boot that
+# runs it logs the ssh domain at DEBUG; the INFO lines every other check
+# reads are the same either way.
+if wants penalty; then HOSTILE_EXTRA_ARGS+=" sshloglevel=debug"; fi
 HOSTILE_EXTRA_FWD=("$HOST_PORT2" "$GUEST_PORT2")
 # Sequential knocks at the penalised source (review M-3): at most KNOCK_N,
 # starting none after KNOCK_BUDGET_MS, so that even under host load the last
@@ -463,6 +469,61 @@ if wants penalty && [[ "$HAVE_SSH" == 1 ]]; then
             && never_authenticated "$1" && ended_by_server "$1"
     }
 
+    # PINNED FROM REAL TRANSCRIPTS (OpenSSH 9.9p1, captured with
+    # SSH_HOSTILE_KEEP in this change's own runs). A refused connection
+    # connects, then ends during the identification exchange, in one of
+    # two forms depending on how QEMU's user-mode network relays our RST:
+    #   kex_exchange_identification: Connection closed by remote host
+    #   kex_exchange_identification: read: Connection reset by peer
+    # -- the same two a real sshd's refusals produced when measured (sshd
+    # writes "Not allowed at this time" first, visible only at -v). Every
+    # SERVED connection in the same run prints "Remote protocol version",
+    # and each wrong-password one exactly 3 prompts, which is what makes the
+    # negatives below mean something.
+    PEN_REFUSED_RE='kex_exchange_identification: (Connection closed by remote host|read: Connection reset by peer)'
+    pen_served_3() { [[ "$(pen_prompts "$1")" == 3 ]] && grep -q 'Remote protocol version' "$1"; }
+    pen_no_ident() { ! grep -q 'Remote protocol version' "$1"; }
+    pen_no_prompt() { [[ "$(pen_prompts "$1")" == 0 ]]; }
+    pen_never_auth() { ! grep -q "$SUCCESS_PW_RE" "$1"; }
+    pen_refused() { grep -qE "$PEN_REFUSED_RE" "$1" && pen_no_ident "$1" && pen_no_prompt "$1"; }
+
+    # penalty_guest_times -- from the guest's log: "N R A NREF", the first
+    # activation for failed authentication (N its seconds), then, relative
+    # to it in whole seconds, the last refusal of the source for that cause
+    # before the first password login after it (R, -1 if none; NREF of
+    # them) and that login (A, -1 if none). Nothing without an activation.
+    # Exact field matches, so a reshaped line reads as missing, not as a
+    # time. A stamp below the activation's crossed midnight.
+    penalty_guest_times() {
+        test_clean_log
+        awk -v host="$HOST_AS_SEEN" '
+            function secs(t,  a) {
+                if (t !~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)?$/) return -1
+                split(substr(t, 1, 8), a, ":")
+                return a[1] * 3600 + a[2] * 60 + a[3]
+            }
+            function rel(t,  v) { v = secs(t); if (v < act) v += 86400; return v - act }
+            !on && NF == 12 && $2 == "[INFO]" && $3 == "ssh:" && $4 == "activating" \
+                && $5 == "penalty" && $6 == "of" && $7 ~ /^[0-9]+$/ && $8 == "seconds" \
+                && $9 == "for" && $10 == host ":" && $11 == "failed" \
+                && $12 == "authentication" && secs($1) >= 0 {
+                on = 1; act = secs($1); n = $7; ref = -1; nref = 0; next
+            }
+            on && NF == 10 && $2 == "[DEBUG]" && $3 ~ /^ssh:[a-z_0-9]+:[0-9]+:$/ \
+                && $4 == "drop" && $5 == "connection" && $6 == "from" \
+                && index($7, host ":") == 1 && $8 == "penalty:" && $9 == "failed" \
+                && $10 == "authentication" && secs($1) >= 0 {
+                ref = rel($1); nref++; next
+            }
+            on && NF == 11 && $2 == "[INFO]" && $3 == "ssh:" && $4 == "Accepted" \
+                && $5 == "password" && $6 == "for" && $7 == "pwuser" && $8 == "from" \
+                && $9 == host && $10 == "port" && secs($1) >= 0 {
+                print n, ref, rel($1), nref; done = 1; exit
+            }
+            END { if (on && !done) print n, ref, -1, nref }
+        ' "$TEST_CLEAN_LOG"
+    }
+
     PEN_F1="$TEST_TMPDIR/ssh-penalty-forge.log"
     PEN_F2="$TEST_TMPDIR/ssh-penalty-fail2.log"
     PEN_REFUSED="$TEST_TMPDIR/ssh-penalty-refused.log"
@@ -486,23 +547,44 @@ if wants penalty && [[ "$HAVE_SSH" == 1 ]]; then
     # stops a little past the band the assertion below allows, so a penalty
     # that never decays fails here, inside the scenario's own time budget,
     # rather than dragging the run past the fixture's deadline.
+    #
+    # THE HOST'S CLOCK CANNOT JUDGE THIS. The server decides a connection
+    # at on_accept, and under a suite's load a connection can wait seconds
+    # to reach the guest at all (the knocks below see one go 5 s unanswered
+    # in the same runs). Measured 2026-11-14 at -j24: a try STARTED 17.2 s
+    # after fail2 while the guest still had ~7 s of its 24 s penalty left;
+    # the guest logged it accepted 26 s after activating the penalty, the
+    # try having waited out the rest of the penalty on its way in. Judged by
+    # the host's start, the whole penalty read as lifted ~7 s early. So the
+    # band below is judged on the guest's own audit times
+    # (penalty_guest_times); the host's try times are printed beside them
+    # as a cross-check, and judge nothing.
     pen_expect_ms=$(( 2 * PEN_AUTHFAIL * 1000 - pen_gap_ms ))
     pen_ok_log=""
     pen_tries=0
     pen_allowed_ms=-1
+    pen_ok_end_ms=-1
+    pen_ref_ms=0
+    pen_ref_end_ms=$pen_refused_ms
     while [[ $(( $(now_ms) - pen_t2 )) -le $(( pen_expect_ms + 5000 )) ]]; do
         pen_tries=$((pen_tries + 1))
         pen_try_t=$(now_ms)
         pen_try_log="$TEST_TMPDIR/ssh-penalty-poll-$pen_tries.log"
         pen_login "$HOST_PORT2" "$PW_OK" "$pen_try_log"
+        pen_try_e=$(now_ms)
         if pen_logged_in "$pen_try_log"; then
             pen_ok_log="$pen_try_log"
             pen_allowed_ms=$(( pen_try_t - pen_t2 ))
+            pen_ok_end_ms=$(( pen_try_e - pen_t2 ))
             break
+        fi
+        if pen_refused "$pen_try_log"; then
+            pen_ref_ms=$(( pen_try_t - pen_t2 ))
+            pen_ref_end_ms=$(( pen_try_e - pen_t2 ))
         fi
         sleep 1
     done
-    echo "  penalty: allowed again ${pen_allowed_ms} ms after fail2 ended, on try $pen_tries"
+    echo "  penalty (host, a cross-check): allowed again on try $pen_tries, which ran ${pen_allowed_ms}-${pen_ok_end_ms} ms after fail2 ended; the last refused try ran ${pen_ref_ms}-${pen_ref_end_ms} ms"
 
     # 5. Expired means forgotten: one failed connection is deferred again.
     PEN_F3="$TEST_TMPDIR/ssh-penalty-fail3.log"
@@ -542,24 +624,6 @@ if wants penalty && [[ "$HAVE_SSH" == 1 ]]; then
 
     # --- the assertions ------------------------------------------------------
     #
-    # PINNED FROM REAL TRANSCRIPTS (OpenSSH 9.9p1, captured with
-    # SSH_HOSTILE_KEEP in this change's own runs). A refused connection
-    # connects, then ends during the identification exchange, in one of
-    # two forms depending on how QEMU's user-mode network relays our RST:
-    #   kex_exchange_identification: Connection closed by remote host
-    #   kex_exchange_identification: read: Connection reset by peer
-    # -- the same two a real sshd's refusals produced when measured (sshd
-    # writes "Not allowed at this time" first, visible only at -v). Every
-    # SERVED connection in the same run prints "Remote protocol version",
-    # and each wrong-password one exactly 3 prompts, which is what makes the
-    # negatives below mean something.
-    PEN_REFUSED_RE='kex_exchange_identification: (Connection closed by remote host|read: Connection reset by peer)'
-    pen_served_3() { [[ "$(pen_prompts "$1")" == 3 ]] && grep -q 'Remote protocol version' "$1"; }
-    pen_no_ident() { ! grep -q 'Remote protocol version' "$1"; }
-    pen_no_prompt() { [[ "$(pen_prompts "$1")" == 0 ]]; }
-    pen_never_auth() { ! grep -q "$SUCCESS_PW_RE" "$1"; }
-    pen_refused() { grep -qE "$PEN_REFUSED_RE" "$1" && pen_no_ident "$1" && pen_no_prompt "$1"; }
-
     check "penalty PRECONDITION: the agent forged a signature, the server ended that connection, and it never authenticated" \
         pen_forged "$PEN_F1"
     check "penalty: after a forgery the reconnect is still served -- deferred (3 prompts)" \
@@ -600,16 +664,32 @@ if wants penalty && [[ "$HAVE_SSH" == 1 ]]; then
     check "penalty: the first, for $HOST_AS_SEEN (the address the first server exempts), was for failed authentication" \
         pen_act_is "$pen_act1" "failed authentication"
 
-    # The WHOLE penalty, not the part above PEN_MIN (ruling P1): retries are
-    # a second apart, so the success lands in the second after
-    # pen_expect_ms. The band is wide enough for scheduling and narrow
-    # enough that the old model -- refusing only while remaining > PEN_MIN,
-    # so for PEN_MIN seconds less -- and any accrual by the knocks' refusals
-    # both fall outside it.
-    pen_whole() { [[ "$pen_allowed_ms" -ge $(( pen_expect_ms - 2000 )) && "$pen_allowed_ms" -le $(( pen_expect_ms + 3000 )) ]]; }
+    # The WHOLE penalty, not the part above PEN_MIN (ruling P1), on the
+    # GUEST'S clock: from the activation line ("activating penalty of N
+    # seconds ... failed authentication"), the last refusal after it (the
+    # DEBUG "drop connection ... penalty: failed authentication" line) and
+    # the first "Accepted password" after it -- step 4's admitted try.
+    # Whole seconds (the stamps' HH:MM:SS, RTC-derived) are enough against
+    # bands this wide. The penalty had N-1 to N s left at activation, so:
+    #   admitted no earlier than N-2 s after it -- one second for the stamps'
+    #     resolution, one for the rounding up of N; delay only makes it
+    #     later. The old model (refusing only while remaining > PEN_MIN)
+    #     admits PEN_MIN seconds early.
+    #   refused nothing later than N+1 s after it -- a refusal after the
+    #     penalty ran out is a penalty held late (an accrual by the refused
+    #     tries, say), however slowly the tries arrived.
+    # Missing evidence -- no activation, no refusal, no admission -- is a
+    # FAIL: each is a line the server always writes here.
+    pen_g=$(penalty_guest_times)
+    read -r pen_g_n pen_g_ref pen_g_acc pen_g_nref <<< "${pen_g:--1 -1 -1 0}"
+    echo "  penalty (guest): a ${pen_g_n} s penalty; $pen_g_nref refusal(s), the last ${pen_g_ref} s after activation; admitted ${pen_g_acc} s after it"
+    pen_whole() {
+        [[ "$pen_g_n" -gt 0 && "$pen_g_nref" -ge 1 && "$pen_g_acc" -ge 0 ]] \
+            && (( pen_g_acc >= pen_g_n - 2 && pen_g_ref <= pen_g_n + 1 ))
+    }
     check "penalty: allowed again once the penalty burned down (try $pen_tries)" \
         test -n "$pen_ok_log"
-    check "penalty: refused for the WHOLE penalty (${pen_allowed_ms} ms, want $(( pen_expect_ms - 2000 ))-$(( pen_expect_ms + 3000 )))" \
+    check "penalty: refused for the WHOLE penalty, on the guest's clock (a ${pen_g_n} s penalty: last refusal at +${pen_g_ref} s, want <= +$(( pen_g_n + 1 )); admitted at +${pen_g_acc} s, want >= +$(( pen_g_n - 2 )))" \
         pen_whole
     check "penalty: after it expired, one failed connection is deferred again (3 prompts)" \
         pen_served_3 "$PEN_F3"

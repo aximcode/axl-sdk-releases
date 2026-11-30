@@ -1,0 +1,426 @@
+From: AximCode <noreply@aximcode.com>
+Subject: [PATCH] hw/net/e1000: keep a frame queued when the rx ring is full,
+ up to a bound that drops the oldest
+
+When the guest's rx ring has no free descriptor, e1000_receive_iov()
+returns -1, which qemu_net_queue_flush() reads as CONSUMED: the frame is
+lost. e1000e returns 0 instead, and the net layer then holds the frame
+and stops delivering until qemu_flush_queued_packets() -- which e1000's
+set_rdt() already calls as soon as the guest posts a buffer. Do the same.
+
+Why it matters: iPXE's e1000 option-ROM driver, which OVMF binds, posts
+8 rx descriptors, and slirp delivers a host->guest burst of 13-23 TCP
+segments. Every frame past the 8th is dropped, and slirp's TCP (Reno, no
+SACK) recovers each extra loss by a retransmit timeout: a paced 1 MiB
+ssh upload into a booted x64 guest showed 14-15 retransmits and a ~1.5 s
+stall every run; patched, 0 retransmits and no gap over ~60 ms. (The
+axl-sdk test pool's X64 guests use the same e1000 and ROM, so they had
+it too; virtio-net guests never did.)
+
+A frame that could never fit the ring as the guest set it up is still
+dropped (e1000_rx_ring_can_hold), or the queue would wait on it forever.
+That guard assumes the ring geometry (RDLEN, buffer size) is what the
+frame will meet later; a guest that grows the ring afterwards still has
+such a frame dropped, as before. Stats follow 8254x semantics for what
+the device itself does: RNBC and RXO for a held frame, MPC for a frame
+the ring could never hold. A drop at the hold's bound (below) happens in
+the net layer, which the guest cannot see: it is NOT in MPC, and is
+counted instead in the x-rx-hold-drops property and the trace event
+qemu_net_queue_cap_drop.
+
+THE HOLD IS BOUNDED (E1000_RX_HOLD_MAX, 64 frames), and at the bound
+the OLDEST held frame is dropped, not the new one: two additions to
+net/queue.c, qemu_net_queue_set_max_len(queue, max_len, drop_oldest) and
+the drop count qemu_net_queue_dropped(), which e1000 alone sets and reads
+(every other queue keeps today's cap of 10000 and its tail drop). Only a
+packet without a sent_cb is ever capped or dropped, so no completion is
+owed for one freed; and when packets with a sent_cb alone fill the cap,
+nothing queued is dropped -- only the new packet, as before.
+
+Why bounded: a held frame is a delayed one, and unbounded the hold is the
+net layer's 10000 frames. OVMF's MNP takes ONE frame per 10 ms poll when
+idle, 100 frames/s, so a guest that drains slower than its peer sends
+builds a standing queue ~100 s deep. Seen as the axl-sdk pool's
+"reset failed | restore: the agent did not answer within 30 s": a test
+storms a forward with connect()s; slirp keeps every half-open connection
+(it is not in the snapshot, and hostfwd_remove leaves established ones)
+and retransmits their SYNs into the restored guest, ~1300 frames/s
+against its 100; the agent's /ping SYN queues behind them.
+
+Why the oldest: after a burst fills the hold, a bound that drops the NEW
+frame stays full of stale ones, and a fresh frame (the agent's SYN) gets
+in only in the gaps between slirp's ~500 ms retransmit batches -- a
+coincidence of the drain rate and the bound that a slower drain or a
+larger bound closes. Dropping the oldest keeps what the queue holds the
+most recent traffic: a fresh frame that meets a full hold waits for the
+frames ahead of it, at most the bound's drain time -- provided fewer than
+a bound's worth more arrive behind it meanwhile; past that, it is evicted
+too.
+
+Measured on one X64 guest (e1000, iPXE ROM, KVM), the time to the agent's
+/ping answer after a snapshot-load:
+- Pool order (storm a forward 10 s, drop it, restore): unbounded hold 4 of
+  4 restores over 30 s (3 never answered); stock e1000 0 of 4, ~2.4 s;
+  bound 32 dropping the new frame 0 of 6, ~2.6 s. With the guest's QEMU
+  held to 25% of a CPU: new-frame drop 2.65-3.5 s, the first /ping lost
+  every time; oldest drop 0.58-1.6 s, the first /ping answered (3 each).
+- A connection whose SYN meets a full hold: guest paused, a 2000-datagram
+  UDP burst read in, then the connection's SYN queued behind it, guest
+  resumed. SSH banner time from the resume: dropping the oldest 621-657 ms
+  in every round (the bound's drain); dropping the new frame 6071-6080 ms
+  in every round (the SYN lost, slirp's retransmits waited out). Running
+  instead of paused, the guest frees a slot every ~11 ms and the SYN took
+  one by luck in 3 to 7 rounds of 9. test-e1000-upload-stall-qemu.sh
+  asserts this.
+- What no drop policy fixes: a flood that does not stop and outruns the
+  guest's drain (1500 connects/s through a live forward, or a steady or
+  batched UDP flood) stalled a fresh connection for seconds either way --
+  past the drain rate each policy delivers the same fraction of frames.
+  And a storm with no pacing saturates QEMU's main loop (~100% of a core
+  in slirp), which no queue policy touches.
+- Paced uploads (1 MiB in chunks every 50 ms): bound 32 dropped 4-5 frames
+  of every 64 KiB-chunk burst, a 1.0-1.5 s retransmit stall each; bound 64
+  dropped none, with 0 retransmits, at 64, 128 and 256 KiB chunks (slirp's
+  bursts stop growing at the guest's window). The cost of 64: a fresh
+  frame behind a full hold waits up to 0.64 s at the idle drain of 100
+  frames/s, and a burst past ring plus bound (a window the guest never
+  opens) would lose its tail to a retransmit timeout again.
+
+Frames that arrive while the VM is stopped or the guest is parked queue
+here too, and the bound now applies to them: past it the oldest are
+dropped. Harmless for what a test guest receives (TCP retransmits, ARP
+and DHCP retry), and a stopped VM never drained them anyway.
+
+Adds the trace events e1000_receiver_no_buffers_queued (a held frame;
+also how test/integration/test-e1000-upload-stall-qemu.sh detects a
+patched binary with `qemu-system-x86_64 -trace help`; on stock QEMU that
+test skips) and qemu_net_queue_cap_drop (a drop at a queue's cap). That
+test also reads x-rx-hold-drops over QMP: it fails any upload that made
+the bound drop a frame, and a connection that waited out a lost SYN after
+a burst (the tail-dropping bound); it fails outright on a binary without
+the counter. (test-pool-storm-qemu.sh, which failed on the unbounded
+version, went with the Python pool service in P7.) Not submitted
+upstream.
+
+Building: `ninja` in an existing build directory may regenerate meson and
+rebuild the whole tree, relinking every tool with the current compiler.
+Install only what this changes (qemu-system-* and share/qemu/
+trace-events-all): stage with `DESTDIR=<dir on the same filesystem> ninja
+install` and `mv -f` each file over the install tree. meson's own install
+removes the old file and copies the new one in place, so a QEMU launched
+mid-copy could exec a half-written binary; a rename is atomic. A tree
+that already carries an earlier version of this patch: reverse that
+version first, e.g. for the previous one (a tail-dropping bound of 32),
+from the axl-sdk checkout:
+  git show 0b786fef:scripts/qemu-patches/0003-e1000-keep-frame-queued-on-full-rx-ring.patch \
+    | (cd <qemu-10.0.0> && patch -R -p1)
+then apply this one. Running QEMU processes keep the old binary until
+restarted (the pool's guests: until each is retired or the service
+restarts).
+
+Apply from the qemu-10.0.0 source root:  patch -p1 < THIS_FILE
+---
+--- a/hw/net/e1000.c	2026-11-15 03:38:54.704889289 -0600
++++ b/hw/net/e1000.c	2026-11-15 04:19:38.808073843 -0600
+@@ -43,6 +43,7 @@
+ #include "e1000x_common.h"
+ #include "trace.h"
+ #include "qom/object.h"
++#include "qapi/visitor.h"
+ 
+ /* #define E1000_DEBUG */
+ 
+@@ -70,6 +71,29 @@
+ #define MAXIMUM_ETHERNET_HDR_LEN (ETH_HLEN + 4)
+ 
+ /*
++ * How many frames the net layer may hold for the guest while its rx ring is
++ * full (e1000_receiver_no_buffers keeps a frame queued rather than dropping
++ * it). Bounded, because a held frame is a delayed one: the net layer's own
++ * cap is 10000 frames, and a guest that drains its ring slower than the
++ * peer sends -- OVMF's MNP takes ONE frame per 10 ms poll when idle, 100
++ * frames/s -- then builds a standing queue up to 100 s deep, so a frame it
++ * is waiting for (a SYN to its agent) sits behind 10000 stale ones. Real
++ * 8254x hardware drops when its small rx FIFO overflows. At the bound the
++ * OLDEST held frame goes (qemu_net_queue_set_max_len's drop_oldest): under
++ * a flood that does not stop, dropping the new one would keep the queue
++ * full of stale frames and let a fresh one in only by luck of timing.
++ * Each drop is counted in x-rx-hold-drops and traced
++ * (qemu_net_queue_cap_drop). 64 holds the paced-upload bursts this hold
++ * exists for: 64, 128 and 256 KiB chunks (slirp's bursts stop growing at
++ * the guest's window) were measured with no drop, where 32 dropped 4-5
++ * frames of each 64 KiB burst and stalled it 1-1.5 s. A fresh frame that
++ * meets a full hold waits up to 0.64 s at that idle rate for the frames
++ * ahead of it -- provided fewer than 64 more arrive behind it meanwhile;
++ * past that, dropping the oldest evicts it too.
++ */
++#define E1000_RX_HOLD_MAX 64
++
++/*
+  * HW models:
+  *  E1000_DEV_ID_82540EM works with Windows, Linux, and OS X <= 10.8
+  *  E1000_DEV_ID_82544GC_COPPER appears to work; not well tested
+@@ -871,6 +895,42 @@
+     set_ics(s, 0, E1000_ICS_RXO);
+ }
+ 
++/*
++ * Can a frame of total_size bytes EVER fit the ring as the guest set it up?
++ * One descriptor always stays unused (RDH == RDT means empty), so at most
++ * RDLEN / sizeof(desc) - 1 buffers can hold one frame.
++ */
++static bool e1000_rx_ring_can_hold(E1000State *s, size_t total_size)
++{
++    uint64_t ndesc = s->mac_reg[RDLEN] / sizeof(struct e1000_rx_desc);
++
++    return ndesc > 1 && total_size <= (ndesc - 1) * (uint64_t)s->rxbuf_size;
++}
++
++/*
++ * No room in the ring for this frame NOW: keep it queued instead of dropping
++ * it, as e1000e does (e1000e_receive_internal returns 0 with RXO set).
++ * Returning 0 makes the net layer hold the frame and stop delivering until
++ * qemu_flush_queued_packets(), which set_rdt() calls as soon as the guest
++ * posts a buffer. Returning -1 instead is read as CONSUMED: the frame is
++ * lost. A guest that posts few descriptors (iPXE's e1000 option ROM
++ * driver posts 8) then loses every frame past the 8th of each burst slirp
++ * delivers, and a TCP sender without SACK recovers each extra loss by a
++ * full retransmit timeout -- a 1 MiB upload stalls for ~1.5 s.
++ *
++ * Statistics follow the 8254x semantics: RNBC counts "no buffers" events
++ * and the frame is still received; MPC (missed packets) is NOT counted,
++ * because nothing was missed. RXO still tells the guest to replenish.
++ */
++static void
++e1000_receiver_no_buffers(E1000State *s, size_t size)
++{
++    trace_e1000_receiver_no_buffers_queued(size, s->mac_reg[RDH],
++                                           s->mac_reg[RDT]);
++    e1000x_inc_reg_if_not_full(s->mac_reg, RNBC);
++    set_ics(s, 0, E1000_ICS_RXO);
++}
++
+ static ssize_t
+ e1000_receive_iov(NetClientState *nc, const struct iovec *iov, int iovcnt)
+ {
+@@ -936,8 +996,16 @@
+     desc_offset = 0;
+     total_size = size + e1000x_fcs_len(s->mac_reg);
+     if (!e1000_has_rxbufs(s, total_size)) {
+-        e1000_receiver_overrun(s, total_size);
+-        return -1;
++        if (!e1000_rx_ring_can_hold(s, total_size)) {
++            /*
++             * Never fits, however many buffers the guest posts: drop it,
++             * or the queue would wait on it forever.
++             */
++            e1000_receiver_overrun(s, total_size);
++            return -1;
++        }
++        e1000_receiver_no_buffers(s, total_size);
++        return 0;
+     }
+     do {
+         desc_size = total_size - desc_offset;
+@@ -1670,6 +1738,8 @@
+                           &dev->mem_reentrancy_guard, d);
+ 
+     qemu_format_nic_info_str(qemu_get_queue(d->nic), macaddr);
++    qemu_net_queue_set_max_len(qemu_get_queue(d->nic)->incoming_queue,
++                               E1000_RX_HOLD_MAX, true);
+ 
+     d->autoneg_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, e1000_autoneg_timer, d);
+     d->mit_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, e1000_mit_timer, d);
+@@ -1717,12 +1787,27 @@
+     device_class_set_props(dc, e1000_properties);
+ }
+ 
++/* x-rx-hold-drops: frames dropped at E1000_RX_HOLD_MAX (qom-get). */
++static void e1000_get_rx_hold_drops(Object *obj, Visitor *v, const char *name,
++                                    void *opaque, Error **errp)
++{
++    E1000State *s = E1000(obj);
++    uint64_t drops = 0;
++
++    if (s->nic) {
++        drops = qemu_net_queue_dropped(qemu_get_queue(s->nic)->incoming_queue);
++    }
++    visit_type_uint64(v, name, &drops, errp);
++}
++
+ static void e1000_instance_init(Object *obj)
+ {
+     E1000State *n = E1000(obj);
+     device_add_bootindex_property(obj, &n->conf.bootindex,
+                                   "bootindex", "/ethernet-phy@0",
+                                   DEVICE(n));
++    object_property_add(obj, "x-rx-hold-drops", "uint64",
++                        e1000_get_rx_hold_drops, NULL, NULL, NULL);
+ }
+ 
+ static const TypeInfo e1000_base_info = {
+--- a/hw/net/trace-events	2026-11-15 03:38:54.705037760 -0600
++++ b/hw/net/trace-events	2026-11-15 04:19:38.808073843 -0600
+@@ -103,6 +103,7 @@
+ 
+ # e1000.c
+ e1000_receiver_overrun(size_t s, uint32_t rdh, uint32_t rdt) "Receiver overrun: dropped packet of %zu bytes, RDH=%u, RDT=%u"
++e1000_receiver_no_buffers_queued(size_t s, uint32_t rdh, uint32_t rdt) "Receive no buffers: packet of %zu bytes kept queued, RDH=%u, RDT=%u"
+ 
+ # e1000x_common.c
+ e1000x_rx_can_recv_disabled(bool link_up, bool rx_enabled, bool pci_master) "link_up: %d, rx_enabled %d, pci_master %d"
+--- a/net/queue.c	2026-11-15 03:38:54.705165454 -0600
++++ b/net/queue.c	2026-11-15 04:19:38.809073847 -0600
+@@ -25,6 +25,7 @@
+ #include "net/queue.h"
+ #include "qemu/queue.h"
+ #include "net/net.h"
++#include "trace.h"
+ 
+ /* The delivery handler may only return zero if it will call
+  * qemu_net_queue_flush() when it determines that it is once again able
+@@ -53,11 +54,13 @@
+     void *opaque;
+     uint32_t nq_maxlen;
+     uint32_t nq_count;
++    uint64_t nq_dropped;    /* packets dropped at nq_maxlen */
+     NetQueueDeliverFunc *deliver;
+ 
+     QTAILQ_HEAD(, NetPacket) packets;
+ 
+     unsigned delivering : 1;
++    unsigned drop_oldest : 1;   /* at nq_maxlen, drop the oldest, not the new */
+ };
+ 
+ NetQueue *qemu_new_net_queue(NetQueueDeliverFunc *deliver, void *opaque)
+@@ -90,6 +93,51 @@
+     g_free(queue);
+ }
+ 
++/*
++ * @queue is at nq_maxlen and a packet of @size bytes with no sent_cb
++ * arrives. Returns true when it now fits: with drop_oldest, the oldest
++ * queued packets that have no sent_cb were dropped to make room (none of
++ * them is owed a completion, so freeing one is all it takes). When even
++ * dropping every such packet would not make room (packets with a sent_cb
++ * alone fill the cap), nothing queued is dropped. Otherwise the new packet
++ * is the one dropped. Either way the drop is counted and traced.
++ */
++static bool qemu_net_queue_make_room(NetQueue *queue, size_t size)
++{
++    NetPacket *packet, *next;
++    uint32_t droppable = 0;
++
++    if (queue->drop_oldest) {
++        QTAILQ_FOREACH(packet, &queue->packets, entry) {
++            if (!packet->sent_cb) {
++                droppable++;
++            }
++        }
++    }
++    if (droppable > 0 && queue->nq_count - droppable < queue->nq_maxlen) {
++        QTAILQ_FOREACH_SAFE(packet, &queue->packets, entry, next) {
++            if (queue->nq_count < queue->nq_maxlen) {
++                break;
++            }
++            if (packet->sent_cb) {
++                continue;
++            }
++            QTAILQ_REMOVE(&queue->packets, packet, entry);
++            queue->nq_count--;
++            queue->nq_dropped++;
++            trace_qemu_net_queue_cap_drop(queue, packet->size, queue->nq_maxlen,
++                                          "oldest");
++            g_free(packet);
++        }
++        if (queue->nq_count < queue->nq_maxlen) {
++            return true;
++        }
++    }
++    queue->nq_dropped++;
++    trace_qemu_net_queue_cap_drop(queue, size, queue->nq_maxlen, "new");
++    return false;
++}
++
+ static void qemu_net_queue_append(NetQueue *queue,
+                                   NetClientState *sender,
+                                   unsigned flags,
+@@ -99,7 +147,8 @@
+ {
+     NetPacket *packet;
+ 
+-    if (queue->nq_count >= queue->nq_maxlen && !sent_cb) {
++    if (queue->nq_count >= queue->nq_maxlen && !sent_cb &&
++        !qemu_net_queue_make_room(queue, size)) {
+         return; /* drop if queue full and no callback */
+     }
+     packet = g_malloc(sizeof(NetPacket) + size);
+@@ -113,6 +162,18 @@
+     QTAILQ_INSERT_TAIL(&queue->packets, packet, entry);
+ }
+ 
++void qemu_net_queue_set_max_len(NetQueue *queue, uint32_t max_len,
++                                bool drop_oldest)
++{
++    queue->nq_maxlen = max_len;
++    queue->drop_oldest = drop_oldest;
++}
++
++uint64_t qemu_net_queue_dropped(NetQueue *queue)
++{
++    return queue->nq_dropped;
++}
++
+ void qemu_net_queue_append_iov(NetQueue *queue,
+                                NetClientState *sender,
+                                unsigned flags,
+@@ -124,12 +185,13 @@
+     size_t max_len = 0;
+     int i;
+ 
+-    if (queue->nq_count >= queue->nq_maxlen && !sent_cb) {
+-        return; /* drop if queue full and no callback */
+-    }
+     for (i = 0; i < iovcnt; i++) {
+         max_len += iov[i].iov_len;
+     }
++    if (queue->nq_count >= queue->nq_maxlen && !sent_cb &&
++        !qemu_net_queue_make_room(queue, max_len)) {
++        return; /* drop if queue full and no callback */
++    }
+ 
+     packet = g_malloc(sizeof(NetPacket) + max_len);
+     packet->sender = sender;
+--- a/net/trace-events	2026-11-15 03:38:54.694390348 -0600
++++ b/net/trace-events	2026-11-15 04:19:38.811073856 -0600
+@@ -4,6 +4,9 @@
+ qemu_announce_self_iter(const char *id, const char *name, const char *mac, int skip) "%s:%s:%s skip: %d"
+ qemu_announce_timer_del(bool free_named, bool free_timer, char *id) "free named: %d free timer: %d id: %s"
+ 
++# queue.c
++qemu_net_queue_cap_drop(void *queue, size_t size, uint32_t max_len, const char *which) "queue %p: dropped a %zu-byte packet at its cap of %u (the %s one)"
++
+ # vhost-user.c
+ vhost_user_event(const char *chr, int event) "chr: %s got event: %d"
+ 
+--- a/include/net/queue.h	2026-11-15 03:38:54.705229027 -0600
++++ b/include/net/queue.h	2026-11-15 04:19:38.812073860 -0600
+@@ -46,6 +46,18 @@
+ 
+ NetQueue *qemu_new_net_queue(NetQueueDeliverFunc *deliver, void *opaque);
+ 
++/*
++ * Cap how many packets @queue holds for a sender that passes no sent_cb
++ * (the default cap is 10000). At the cap the NEW packet is dropped, unless
++ * @drop_oldest: then the oldest queued packet with no sent_cb makes room,
++ * so what the queue holds stays the most recent traffic.
++ */
++void qemu_net_queue_set_max_len(NetQueue *queue, uint32_t max_len,
++                                bool drop_oldest);
++
++/* How many packets @queue has dropped at its cap, either way. */
++uint64_t qemu_net_queue_dropped(NetQueue *queue);
++
+ void qemu_net_queue_append_iov(NetQueue *queue,
+                                NetClientState *sender,
+                                unsigned flags,

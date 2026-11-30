@@ -148,7 +148,7 @@ echo "=== AxlSsh policy setters (D4 cap + D9 banner) vs $(ssh -V 2>&1) ($TEST_AR
 test_build_qemu_cmd
 test_add_port_forward "$HOST_PORT" "$GUEST_PORT"
 test_run_background
-trap 'test_cleanup' EXIT
+axl_trap_exit 'test_cleanup'
 
 echo "  QEMU PID: $TEST_QEMU_PID, host :$HOST_PORT -> guest :$GUEST_PORT"
 

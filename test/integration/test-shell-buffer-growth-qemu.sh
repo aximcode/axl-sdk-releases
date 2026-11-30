@@ -1,7 +1,12 @@
 #!/bin/bash
 # test-meta: arch=both needs= est=30 local-only=0 builds=shell-growth-test guest=none
-# guest=none: a second disk (TEST_DISK2) whose FAT it reads back with
-#   mtools: a machine no class gives.
+# guest=none: its exact outcomes are recorded from the BOOT disk -- every
+#   cwd is FS0:..., and @CONSIST@ is the boot disk's consistent name -- and
+#   its script ends `reset -s` and runs with no NIC (test_add_no_network),
+#   while a leased guest runs from its share and keeps the agent's NIC. (The
+#   second disk is no blocker: common-test.sh hot-plugs TEST_DISK2 on a lease.)
+#   To pool, its working files move to a volume a lease has (the share or the
+#   disk2 stick) and its outcomes are recorded there.
 # test-shell-buffer-growth-qemu.sh -- path operations under the modern Shell
 # leave O(1) parked buffers, not O(N).
 #
@@ -49,7 +54,7 @@
 # `cwd` variable matching (chdir, child-image and converge checks) or
 # without its volume still mapped (empty-map check); the fs<n> probe taking
 # several matches as one (outcomes) or matching another volume's name (the
-# enumerate bound and unmap check -- x64, which has a second volume); and
+# enumerate bound and unmap check, which need the second volume); and
 # the Shell's one-character-remainder quirk dropped. Not detectable here:
 # refusing to keep a cwd the variable does not vouch for, because the EDK2
 # Shell never lets the two differ.
@@ -95,13 +100,13 @@ mkdir -p "$TEST_STAGING/work"
 : > "$TEST_STAGING/work/keep.txt"
 # A second volume (fs1:, on USB): a volume's fs<n> name is found by probing
 # FS0..FS63 for the ones that map to IT, which only means something when
-# another volume's name maps elsewhere. x64 only: on aa64 the Shell maps the
-# USB disk ahead of the boot disk, which would make it fs0:.
-if [[ "$TEST_ARCH" == X64 ]]; then
-    export TEST_DISK2="$TEST_TMPDIR/disk2.img"
-    dd if=/dev/zero of="$TEST_DISK2" bs=1M count=4 status=none
-    mkfs.vfat -n TWO "$TEST_DISK2" > /dev/null
-fi
+# another volume's name maps elsewhere. Both arches enumerate it the same
+# way (fs1: then fs0:) since common-test.sh pinned the aa64 boot disk where
+# it sorts first (test-boot-volume-qemu.sh); before that the aa64 Shell
+# mapped the USB disk ahead of the boot disk, and this ran x64 only.
+export TEST_DISK2="$TEST_TMPDIR/disk2.img"
+dd if=/dev/zero of="$TEST_DISK2" bs=1M count=4 status=none
+mkfs.vfat -n TWO "$TEST_DISK2" > /dev/null
 
 {
     echo "@echo -off"
@@ -274,7 +279,7 @@ SHFUNC aba3-rel rc=0 HELLO|
 SHFUNC aba3-back rc=0
 SHFUNC aba-end-cwd cwd=[FS0:]
 SHFUNC fs0-dp found
-SHFUNC vols-start rc=0 @VOLS@
+SHFUNC vols-start rc=0 count=2 [fs1 0 fs1] [fs0 0 fs0]
 SHFUNC names-start name rc=0 [fs0] alias rc=0 [FS0]
 SHFUNC setmap-qq rc=0
 SHFUNC names-after-setmap name rc=0 [fs0] alias rc=0 [FS0]
@@ -289,7 +294,7 @@ SHFUNC child-reset-fs0 rc=0
 SHFUNC names-after-child-reorder name rc=0 [fs7] alias rc=0 [@CONSIST@]
 SHFUNC child-unmap-fs7 rc=0
 SHFUNC names-after-child-unmap-fs7 name rc=0 [fs0] alias rc=0 [@CONSIST@]
-SHFUNC vols-after-child-unmap-fs7 rc=0 @VOLS@
+SHFUNC vols-after-child-unmap-fs7 rc=0 count=2 [fs1 0 fs1] [fs0 0 fs0]
 SHFUNC alias-read rc=0 HELLO|
 SHFUNC alias-read-upper-nosep rc=0 HELLO|
 SHFUNC unmap-fs0 rc=0
@@ -317,10 +322,6 @@ SHFUNC restored-rel rc=0 HELLO|
 SHFUNC done
 EOF
 sed -i "s/@CONSIST@/$CONSIST/" "$TEST_TMPDIR/shfunc.want"
-# The volumes, in enumeration order: x64 has the second (USB) disk.
-declare -A _VOLS=([X64]='count=2 [fs1 0 fs1] [fs0 0 fs0]' [AARCH64]='count=1 [fs0 0 fs0]')
-VOLS="${_VOLS[$TEST_ARCH]}"
-sed -i "s/@VOLS@/$VOLS/" "$TEST_TMPDIR/shfunc.want"
 { grep -a '^SHFUNC' "$TEST_CLEAN_LOG" || true; } | tr -d '\r' | sed 's/ *$//' \
     > "$TEST_TMPDIR/shfunc.got"
 

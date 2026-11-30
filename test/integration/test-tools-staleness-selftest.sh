@@ -25,7 +25,7 @@ pass() { echo "  PASS: $1"; }
 bad()  { echo "  FAIL: $1"; fail=$((fail + 1)); }
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+axl_trap_exit 'rm -rf "$work"'
 trap 'exit 130' INT TERM
 
 echo "=== tools staleness self-test ==="

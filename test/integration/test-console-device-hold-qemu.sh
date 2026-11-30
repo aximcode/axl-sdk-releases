@@ -61,12 +61,12 @@ test_add_efi "$PREFIX_DIR/console-device-present-probe.efi" probe.efi
 test_use_nsh
 
 # A script the Shell can break: its runner checks the break flag between
-# lines, while a single `stall` never does. 100 x 100 ms runs ~10 s unbroken.
+# lines (each a 100 ms idle sleep.efi). 100 x 100 ms runs ~10 s unbroken.
 cat > "$TEST_STAGING/loop.nsh" << 'NSH'
 @echo -off
 for %a run (1 100)
   echo %T%-iter-%a
-  stall 100000
+  sleep.efi 0.1
 endfor
 echo %T%-loop-done
 NSH
@@ -75,7 +75,7 @@ cat > "$TEST_STAGING/busy.nsh" << 'NSH'
 @echo -off
 for %a run (1 100)
   echo %T%-biter-%a
-  stall 100000
+  sleep.efi 0.1
 endfor
 echo %T%-busy-done
 NSH

@@ -15,6 +15,13 @@ axl_add_app(cancellable-demo cancellable-demo.c)
 axl_add_app(event-demo event-demo.c)
 axl_add_app(runtime-demo runtime-demo.c)
 
+# A static library linked by an image. The image gets the library's INCLUDES
+# with it, and pulls only the members it uses (greeting-demo never calls
+# greeting_goodbye, so that member stays out of greeting-demo.efi).
+axl_add_library(greeting greeting-hello.c greeting-goodbye.c
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/greeting)
+axl_add_app(greeting-demo greeting-demo.c LIBRARIES greeting)
+
 # C++ examples. All four build identically -- containers.cpp used to need a
 # HOSTED keyword for std::vector / std::string / std::map, and there is one
 # C++ mode now, so the keyword was removed and passing it is an error.

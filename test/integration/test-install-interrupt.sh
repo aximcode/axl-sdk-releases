@@ -32,7 +32,7 @@
 # itself and then re-raises with the signal's default action, so the shell
 # dies BY the signal instead of resuming. See packaging/install.sh's
 # die_by_signal for the POSIX /bin/sh mechanism (it cannot source
-# scripts/axl-common.sh's bash-only axl_die_by_signal: `local`, `BASHPID`,
+# scripts/axl-trap.sh's bash-only axl_die_by_signal: `local`, `BASHPID`,
 # `[[ ]]`).
 #
 # HOW EACH WINDOW IS LANDED RELIABLY. curl/tar/sha256sum finish in
@@ -81,7 +81,7 @@ INSTALLER="$PROJECT_DIR/packaging/install.sh"
 [[ -f "$INSTALLER" ]] || { echo "FAIL: no $INSTALLER"; exit 1; }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+axl_trap_exit 'rm -rf "$WORK"'
 
 # shellcheck source=/dev/null
 source "$(dirname "$0")/release-fixture.sh"

@@ -401,6 +401,18 @@ The cost is deliberate: a driver whose entry point blocks in a
 synchronous wait cannot be aborted with Ctrl-C. Bound such waits
 with a timeout or an `AxlCancellable`.
 
+What an application's loop takes, it gives back. An application that
+a Ctrl-C ended hands the break back to the Shell as it exits, so a
+script running it stops (`src/runtime/README.md`, "After the
+teardown"). And under a Shell the loop leaves the console's keys
+alone: it reads ConIn for a serial Ctrl-C (`0x03`) only when no Shell
+hosts it (a boot target), because a Shell turns that byte into its
+break, which the loop already waits on. Reading a key discards it, so
+doing so under a Shell would eat whatever the user typed ahead while
+an AXL tool ran -- a command for the prompt, a paste -- which the
+Shell's own `stall` never did. A loop with a keypress source of its
+own reads the keys it asked for, Shell or not.
+
 ### Cleanup
 
 `axl_loop_detach_driver` cancels the timer, drains any in-flight

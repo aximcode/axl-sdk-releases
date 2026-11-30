@@ -29,13 +29,15 @@
 #
 # Usage: ./test/integration/test-sdk-prefix.sh
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 SDKP="$PROJECT_DIR/scripts/sdk-prefix.sh"
 
-WORK="$(mktemp -d)"; cleanup() { rm -rf "$WORK"; }; trap cleanup EXIT
+WORK="$(mktemp -d)"; cleanup() { rm -rf "$WORK"; }; axl_trap_exit cleanup
 
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }

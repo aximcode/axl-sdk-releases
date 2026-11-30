@@ -33,6 +33,8 @@
 #
 # Host-only: no guest boots.
 
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 set -uo pipefail
@@ -43,7 +45,7 @@ pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
 
 WORK="$(mktemp -d -t axl-timing.XXXXXXXX)"
-trap 'pkill -f "[q]emu-system-x86_64 .*$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
+axl_trap_exit 'pkill -f "[q]emu-system-x86_64 .*$WORK" 2>/dev/null; rm -rf "$WORK"'
 
 mkdir -p "$WORK/stub"
 STUB="$WORK/stub/qemu-system-x86_64"
@@ -61,7 +63,7 @@ chmod +x "$STUB"
 printf 'MZ' > "$WORK/probe.efi"
 
 # norm: the TIMING-shaped lines of a file, every seconds value as S.
-norm() { grep -aE '^(TIMING: |axlpool run: )' "$1" | sed -E 's/[0-9]+\.[0-9]{3}/S/g'; }
+norm() { grep -aE '^(TIMING: |axlpool lease: )' "$1" | sed -E 's/[0-9]+\.[0-9]{3}/S/g'; }
 # field FILE LINE# KEY: KEY's value on the LINE#-th TIMING line.
 field() { grep -a '^TIMING: ' "$1" | sed -n "${2}p" | tr ' ' '\n' | sed -n "s/^$3=//p"; }
 # lt A B: A < B, as decimals.
@@ -114,8 +116,12 @@ TIMING: guest kind=booted via=bg guest=S boot=S rc=-
 TIMING: guest kind=booted via=bg guest=S boot=S rc=-
 TIMING: test=child-a.sh total=S setup=S guest=S boot=S between=S post=S booted=4 pooled=0 start=- lease=-"
 # The values, not just the shape. The stub boots in 0.3 s and runs 0.3 s.
+# Its banner cannot come before its 0.3 s sleep: a boot read below that
+# counts from somewhere after the launch. (`ts -s` counts from its own start,
+# and perl's start lags QEMU's by 15 ms idle, 50-85 ms loaded: 0.216 and
+# 0.244 were read under load against the 0.25 this bound once was.)
 g1=$(field "$WORK/a.timing" 1 guest) b1=$(field "$WORK/a.timing" 1 boot)
-if lt 0.25 "$b1" && lt "$b1" 1.5 && lt 0.59 "$g1" && lt "$g1" 3; then
+if ! lt "$b1" 0.3 && lt "$b1" 1.5 && lt 0.59 "$g1" && lt "$g1" 3; then
     pass "a foreground run: boot ~0.3 s inside a guest of ~0.6 s ($b1 of $g1)"
 else
     fail "a foreground run: boot ~0.3 s inside a guest of ~0.6 s (got boot=$b1 guest=$g1)"
@@ -263,6 +269,12 @@ check_lines "run-qemu.sh --background: one line, when the guest ends" "$WORK/f.t
 STUB_LINGER=30 AXL_TEST_TIMING_LOG="$WORK/g.timing" "${RQ[@]}" --background "$WORK/probe.efi" > "$WORK/g.out" 2>&1
 qp=$(sed -n 's/^QEMU_PID=//p' "$WORK/g.out")
 qcomm=$(cat "/proc/${qp:-0}/comm" 2>/dev/null)
+# The kill lands after the boot reading (the watcher's .timing.boot in the
+# run's TMPDIR), as a test that kills its guest when done does. The hand-over
+# used to come ~2 s after launch, past the banner, so this case never had to
+# wait; it now comes ~0.2 s after, before the stub's 0.3 s banner.
+gtmp=$(sed -n 's/^TMPDIR=//p' "$WORK/g.out")
+for _ in $(seq 1 50); do [[ -s "${gtmp:-/nonexistent}/.timing.boot" ]] && break; sleep 0.1; done
 kill "${qp:-0}" 2>/dev/null
 for _ in $(seq 1 20); do pgrep -f "[q]emu-system-x86_64 .*$WORK" > /dev/null || break; sleep 0.1; done
 if [[ "$qcomm" == timeout ]] && ! pgrep -f "[q]emu-system-x86_64 .*$WORK" > /dev/null; then
@@ -277,6 +289,15 @@ if [[ "$(norm "$WORK/g.timing" | sed -E 's/ rc=[0-9]+$/ rc=N/')" == "TIMING: run
 else
     fail "...and its line still comes, when the kill ends the guest ($(norm "$WORK/g.timing"))"
 fi
+# Killed before its banner (3 s off, the hand-over ~0.2 s in): the line
+# still comes, with no boot reading -- boot=-, not a time the guest never
+# reached.
+STUB_BOOT=3 STUB_LINGER=30 AXL_TEST_TIMING_LOG="$WORK/h.timing" "${RQ[@]}" --background "$WORK/probe.efi" > "$WORK/h.out" 2>&1
+kill "$(sed -n 's/^QEMU_PID=//p' "$WORK/h.out")" 2>/dev/null
+for _ in $(seq 1 20); do [[ -s "$WORK/h.timing" ]] && break; sleep 0.1; done
+check_lines "...and killed before its banner: the line comes, boot=-" "$WORK/h.timing" \
+"TIMING: run-qemu mode=bg guest=S boot=- rc=143"
+for _ in $(seq 1 20); do pgrep -f "[q]emu-system-x86_64 .*$WORK" > /dev/null || break; sleep 0.1; done
 out=$(env -u AXL_TEST_TIMING_LOG "${RQ[@]}" "$WORK/probe.efi" 2>&1)
 if [[ "$out" != *TIMING* ]]; then
     pass "run-qemu.sh with no timing log and no terminal prints no TIMING line"
@@ -293,7 +314,7 @@ echo two
 EOF
 printf '#!/bin/bash\necho flaky\nexit 1\n' > "$WORK/fake-bad.sh"
 chmod +x "$WORK/fake-ok.sh" "$WORK/fake-bad.sh"
-AXL_ONE_LOGDIR="$WORK/logs" "$SCRIPT_DIR/lib/run-one.sh" "$WORK/fake-ok.sh" > /dev/null 2>&1
+AXL_ONE_LOGDIR="$WORK/logs" AXL_TEST_OBSERVED="$WORK/observed" "$SCRIPT_DIR/lib/run-one.sh" "$WORK/fake-ok.sh" > /dev/null 2>&1
 got=$(sed -E 's/[0-9]+\.[0-9]{3}/S/g' "$WORK/logs/fake-ok.sh.log")
 want="one
 middle
@@ -305,7 +326,7 @@ else
     fail "run-one: the log"
     diff <(printf '%s\n' "$got") <(printf '%s\n' "$want") | sed 's/^/      /'
 fi
-AXL_ONE_LOGDIR="$WORK/logs" "$SCRIPT_DIR/lib/run-one.sh" --retry "$WORK/fake-bad.sh" > /dev/null 2>&1
+AXL_ONE_LOGDIR="$WORK/logs" AXL_TEST_OBSERVED="$WORK/observed" "$SCRIPT_DIR/lib/run-one.sh" --retry "$WORK/fake-bad.sh" > /dev/null 2>&1
 check_lines "run-one --retry: the first attempt's log keeps its line" "$WORK/logs/fake-bad.sh.attempt1.log" \
 "TIMING: runner test=fake-bad.sh attempt=1 via=boot wall=S cpu=S rc=1"
 check_lines "run-one --retry: the second attempt's log has its own" "$WORK/logs/fake-bad.sh.log" \
@@ -329,9 +350,9 @@ sleep 0.2
 EOF
 printf '#!/bin/bash\nsleep 1\n' > "$WORK/fake-sleep.sh"
 chmod +x "$WORK/fake-spin.sh" "$WORK/fake-sleep.sh" "$WORK/fake-orphan.sh"
-AXL_ONE_LOGDIR="$WORK/logs" "$SCRIPT_DIR/lib/run-one.sh" "$WORK/fake-spin.sh" > /dev/null 2>&1
-AXL_ONE_LOGDIR="$WORK/logs" "$SCRIPT_DIR/lib/run-one.sh" "$WORK/fake-sleep.sh" > /dev/null 2>&1
-AXL_ONE_LOGDIR="$WORK/logs" "$SCRIPT_DIR/lib/run-one.sh" "$WORK/fake-orphan.sh" > /dev/null 2>&1
+AXL_ONE_LOGDIR="$WORK/logs" AXL_TEST_OBSERVED="$WORK/observed" "$SCRIPT_DIR/lib/run-one.sh" "$WORK/fake-spin.sh" > /dev/null 2>&1
+AXL_ONE_LOGDIR="$WORK/logs" AXL_TEST_OBSERVED="$WORK/observed" "$SCRIPT_DIR/lib/run-one.sh" "$WORK/fake-sleep.sh" > /dev/null 2>&1
+AXL_ONE_LOGDIR="$WORK/logs" AXL_TEST_OBSERVED="$WORK/observed" "$SCRIPT_DIR/lib/run-one.sh" "$WORK/fake-orphan.sh" > /dev/null 2>&1
 orph=$(field "$WORK/logs/fake-orphan.sh.log" 1 cpu)
 spin=$(field "$WORK/logs/fake-spin.sh.log" 1 cpu); slp=$(field "$WORK/logs/fake-sleep.sh.log" 1 cpu)
 if [[ -n "$spin" ]] && lt 0.15 "$spin"; then

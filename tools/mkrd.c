@@ -680,6 +680,9 @@ run_mkrd(AxlArgs *a)
 
 AXL_TOOL_MAIN(mkrd)
 {
+    /* Packed images load: a --driver override, or a RamDiskDxe.efi found on
+       disk, may be packed. */
+    axl_driver_support_packed();
     g_argc = argc;
     g_argv = argv;
     /* Quiet by default BEFORE arg parsing, so even framework-handled paths

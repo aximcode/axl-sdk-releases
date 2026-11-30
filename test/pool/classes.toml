@@ -6,8 +6,8 @@
 # boot -- the launcher, the boot path, a reset -- says `guest=none` and keeps
 # launching its own QEMU.
 #
-# Format (axlpool/classes.py checks it; a typo is refused, never a new
-# machine):
+# Format (poolclient/classes.py checks it, and axlvmpool, which serves it;
+# a typo is refused, never a new machine):
 #   [defaults]           slots, keep, reset for every class that omits them
 #   [class.<name>]
 #     extends = "<name>"  inherit a class; this one's args are APPENDED
@@ -21,12 +21,19 @@
 #     reset   = "snapshot" restore after every lease (default)
 #             | "reuse"    nothing left behind: no restore
 #             | "reset"    a full system_reset
-#     agent_latency = "always"   the agent's ~1 ms round trips (default)
+#     agent_latency = "window"   the agent's ~1 ms round trips while it is
+#                                in use, the firmware's tick when idle
+#                                (default: an idle guest's QEMU used 30% of
+#                                a core at "always", 1% at "window")
+#                   | "always"   a 1 ms tick for good
 #                   | "firmware" the firmware's 10 ms tick, untouched: for a
 #                                class whose tests TYPE on a USB keyboard --
 #                                at a 1 ms tick 0 of 10 keys arrived
 #   [class.<name>.arch.<ARCH>]
 #     args    = [...]     appended for that arch only
+#
+#   ${TREE} in an arg is the checkout this file sits in (a file the machine
+#   loads from the tree); no other ${...} is accepted.
 #
 # A one-off machine is a named class here too -- `extends = "standard"`,
 # its own args, `keep = "lease"` -- never options written into a test: every
@@ -36,10 +43,19 @@
 slots = 4
 keep = "idle"
 reset = "snapshot"
-agent_latency = "always"
+agent_latency = "window"
 
 # The standard guest (phase 0b): the root port with the virtio-rng behind
 # it, xHCI with mouse, hub and tablet -- what 65-71% of today's launches use.
+# --no-ps2 on the classes kept resident (keep = "idle") that no test types
+# on: an idle OVMF guest's PS/2 keyboard driver reads the i8042 status port
+# 250 times a second, each an exit to QEMU -- 1.6-2.9% of a core per idle
+# guest, 0.9% without the controller (measured 2026-11-11, KVM's query-stats
+# and QEMU's memory_region_ops trace). A run that does not type pools on such
+# a class either way (run-qemu.sh's ps2 fact); keys need --usb-keyboard. The
+# gpu classes keep PS/2: gpu_input types on it on X64. The keep = "lease"
+# classes that extend standard (ipmi_*, spd_eeprom) inherit it -- harmless,
+# no test of theirs types; the others are never idle and are left as they are.
 [class.standard]
 # 8, not the default 4: ~110 tests lease it, many for 60-100 s, and a test
 # waits for a slot before it starts. Measured on the twenty hostile_boot ssh
@@ -48,7 +64,7 @@ agent_latency = "always"
 # moved neither way (572 -> 571 s). Memory is bounded by the service's cap
 # (`axlpool serve --mem-cap-mb`, default half of MemTotal), not by slots.
 slots = 8
-args = ["--bridges"]
+args = ["--bridges", "--no-ps2"]
 
 # run-qemu.sh's own plain guest, for its pooled mode (design §6.9): the bare
 # machine a plain `run-qemu.sh app.efi` boots -- no root port, no USB --
@@ -57,7 +73,7 @@ args = ["--bridges"]
 # virtio-fs share. A test whose run-qemu.sh calls name neither --bridges nor
 # a NIC option declares guest=plain.
 [class.plain]
-args = []
+args = ["--no-ps2"]
 
 # The NIC a BOOTED test gets (common-test.sh _test_nic_device): an e1000 with
 # QEMU's iPXE ROM on X64 -- run-qemu.sh's own default is virtio-net -- so a
@@ -93,6 +109,24 @@ args = [
     "--guestfwd", "tcp:10.0.2.100:9997-cmd:sh -c 'cat > /dev/null'",
 ]
 
+# The unit guest with four vCPUs: the SECOND unit pass (unit-mp.<App>,
+# cmake/AxlIntegrationTests.cmake.in) of the binaries whose library code
+# changes with the processor count -- AxlTaskPool's AP workers, AxlAsync over
+# them, axl_cpu_topology. On `unit` (one vCPU, where its timing bounds were
+# tuned) they only ever take the no-AP fallback. The binaries are told the
+# count (`--cpus=4`, test-axl.sh TEST_SMP) and assert it, so a run that lands
+# on a one-vCPU guest fails rather than passing on the fallback.
+# X64 only: the AARCH64 firmware publishes no EFI_MP_SERVICES_PROTOCOL, so
+# its APs are invisible to UEFI code and such a pass would rerun the fallback
+# (measured 2026-11-14: task-pool-mp-selftest under -smp 4 reports single-core).
+# keep = "lease": two short binaries per verify, not worth a resident guest.
+[class.unit_smp4]
+extends = "unit"
+arches = ["X64"]
+slots = 2
+keep = "lease"
+args = ["--qemu-arg", "-smp", "--qemu-arg", "4"]
+
 # ---------------------------------------------------------------------------
 # One-off machines (design §6.7 step 8 items 9-10). Each is the machine its
 # tests' run-qemu.sh calls name, option for option: run-qemu.sh's pooled mode
@@ -114,6 +148,40 @@ keep = "lease"
 [class.plain_firmware]
 agent_latency = "firmware"
 keep = "lease"
+
+# The plain machine with a second virtio-fs volume, the pool's own per-guest
+# directory (axlvmpool DESIGN §11 item 51): the guest's fs1:, the share then
+# fs2:. The lease exports it as AXL_POOL_MOUNT_HOST_DIR (and its volume,
+# AXL_POOL_MOUNT_VOLUME), emptied at the grant, a restore and the release;
+# run-qemu.sh --mount DIR fills it from DIR (its header, "Pooled mode"). For
+# the tests whose run-qemu.sh calls --mount a host directory.
+[class.mount]
+extends = "plain"
+mount = true
+keep = "lease"
+
+# The plain machine with the pool's TPM 2.0 (axlvmpool DESIGN §11 item 53): a
+# swtpm per guest, started on an empty state directory, its state carried by
+# the guest's snapshot -- so every lease of a boot's snapshot meets the same
+# TPM (the same EK and SRK, the boot's PCRs). tpm-tis on X64, tpm-tis-device
+# on AARCH64. run-qemu.sh --tpm pools on it (its header, "Pooled mode").
+[class.tpm]
+extends = "plain"
+tpm = true
+keep = "lease"
+
+# The standard machine on find_debug_ovmf's DEBUG OVMF (run-qemu.sh --firmware
+# debug): its pool is cleared when freed, so a write through a freed handle
+# faults rather than landing quietly (test-stderr-stale-qemu.sh). X64 only --
+# the DEBUG build is OvmfX64's. On a host without one the test SKIPs before
+# it leases (find_debug_ovmf), as it always did; nothing else asks for the
+# class there. 2 slots, not standard's 8: one test leases it.
+[class.debug_ovmf]
+extends = "standard"
+arches = ["X64"]
+keep = "lease"
+slots = 2
+args = ["--firmware", "debug"]
 
 # mkfixture's capture, POSTed over the network: the standard PCI tree and a
 # GPU, with run-qemu.sh's own NIC (virtio-net, not standard's X64 e1000).
@@ -179,3 +247,38 @@ args = [
     "--qemu-arg", "-device", "--qemu-arg", "ipmi-bmc-sim,id=bmc0",
     "--qemu-arg", "-device", "--qemu-arg", "smbus-ipmi,bmc=bmc0,address=0x10",
 ]
+
+# A DDR4 SPD EEPROM at SMBus 0x50, as common-test.sh's test_add_smbus_eeprom
+# adds it (the test's own arguments must be exactly these). Its contents are
+# the canned blob in the tree: ${TREE} is this file's checkout, and the blob's
+# bytes are in the class key (the pool reads a mem-path= file), so editing it
+# makes a new machine. Needs the patched QEMU's smbus-eeprom memdev= (scripts/
+# qemu-patches/0001-smbus-eeprom-add-memdev-link.patch).
+[class.spd_eeprom]
+extends = "standard"
+arches = ["X64"]
+keep = "lease"
+args = [
+    "--qemu-arg", "-object", "--qemu-arg", "memory-backend-file,id=spd_50,mem-path=${TREE}/test/data/spd-ddr4-micron-8gb.bin,size=4096,share=off,readonly=on",
+    "--qemu-arg", "-device", "--qemu-arg", "smbus-eeprom,address=0x50,memdev=spd_50",
+]
+
+# The gpu machine for tests that TYPE on its USB keyboard (run-qemu.sh
+# --screenshot with --sendkey/--holdkey, over the lease's QMP): the firmware
+# keeps its own 10 ms tick, or keys are lost (§6.3.1). run-qemu.sh refuses
+# keys on a class that does not say so (AXL_POOL_AGENT_LATENCY).
+[class.gpu_input]
+extends = "gpu"
+agent_latency = "firmware"
+
+# AARCH64's virt machine has no PS/2: run-qemu.sh adds the USB keyboard for
+# --sendkey there, so the class has it.
+[class.gpu_input.arch.AARCH64]
+args = ["--usb-keyboard"]
+
+# ...and with the USB keyboard on both arches: --holdkey's subject is
+# UsbKbDxe's typematic repeat, which X64's PS/2 keyboard does not model.
+[class.gpu_kbd]
+extends = "gpu_input"
+args = ["--usb-keyboard"]
+arches = ["X64"]

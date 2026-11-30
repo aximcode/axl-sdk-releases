@@ -130,10 +130,10 @@ ssh_pk_to() {
         -o PreferredAuthentications=publickey -i "$TEST_TMPDIR/good"
 }
 ACCEPTED_PK='.*Accepted publickey for root from .*'
-PAUSE_RE="${DBG}tx: pausing input, [0-9]+ bytes queued"
-OURS_RE="${DBG}rekey: started by us, [0-9]+ bytes out, [0-9]+ in"
-DONE_RE="${DBG}rekey: complete"
-HELD_RE="${DBG}rekey: sealed [1-9][0-9]* held after our NEWKEYS"
+PAUSE_RE="${DBG}${SSH_TX_PAUSE_TAIL}"
+OURS_RE="${DBG}${SSH_REKEY_OURS_TAIL}"
+DONE_RE="${DBG}${SSH_REKEY_DONE_TAIL}"
+HELD_RE="${DBG}${SSH_REKEY_HELD_TAIL}"
 NOSUCH=$(hexof open-hex --type nosuch)
 IGN=$(head -c 16000 /dev/zero | od -An -tx1 -v | tr -d ' \n')
 PW_LOGIN=(--user pwuser --password "$PW_OK")
@@ -272,6 +272,37 @@ probes_between() {
         END { print n + 0 }'
 }
 
+# chan_probes_around_pause MARK -- "BEFORE AFTER": the channel-request
+# keepalive probes after MARK that came before the first pause line, and
+# those after it; "unseen" when no pause line follows MARK (there is then
+# no after to count, and a probe check must not read one as 0). They are
+# the paused peer's alone only while it holds the one open channel in the
+# boot -- the holders are `ssh -N` and are probed by global request --
+# which chans_open_at_line says, and the scenario checks.
+chan_probes_around_pause() {
+    since "$1" | CP_P="$PROBE_CHAN_RE" CP_Q="$PAUSE_RE" awk '
+        !paused && $0 ~ ("^" ENVIRON["CP_Q"] "$") { paused = 1; next }
+        $0 ~ ("^" ENVIRON["CP_P"] "$") { if (paused) a++; else b++ }
+        END { if (paused) print b + 0, a + 0; else print "unseen" }'
+}
+
+# chans_open_at_line MARK ERE -- how many channels the boot's servers held
+# open at the first line after mark MARK matching ERE: their `chan N: open`
+# lines before it, less their `chan N: closed` lines (a channel the
+# application refused logs neither); "unseen" when no line matches. At the
+# drop's own line, not after it: the drop frees the peer's channel in the
+# lines that follow. The patterns go through the environment, not -v, as
+# probes_between's do: awk -v turns DBG's \[ into [, and the count would read
+# 0 whatever the log said.
+chans_open_at_line() {
+    test_clean_log
+    CO_O="^${DBG}chan [0-9]+: open\$" CO_C="^${DBG}chan [0-9]+: closed\$" \
+        CO_AT="$2" awk -v m="$1" '
+        NR > m && $0 ~ ENVIRON["CO_AT"] { print n + 0; found = 1; exit }
+        $0 ~ ENVIRON["CO_O"] { n++ } $0 ~ ENVIRON["CO_C"] { n-- }
+        END { if (!found) print "unseen" }' "$TEST_CLEAN_LOG"
+}
+
 # --- paused-half-close --------------------------------------------------------
 #
 # Server C (unused 0, alive 2:2), one free slot: fifteen holders, then the
@@ -281,9 +312,26 @@ probes_between() {
 # the bound holds from the last bytes heard, where the receive parked at
 # the pause. The pause must PERSIST up to the drop -- no resume line. A
 # probe due while the output is paused is COUNTED but not queued (spec
-# 12a.7 deviation 8), so none of its probes reaches probe 2 (the holders
-# answer every one of theirs, and so never do either), and the third due
-# tick ends it with the unresponsive line.
+# 12a.7 deviation 8), so no probe of its channel follows the pause line,
+# and the third due tick ends it with the unresponsive line.
+#
+# THE PEER IS HEARD UNTIL THE PAUSE: its chatter, then its flood, keep
+# bytes arriving, so its silence clock starts at the pause. It once did not:
+# ssh-peer.py sealed the whole flood (8000 packets of pure-Python
+# chacha20-poly1305) before writing a byte, and on a loaded host that took
+# 1.9-6.6 s -- past the 2 s keepalive interval, so the guest probed the
+# peer's channel before the pause and the silence that ends it began early
+# (measured 2026-11-14 on the wire: the peer's last chatter IGNORE at +2.28
+# s, its first flood segment at +4.89 s, the guest's window open
+# throughout; once the drop came before the peer had half-closed). The flood
+# is still sealed whole before it is written, but meanwhile its first
+# packet's bytes trickle out one at a time (Conn.seal_heard): any byte
+# restarts the silence clock, and the server parses nothing until the
+# packet is whole. The pre-pause probes are still counted and printed;
+# nothing excuses a check by them.
+#
+# Which probes are the peer's rests on it holding the one open channel: the
+# CONTROL below counts the channels open at the drop (chans_open_at_line).
 if wants paused-half-close; then
     t0=$SECONDS
     m=$(mark)
@@ -301,11 +349,14 @@ if wants paused-half-close; then
     hc_dropped=0
     wait_since "$PP_M" 1 25 ".*ssh(:[a-z_]+:[0-9]+)?: $SILENT from user pwuser .*" || hc_dropped=$?
     hc_td=$EPOCHREALTIME
+    hc_chans=$(chans_open_at_line "$PP_M" "${DBG}idle: dropping, nothing heard for [0-9]+ ms")
     hc_ms=$(drop_ms "$PP_M" "$SILENT_FOR")
     hc_port=$(accepted_port "$PP_M" password pwuser)
     hc_resumed=$(since_re "$PP_M" "$RESUME_RE")
+    read -r hc_pre hc_post <<< "$(chan_probes_around_pause "$PP_M")"
     echo "  paused-half-close: stream stopped leaving after ${PP_FILL_SECS}s (sends bytes: $PP_FILL);" \
-         "dropped after ${hc_ms} ms of silence (server clock), $(secs "$PP_TP" "$hc_td")s after the pause (host); resumes $hc_resumed"
+         "dropped after ${hc_ms} ms of silence (server clock), $(secs "$PP_TP" "$hc_td")s after the pause (host); resumes $hc_resumed;" \
+         "channel probes $hc_pre before the pause, $hc_post after"
     hc_follow_rc=0
     timeout 30 ssh -v -E "$TEST_TMPDIR/followup-c.log" "${SSH_C[@]}" \
         root@127.0.0.1 true > /dev/null 2>&1 < /dev/null || hc_follow_rc=$?
@@ -318,6 +369,8 @@ if wants paused-half-close; then
         test "$PP_PAUSED" = 0 -a "$(since_re "$PP_M" "$PAUSE_RE")" = 1
     check "paused-half-close PRECONDITION: the server was full while it was paused (peer: refused, rc 5)" \
         peer_is "$hc_full_rc" 5 "$TEST_TMPDIR/full-c.log" 'peer: refused'
+    check "paused-half-close CONTROL: the paused peer's was the boot's one open channel when it was dropped ($hc_chans open), so the channel probes counted are its own" \
+        test "$hc_chans" = 1
     check "paused-half-close: the peer opened, streamed, flooded once the stream stalled, and half-closed" \
         paused_transcript halfclose
     check "paused-half-close: the pause persisted until the drop (no resume line)" \
@@ -329,8 +382,8 @@ if wants paused-half-close; then
         within "$hc_ms" 6000 10000
     check "paused-half-close: sanity -- the drop came within the bound + 3 s of the pause on the host ($(secs "$PP_TP" "$hc_td")s)" \
         within "$(secs "$PP_TP" "$hc_td")" 0 12
-    check "paused-half-close: no probe was queued while paused (no 'probe 2' line)" \
-        test "$(since_re "$PP_M" "${DBG}idle: keepalive probe 2, as a (channel|global) request")" = 0
+    check "paused-half-close: no probe was queued while paused (no probe of the peer's channel after the pause line; $hc_pre before it)" \
+        test "${hc_post:-}" = 0
     check "paused-half-close: no disconnect: line (abortive, as sshd's cleanup_exit)" \
         test "$(since_re "$PP_M" "$DISC_RE")" = 0
     check "paused-half-close: the follow-up ssh host true got the freed slot (rc $hc_follow_rc)" \
@@ -626,7 +679,7 @@ MR_STREAM=$(( MR_ABSORB_MAX + MR_MARGIN ))
 MR_PEER_ARGS="--rcvbuf $MR_RCVBUF"
 MR_OPENS=2000
 OPEN_SMALL=$(hexof chan-open-hex --window 4294967295 --maxpkt 4096)
-STARTED_PEER_RE="${DBG}rekey: started by the peer"
+STARTED_PEER_RE="${DBG}${SSH_REKEY_PEER_TAIL}"
 # The sha256 of the fixture's "stream N": byte k is k % 251.
 # Built by doubling (the lib's stream_file), not one `cat` per 251 bytes:
 # that loop forked ~33,000 times for 8 MiB and took tens of seconds.

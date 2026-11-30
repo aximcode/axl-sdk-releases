@@ -14,7 +14,7 @@
 #
 # Steps, in CI's order, fail-fast:
 #   1 unit         verify.sh --only=x64 -- the unit tests in QEMU, selected as
-#                  verify selects them: when the axlpool service serves x64,
+#                  verify selects them: when the pool service serves x64,
 #                  every unit binary its own CTest test on a leased guest
 #                  (no boot), with the ratchet and budget summed over them;
 #                  else, booted, test-axl.sh's one boot. One selection for
@@ -136,10 +136,16 @@ declare -A LABEL=([unit]="unit tests in QEMU" [build]="build" [sdk]="stage the S
 # committed value, and a rise becomes a NOTE to commit, not a failure.
 BASELINE=test/integration/.last-pass-count
 run_unit() {
-    local tmp committed now rc
+    local tmp committed now rc floors_was floors_now
     tmp=$(mktemp) || return 1
     committed=$(git show "HEAD:$BASELINE" 2>/dev/null) || committed=""
     if [[ -n "$committed" ]]; then printf '%s\n' "$committed" > "$tmp"; else rm -f "$tmp"; fi
+    # The per-binary floors (.last-pass-counts) live beside the baseline the
+    # ratchet is handed -- its name plus "s" -- so the same temp-copy rule
+    # applies: the COMMITTED floors are judged, a pooled whole run may write
+    # new ones there, and a change is a NOTE, never a dirty tree.
+    floors_was=$(git show "HEAD:${BASELINE}s" 2>/dev/null) || floors_was=""
+    if [[ -n "$floors_was" ]]; then printf '%s\n' "$floors_was" > "${tmp}s"; else rm -f "${tmp}s"; fi
     # CI's runner budget is CI's: a local certifying run judges the default.
     local unit_budget=""
     [[ $CI -eq 1 ]] && unit_budget="${TEST_MAX_DURATION:-}"
@@ -154,9 +160,18 @@ run_unit() {
         ./scripts/verify.sh --only=x64
     rc=$?
     now=$(cat "$tmp" 2>/dev/null)
-    rm -f "$tmp"
+    floors_now=$(cat "${tmp}s" 2>/dev/null)
+    rm -f "$tmp" "${tmp}s"
     if [[ $rc -eq 0 && -n "$committed" && -n "$now" && "$now" != "$committed" ]]; then
         echo "release-suite: NOTE -- the unit-test count rose $committed -> $now; commit the new baseline ($BASELINE)"
+    fi
+    if [[ $rc -eq 0 && -n "$floors_now" && "$floors_now" != "$floors_was" ]]; then
+        echo "release-suite: NOTE -- the per-binary unit floors changed; commit the new floors (${BASELINE}s)"
+    elif [[ $rc -eq 0 && -z "$floors_now" && -n "$floors_was" ]]; then
+        # The one-boot fallback (no pool) removes them -- it cannot write
+        # them, nor see assertions move -- so the COMMITTED floors are now
+        # unconfirmed, and nothing else would say so.
+        echo "release-suite: NOTE -- the per-binary unit floors were removed (a one-boot run cannot write them); refresh ${BASELINE}s with a pooled whole run (verify.sh --only=x64)"
     fi
     return "$rc"
 }
@@ -219,9 +234,15 @@ quiet_rerun() {
     names=$(python3 scripts/ctest-report.py unjudged --junit build/x64-debug/ctest-junit.xml) || {
         echo "release-suite: cannot read the suite's JUnit report (build/x64-debug/ctest-junit.xml) -- nothing certified"
         return 1; }
-    for n in $names; do
+    while IFS= read -r n; do
+        [[ -n "$n" ]] || continue
         echo "release-suite: $n was UNJUDGED under the suite's load -- re-running it alone (the quiet slot)"
-        re="^integration\\.${n%.sh}\$"
+        # A bash test names itself as its script; a pytest test by its CTest
+        # name, which holds regex characters ('.', '[', ']'): escaped.
+        case "$n" in
+            *.sh) re="^integration\\.${n%.sh}\$" ;;
+            *)    re="^$(sed 's/[]*.^$+?(){}|\\[]/\\&/g' <<< "$n")\$" ;;
+        esac
         # Under the suite's own preset, graded as the suite was (the est gate
         # reads every x64-ci call in this file). The last re-run's report is
         # removed first: it must never stand as this one's.
@@ -243,16 +264,16 @@ quiet_rerun() {
             *)        echo "release-suite: $n alone read ${again:-nothing}, not a judged PASS -- nothing certified"
                       return 1 ;;
         esac
-    done
+    done <<< "$names"
     UNJUDGED_NAMES="$left"
     [[ -z "$left" ]] || return 3
 }
 
 # unjudged_say [WHERE] -- the one line naming what stayed UNJUDGED alone.
 unjudged_say() {
-    local its=its
-    [[ "$UNJUDGED_NAMES" == *,* ]] && its=their
-    echo "release-suite: UNJUDGED ${1:-}-- $UNJUDGED_NAMES could not judge $its timing bounds even run alone (the host starved $its guest of CPU); no stamp written. Re-run on a quiet box."
+    local its=its says="line says"
+    [[ "$UNJUDGED_NAMES" == *,* ]] && { its=their; says="lines say"; }
+    echo "release-suite: UNJUDGED ${1:-}-- $UNJUDGED_NAMES reached no verdict even run alone ($its UNJUDGED $says why: CPU starvation, or a package mirror that did not answer); no stamp written. Re-run once that has cleared."
 }
 
 run_step() {
@@ -265,7 +286,7 @@ run_step() {
             # slots its test-meta cpu= names (CTest's PROCESSORS; 1 for a
             # guest or a host script), so a compiling test takes the CPUs its
             # compilers use and nothing else has to guess. It replaced
-            # `-j nproc+4 --test-load nproc-2`: ctest reads the ONE-minute
+            # `-j nproc+4 --test-load nproc-2` (now nproc*2, no gate): ctest reads the ONE-minute
             # load average, which lags a burst by about a minute, so after
             # each one the gate stayed shut while workers idled (3,165-4,016
             # idle worker-seconds per CI run, concurrency swinging 16 -> 3-9

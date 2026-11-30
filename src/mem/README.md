@@ -64,6 +64,12 @@ In debug builds (`-DAXL_MEM_DEBUG`, the default `BUILD=DEBUG`):
   verdict, and the QEMU harness fails a test run on the verdict form
   (`test_check_leaks` in `test/integration/common-test.sh`). Call
   `axl_mem_dump_leaks()` freely; it will not fail anybody's build.
+- **A quiet clean verdict**: a teardown with nothing leaked prints
+  `mem: no leaks detected`. A program incidental to a script -- a wait
+  such as the `sleep` tool between a test's steps -- calls
+  `axl_mem_set_verdict_quiet(true)` so its clean verdict cannot be read
+  as the program under test's, nor change a count of verdicts. A leak
+  report is printed regardless: quiet never hides a leak.
 - **OOM fault injection**: `axl_mem_fail_next_alloc(N)` arms the Nth
   subsequent allocation to return NULL without touching the backend.
   Used by unit tests to exercise caller-side error paths (rollback,
@@ -87,10 +93,12 @@ In debug builds (`-DAXL_MEM_DEBUG`, the default `BUILD=DEBUG`):
     when the block is evicted, reported with the original allocation
     site.
   - **double free** — the block is still held, so the second free is
-    refused rather than releasing the firmware pool twice. Checked
-    *before* the fences, because once a block has gone back to the
-    firmware, re-reading its header to validate anything is itself
-    undefined.
+    refused rather than releasing the firmware pool twice. Only a block
+    still held can be recognised: once it has gone back to the firmware,
+    a second free reads a header that is no longer AXL's, and nothing
+    can be said about it. (The second free also refills the held block,
+    so a use-after-free write into that same block is reported as the
+    double free rather than as both.)
 
   A quarantined block has already left the live list, so holding it
   never inflates the leak report, and the teardown path drains the
@@ -98,6 +106,58 @@ In debug builds (`-DAXL_MEM_DEBUG`, the default `BUILD=DEBUG`):
 
 In release builds (`scripts/axl-build.sh BUILD=RELEASE`), these features are
 disabled and the allocator has minimal overhead.
+
+### Event notifies and TPL
+
+`axl_malloc` and `axl_free` may be called from event notify functions —
+AxlLoop callbacks, timer notifies, protocol-notify registries — at
+`TPL_CALLBACK` or `TPL_NOTIFY`, and such a notify can interrupt a
+foreground allocation half-way through. Every update to the allocator's
+shared bookkeeping (the live list behind the leak report, the counters,
+the quarantine, the fault-injection countdown) is made inside a raise to
+`TPL_HIGH_LEVEL` a few instructions long; the firmware pool call, the
+fill patterns and all logging stay outside it. EDK2 uses the same shape
+for its event queue lock. Its pool lock sits at `TPL_NOTIFY` instead,
+because its critical section is the whole pool walk.
+
+| Called at | `axl_malloc` | `axl_free` | Logs |
+|---|---|---|---|
+| `TPL_APPLICATION`, `TPL_CALLBACK` | allocates | frees | yes |
+| `TPL_NOTIFY` | allocates | frees | **no** |
+| above `TPL_NOTIFY` | **returns NULL** | **refuses: the block stays live** | **no** |
+
+`axl_alloc_pages`, `axl_alloc_pages_at` and `axl_free_pages` follow the same
+rows: above `TPL_NOTIFY` the first two return `AXL_ERR` and the free leaves
+the pages allocated.
+
+- **Above `TPL_NOTIFY` the firmware pool may not be called at all**
+  (UEFI 2.11 Table 7.3); the aarch64 firmware ASSERTs in `CoreRaiseTpl`
+  and stops, and x64 OVMF hangs (both measured). `axl_malloc` refuses instead,
+  without touching the fault-injection countdown, and `axl_free` leaves
+  the block live — a DEBUG leak report then names it. The refusals are
+  reported in one line by the next call that can log, or first thing in
+  `axl_mem_dump_leaks()` and the teardown report:
+  `refused N call(s) above TPL_NOTIFY; first: axl_malloc at file.c:123`.
+  For a refused free the site is where the block was allocated, and says
+  so (`first: axl_free of a block allocated at file.c:123`; a RELEASE
+  build, which records no site, prints `first: axl_free`); the page
+  functions print their bare name.
+- **Nothing is logged above `TPL_CALLBACK`.** A log record reaches
+  every installed sink and handler, and a file sink (`EFI_FILE_PROTOCOL`,
+  callable only up to `TPL_CALLBACK`) or a consumer's handler may not
+  run above it. A corruption the allocator detects at `TPL_NOTIFY` is
+  still counted by `axl_mem_corruption_count()`, but not described.
+- **APs**: no TPL protects against another CPU, and none needs to —
+  an AP may not call Boot Services, so it may not call `axl_malloc`.
+  AP tasks allocate from an `AxlArena` (lock-free).
+
+A live `axl_mem_dump_leaks()` copies the list out a chunk at a time and
+logs between chunks, since it may not log while holding the list; a
+notify allocating mid-report can shift an entry across a chunk boundary.
+The teardown report is exact unless a consumer log handler keeps an
+allocation across its lines. In DEBUG a refused `axl_free` has already
+filled the block with `0xDF`: the caller gave it up, and must not read it
+back.
 
 ### OOM Fault Injection
 

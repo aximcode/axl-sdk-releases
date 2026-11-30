@@ -1,7 +1,12 @@
 #!/bin/bash
-# test-meta: arch=x64 needs=socat,virtiofsd est=15 local-only=0 guest=none
-# guest=none: a real Ctrl-C over --serial-socket to a --background guest, on
-#   a --mount volume: a machine no class gives.
+# test-meta: arch=x64 needs=socat,virtiofsd est=15 local-only=0 guest=mount
+# guest=mount: its --mount volume is the mount class's (axlvmpool DESIGN §11
+#   item 51), the guest's FS1: as a boot's --mount is; run-qemu.sh's pooled
+#   --background fills it from $WORK/data, serves the serial Ctrl-C and the
+#   typed lines, and names the directory the guest writes as MOUNT_DIR=
+#   (booted: $WORK/data itself), where tar's results are read. The run ends
+#   by killing it, not a typed `reset -s`, which would power the leased
+#   guest off.
 # test-tar-ctrlc-qemu.sh -- a real Ctrl-C in the middle of `tar -x`.
 #
 # tar extracts each regular file to a ~TARhhhhhhhh.TMP temporary beside it
@@ -15,6 +20,9 @@
 #
 # Asserted, on the host, after the guest is gone:
 #   - "tar: interrupted" was printed and %lasterror% is 0x1;
+#   - the script stopped there: tar's handler ends the run and calls
+#     axl_signal_reraise(), so tar hands the Ctrl-C back to the Shell and the
+#     next line never runs;
 #   - no ~TAR*.TMP is left anywhere in the destination;
 #   - every destination file is EITHER its seeded original, byte for byte,
 #     OR the whole member -- never short, never empty;
@@ -22,6 +30,8 @@
 #     without this a fast guest could finish first and pass vacuously).
 #
 # Usage: test/integration/test-tar-ctrlc-qemu.sh     Requires: socat.
+
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -euo pipefail
 
@@ -51,7 +61,7 @@ cleanup() {
     exec 9>&- 2>/dev/null || true
     rm -rf "$WORK"
 }
-trap cleanup EXIT
+axl_trap_exit cleanup
 
 "$PROJECT_DIR/scripts/axl-build.sh" ARCH=x64 tools 2>&1 | tail -1
 [[ -x "$TAR" ]] || { echo "FAIL: tar.efi not found at $TAR"; exit 1; }
@@ -68,11 +78,11 @@ tar -cf "$WORK/data/big.tar" -C "$WORK/src" big
 cp -r "$WORK/data/out" "$WORK/orig"
 
 cat > "$WORK/tar.nsh" <<'EOF'
+@echo -off
 fs0:
 echo CTRLC:START
 tar.efi -v -x FS1:\big.tar -C FS1:\out
-echo CTRLC:RC=%lasterror%
-reset -s
+echo CTRLC:SCRIPT-WENT-ON
 EOF
 
 qemu_timeout=120
@@ -81,6 +91,10 @@ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then qemu_timeout=300; fi
     --mount "$WORK/data" --nsh "$WORK/tar.nsh" "$TAR" > "$RUN_LOG" 2>&1
 QEMU_PID=$(grep -oP '^QEMU_PID=\K\d+' "$RUN_LOG" || true)
 [[ -n "$QEMU_PID" ]] || { echo "ERROR: no QEMU pid"; cat "$RUN_LOG"; exit 1; }
+# The directory the guest's FS1: is: $WORK/data booted, the lease's mount
+# (filled from it) pooled.
+DATA=$(sed -n 's/^MOUNT_DIR=//p' "$RUN_LOG")
+[[ -n "$DATA" ]] || { echo "ERROR: no MOUNT_DIR= line"; cat "$RUN_LOG"; exit 1; }
 
 for _ in $(seq 1 50); do [[ -S "$SOCK" ]] && break; sleep 0.1; done
 [[ -S "$SOCK" ]] || { echo "ERROR: serial socket never appeared"; exit 1; }
@@ -99,7 +113,23 @@ grep -q 'big\\m02\.bin' "$LOG" 2>/dev/null \
 printf '\x03' > "$QIN"
 echo "Ctrl-C (0x03) sent"
 
-# The guest ends with `reset -s`; wait for QEMU to exit (bounded).
+# tar's handler ends the run and calls axl_signal_reraise(), so it hands the
+# Ctrl-C back to the Shell (bash's rule) and the script stops after it: its next
+# line never runs. Read the status and power off from the prompt instead.
+for _ in $(seq 1 600); do
+    grep -q 'tar: interrupted' "$LOG" 2>/dev/null && break
+    sleep 0.1
+done
+sleep 2
+printf 'echo CTRLC:RC=%%lasterror%%\r' > "$QIN"
+for _ in $(seq 1 100); do
+    grep -q 'CTRLC:RC=0x' "$LOG" 2>/dev/null && break
+    sleep 0.1
+done
+
+# The run ends when it is killed, booted or pooled (a typed `reset -s` would
+# power a leased guest off); wait for it to be gone (bounded).
+kill "$QEMU_PID" 2>/dev/null || true
 for _ in $(seq 1 600); do
     kill -0 "$QEMU_PID" 2>/dev/null || break
     sleep 0.1
@@ -113,6 +143,11 @@ if grep -qx 'tar: interrupted' <<< "$CLEAN" && grep -qx 'CTRLC:RC=0x1' <<< "$CLE
 else
     fail "tar -x did not report the interrupt / exit 0x1" \
          "$(grep -E '^tar:|CTRLC:' <<< "$CLEAN" | tail -10)"
+fi
+if grep -qx 'CTRLC:SCRIPT-WENT-ON' <<< "$CLEAN"; then
+    fail "the Ctrl-C did not stop the script: its line after tar ran"
+else
+    pass "the Ctrl-C stopped the script after tar (its handler re-raises the break)"
 fi
 
 # tar owns the interrupt: it installs a handler, so the runtime's own
@@ -133,7 +168,7 @@ else
     pass "no temporary outlived its member (backstop silent)"
 fi
 
-stray="$(find "$WORK/data/out" -iname '~tar*.tmp')"
+stray="$(find "$DATA/out" -iname '~tar*.tmp')"
 if [[ -z "$stray" ]]; then
     pass "no ~TAR*.TMP temporary is left in the destination"
 else
@@ -142,11 +177,14 @@ fi
 
 bad=""
 kept=0
+whole=0
 for i in $(seq -w 1 "$N"); do
-    f="$WORK/data/out/big/m$i.bin"
+    f="$DATA/out/big/m$i.bin"
     if cmp -s "$f" "$WORK/orig/big/m$i.bin"; then
         kept=$((kept + 1))
-    elif ! cmp -s "$f" "$WORK/src/big/m$i.bin"; then
+    elif cmp -s "$f" "$WORK/src/big/m$i.bin"; then
+        whole=$((whole + 1))
+    else
         bad+="m$i.bin ($(stat -c %s "$f" 2>/dev/null || echo missing) bytes) "
     fi
 done
@@ -159,6 +197,14 @@ if [[ "$kept" -gt 0 ]]; then
     pass "the Ctrl-C landed mid-run ($kept of $N originals untouched)"
 else
     fail "every member was extracted: the Ctrl-C did not interrupt anything"
+fi
+# The Ctrl-C went in once m02 was listed, after m01 was put in place: a
+# directory holding only originals is not the one tar wrote (the checks above
+# all hold over the untouched seed).
+if [[ "$whole" -gt 0 ]]; then
+    pass "tar put $whole whole member(s) in place before the Ctrl-C (the results read are tar's)"
+else
+    fail "no member was extracted: $DATA is not the directory tar wrote"
 fi
 
 echo

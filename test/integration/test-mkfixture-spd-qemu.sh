@@ -1,9 +1,5 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=11 local-only=1 builds=smbus-hc-shim guest=none
-# guest=none: not converted yet (pool design §6.7 step 8 item 9): its SMBus
-#   EEPROM is backed by test/data/spd-ddr4-micron-8gb.bin, named by absolute
-#   path (memory-backend-file mem-path=$PROJECT_DIR/...); classes.toml has no
-#   tree-relative path form, and the pool keys no class on a mem-path file.
+# test-meta: arch=x64 needs= est=11 local-only=1 builds=smbus-hc-shim guest=spd_eeprom
 # test-mkfixture-spd-qemu.sh — HF4: mkfixture SPD capture.
 #
 # Boots mkfixture.efi --spd against a canned DDR4 SPD blob attached at
@@ -50,14 +46,9 @@ test_add_efi "$NATIVE_DIR/SmbusHcShim.efi"
 # resolution can find it (harmless if unused by the decode path).
 cp "$JEDEC_FILE" "$TEST_STAGING/jedec.json5"
 
-{
-    echo "@echo -off"
-    echo "fs0:"
-    echo "cd \\"
-    echo "load SmbusHcShim.efi"
-    echo "mkfixture.efi --spd FS0:\\fix"
-    echo "reset -s"
-} | test_set_startup
+# Its commands are in test-mkfixture-spd-qemu.nsh (booted, test_use_nsh
+# appends the reset -s that powers the guest off).
+test_use_nsh
 
 test_build_image
 test_build_qemu_cmd
@@ -78,18 +69,18 @@ FAIL=0
 pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $1"; [[ -n "${2:-}" ]] && echo "  $2"; FAIL=$((FAIL + 1)); }
 
-# mkfixture wrote the fixture onto the FAT boot image; read it back.
+# mkfixture wrote the fixture onto the guest's disk; read it back.
 CAP="$TEST_TMPDIR/0x50.bin"
 SPDJSON="$TEST_TMPDIR/spd.json"
-mcopy -n -i "$TEST_DISK" "::/fix/spd/0x50.bin" "$CAP" 2>/dev/null || true
-mcopy -n -i "$TEST_DISK" "::/fix/spd.json"     "$SPDJSON" 2>/dev/null || true
+test_guest_fetch "fix/spd/0x50.bin" "$CAP" || true
+test_guest_fetch "fix/spd.json" "$SPDJSON" || true
 
 # 1. The raw blob was captured.
 if [[ -s "$CAP" ]]; then
     pass "spd/0x50.bin captured ($(stat -c%s "$CAP") bytes)"
 else
     fail "spd/0x50.bin not captured" \
-         "(mdir: $(mdir -i "$TEST_DISK" "::/fix" 2>&1 | tail -5))"
+         "(the guest's fix/: $(test_guest_ls fix | tail -5))"
 fi
 
 # 2. Bit-for-bit identical to the injected EEPROM content (the device

@@ -43,6 +43,9 @@
 
 AXL_LOG_DOMAIN("service");
 
+/* How often a foreground supervisor prints what the service logged. */
+#define SERVICE_FOLLOW_MS 100
+
 // ---------------------------------------------------------------------------
 // AXL_SERVICE namespace UUID — used by axl_guid_v5 to derive each
 // service's identity GUID from its name. Bumping this would invalidate
@@ -206,8 +209,13 @@ service_attach(
         return AXL_ERR;
     }
 
+    /* The running period starts here: the console goes quiet BEFORE the
+       tick is attached, so no tick can log to the screen first. A no-op
+       unless the AXL_SERVICE_DRIVER entry started the service's log. */
+    _axl_service_log_quiet();
     if (_axl_service_test_point("attach")
         || axl_loop_attach_driver(loop, tick_ms) != AXL_OK) {
+        _axl_service_log_loud();   /* the rollback teardown is foreground */
         axl_debug("service '%s': attach_driver failed - running teardown",
                   nm);
         int td_rc = axl_service_teardown(svc);
@@ -357,10 +365,12 @@ service_stopping_set(bool on)
     m_stop_on = on;
 }
 
-/* Withdraw both state tags: the image is about to unload. */
+/* Withdraw the state tags and stop the service's log: the image is about to
+   unload. */
 static void
 service_tags_clear(void)
 {
+    _axl_service_log_stop();
     service_stopping_set(false);
     if (m_deg_on && m_drv_handle != NULL) {
         axl_protocol_uninstall(m_drv_handle, &m_deg_guid, &m_deg_iface);
@@ -441,10 +451,18 @@ _axl_service_driver_unload_stub(EFI_HANDLE image_handle)
             }
             m_drv_ticking = false;
         }
+        /* Teardown is the `stop` the operator ran: its lines, and the leak
+           verdict after it, print. */
+        _axl_service_log_loud();
         int td_rc = axl_service_teardown(m_drv_svc);
         if (td_rc != AXL_OK) {
             service_report_teardown_failed(m_drv_svc, td_rc);
             service_stopping_set(true);
+            /* Half-stopped, as after a held setup: quiet again. The loop is
+               detached, but what the teardown could not release -- an armed
+               completion notify -- can still log, and must not land in the
+               Shell's output. The reason above has printed already. */
+            _axl_service_log_quiet();
             return EFI_ABORTED;
         }
         axl_loop_free(m_drv_loop);
@@ -652,6 +670,10 @@ service_driver_init(
         return AXL_EFI_OUT_OF_RESOURCES;
     }
 
+    /* The service's own log, from setup's first line (a no-op with
+       log_to_console). */
+    _axl_service_log_start(svc, m_drv_handle);
+
     bool held      = false;
     int  attach_rc = service_attach(m_drv_loop, svc, &held);
     if (attach_rc != AXL_OK && held) {
@@ -665,6 +687,7 @@ service_driver_init(
            ticking -- and let the next unload run the teardown. */
         m_drv_ticking = false;
         service_stopping_set(true);
+        _axl_service_log_quiet();   /* resident, as after a good setup */
         return AXL_EFI_SUCCESS;
     }
     if (attach_rc != AXL_OK) {
@@ -960,15 +983,43 @@ axl_service_stop(const AxlServiceDeploy *deploy)
 // without re-deriving the loop_run / stop / rc-translate sequence.
 // ---------------------------------------------------------------------------
 
+/* The supervisor's follow tick (see axl_service_supervise). */
+static bool
+service_follow_tick(void *data)
+{
+    _axl_service_log_follow((AxlServiceFollow *)data);
+    return AXL_SOURCE_CONTINUE;
+}
+
 int
 axl_service_supervise(const AxlServiceDeploy *deploy)
 {
     if (deploy == NULL || deploy->service == NULL) {
         return 1;
     }
-    AxlLoop *loop   = axl_loop_default();
-    int      run_rc = (loop != NULL) ? axl_loop_run(loop) : 0;
-    int      stop_rc = axl_service_stop(deploy);
+    AxlLoop         *loop = axl_loop_default();
+    AxlServiceFollow follow;
+    AxlSourceId      follow_id = 0;
+
+    /* A running service's loop lines stay off the console (its own log); a
+       foreground supervisor owns the screen, so it shows them -- whole, in
+       order, as `journalctl -f` follows a unit -- from where the driver
+       went quiet (setup's lines printed during the start). */
+    _axl_service_log_follow_begin(&follow, deploy->service);
+    if (loop != NULL) {
+        follow_id = axl_loop_add_timer(loop, SERVICE_FOLLOW_MS, service_follow_tick, &follow);
+        if (follow_id == 0) {
+            axl_printerr("%s: cannot follow the service's log live (no loop source "
+                         "left); its lines are shown when supervising ends\n",
+                         deploy->service->name);
+        }
+    }
+    int run_rc = (loop != NULL) ? axl_loop_run(loop) : 0;
+    if (follow_id != 0) {
+        axl_loop_remove_source(loop, follow_id);
+    }
+    _axl_service_log_follow(&follow);   /* what arrived since the last tick */
+    int stop_rc = axl_service_stop(deploy);
     /* axl_loop_run returns 0 on clean quit and -1 on Ctrl-C / break;
        both mean "supervisor saw a quit signal," not failure. Anything
        else is a real loop error. */
@@ -1120,6 +1171,45 @@ service_main_start(AxlArgs *a)
     return axl_service_supervise(deploy);
 }
 
+int
+axl_service_status_print(const AxlService *svc, const char *label, size_t lines)
+{
+    char why[AXL_SERVICE_REASON_MAX + 1];
+    int  rc;
+
+    if (svc == NULL || svc->name == NULL) {
+        return 1;
+    }
+    if (label == NULL) {
+        label = svc->name;
+    }
+    switch (axl_service_state(svc)) {
+    case AXL_SERVICE_STOPPING:
+        axl_printf("%s: stopping (%s)\n", label, SERVICE_STOPPING_REASON);
+        rc = AXL_SERVICE_EXIT_STOPPING;
+        break;
+    case AXL_SERVICE_DEGRADED:
+        /* Up, as systemd counts "degraded" active: exit 0. */
+        axl_service_state_reason(svc, why, sizeof(why));
+        axl_printf("%s: degraded (%s)\n", label, why);
+        rc = 0;
+        break;
+    case AXL_SERVICE_RUNNING:
+        axl_printf("%s: running\n", label);
+        rc = 0;
+        break;
+    case AXL_SERVICE_STOPPED:
+    default:
+        axl_printf("%s: stopped\n", label);
+        rc = 1;
+        break;
+    }
+    /* The service's recent lines under its state, as systemctl status
+       shows a unit's journal. Nothing for a service that keeps no log. */
+    axl_service_log_print(svc, lines);
+    return rc;
+}
+
 static int
 service_main_stop(AxlArgs *a)
 {
@@ -1178,27 +1268,10 @@ service_main_stop(AxlArgs *a)
 static int
 service_main_status(AxlArgs *a)
 {
-    (void)a;
     const AxlService *svc = m_main_deploy->service;
-    char              why[AXL_SERVICE_REASON_MAX + 1];
 
-    switch (axl_service_state(svc)) {
-    case AXL_SERVICE_STOPPING:
-        service_main_say_stopping(svc);
-        return AXL_SERVICE_EXIT_STOPPING;
-    case AXL_SERVICE_DEGRADED:
-        /* Up, as systemd counts "degraded" active: exit 0. */
-        axl_service_state_reason(svc, why, sizeof(why));
-        axl_printf("%s: degraded (%s)\n", svc->name, why);
-        return 0;
-    case AXL_SERVICE_RUNNING:
-        axl_printf("%s: running\n", svc->name);
-        return 0;
-    case AXL_SERVICE_STOPPED:
-    default:
-        axl_printf("%s: stopped\n", svc->name);
-        return 1;
-    }
+    return axl_service_status_print(svc, svc->name,
+                                    (size_t)axl_args_get_uint(a, "lines"));
 }
 
 int
@@ -1248,6 +1321,12 @@ axl_service_main(const AxlServiceDeploy *deploy, int argc, char **argv)
     };
     flags[n_opts + 2] = (AxlArgDesc){0};
 
+    static const AxlArgDesc status_flags[] = {
+        { .name = "lines", .short_name = 'n', .type = AXL_ARG_U32,
+          .default_value = AXL_STRINGIFY(AXL_SERVICE_STATUS_LINES),
+          .help = "Log lines to show under the state (0 = none)" },
+        { 0 }
+    };
     static const AxlArgDesc stop_flags[] = {
         { .name = "reset", .type = AXL_ARG_BOOL,
           .help = "If the teardown still fails, reset the machine" },
@@ -1259,8 +1338,8 @@ axl_service_main(const AxlServiceDeploy *deploy, int argc, char **argv)
           .flags = flags, .handler = service_main_start },
         { .name = "stop",   .help = "Stop a running service driver",
           .flags = stop_flags, .handler = service_main_stop },
-        { .name = "status", .help = "Show service state",
-          .handler = service_main_status },
+        { .name = "status", .help = "Show service state and its recent log lines",
+          .flags = status_flags, .handler = service_main_status },
         { 0 }
     };
     AxlArgsNode root = {

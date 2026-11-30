@@ -73,7 +73,7 @@ typedef struct {
     bool        ro;        ///< read-only: session input is dropped (and SFTP
                            ///< refuses every write, as with @ref sftp_ro)
     bool        sftp_ro;   ///< AxlSftpReadOnly: SFTP refuses every write op
-    bool        geometry;  ///< report each console reshape on the first serial port
+    bool        geometry;  ///< report each console reshape on the first port no other driver holds
     bool        pubkey;        ///< PubkeyAuthentication
     bool        pwauth;        ///< PasswordAuthentication
     uint32_t    grace_sec;     ///< LoginGraceTime
@@ -105,7 +105,8 @@ typedef struct {
                                ///< microseconds; 0 = off (the default)
     uint64_t    log_port;      ///< AxlLogPort, --log-port: the serial port the log
                                ///< goes to while serving -- SSHD_LOG_PORT_AUTO,
-                               ///< SSHD_LOG_PORT_NONE or an ordinal (sshd-bind.h)
+                               ///< SSHD_LOG_PORT_NONE, SSHD_LOG_PORT_CONSOLE or an
+                               ///< ordinal (sshd-bind.h)
     const char *sftp;          ///< `Subsystem sftp` command as configured
                                ///< (SFTP_HELPER_NAME, `internal-sftp` or a path),
                                ///< or "" when SFTP is off
@@ -154,27 +155,6 @@ typedef struct {
     char     why[96];       ///< why it was not stored, for SSHD_HOSTKEY_EPHEMERAL
 } SshdHostKeyIface;
 
-/// Published by the driver, on a handle of its own, while it keeps its log in
-/// memory -- from the moment it serves until it unloads, a refused unload
-/// included: what `sshd log` and a failed `sshd stop` read.
-static const AxlGuid SSHD_LOG_GUID =
-    AXL_GUID(0x5d0e4a1c, 0x2b7f, 0x4c93, 0x9e, 0x61, 0x0a, 0x3f, 0x8d, 0x27, 0xc4, 0x15);
-
-/// Bytes of the log kept in memory for `sshd log`: whole lines, the oldest
-/// dropped first. In the driver's .bss, so it costs no image bytes.
-#define SSHD_LOG_KEEP_BYTES 8192
-/// Widest line kept, its `[LEVEL] domain: ` included; longer ones are cut.
-#define SSHD_LOG_WIDTH      200
-
-/// SSHD_LOG_GUID's interface: the driver's buffer of whole
-/// `[LEVEL] domain: message` lines, oldest first. The driver appends at
-/// TPL_NOTIFY, whatever TPL logged the line, so a reader copies it out at
-/// that TPL and clamps the length to SSHD_LOG_KEEP_BYTES.
-typedef struct {
-    const char   *text;   ///< SSHD_LOG_KEEP_BYTES of room; not NUL-terminated
-    const size_t *len;    ///< bytes of lines in @a text
-    const uint64_t *gen;  ///< lines ever appended: a reader's "since" mark
-} SshdLogIface;
 
 /**
  * Every IPv4 address a NIC holds, read from the firmware's NIC registry

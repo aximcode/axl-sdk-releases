@@ -15,6 +15,16 @@
     table's GUID, so an image built against another layout simply does not
     see this one (and keeps its own) rather than misreading it.
 
+    A relax (axl_timer_resolution_relax) is a request too, its period_us
+    flagged with TIMER_REQ_RELAX: the tick is the finest begin when any is
+    held, else the finest relax (never finer than found), else found. The
+    flag stays inside layout 1 on purpose: an image from before relaxes
+    reads a flagged entry as a period over 2^31 us, which never beats a
+    real request and, alone, is clamped to the found period -- so an old
+    image puts the tick BACK to found, never slower than anyone asked, and
+    never re-captures "found" from a relaxed tick (its "any request held?"
+    check counts the relax).
+
     An image's requests go with it: an axl_atexit handler ends them on
     every AXL exit path, and a request whose image is gone without that
     (a crash, a raw gBS->Exit) is dropped at the next begin or end. A
@@ -40,6 +50,7 @@ AXL_LOG_DOMAIN("backend");
 #define TIMER_REG_MAGIC    0x52545841u   /* "AXTR" */
 #define TIMER_REG_SLOTS    32u
 #define TIMER_100NS_PER_US 10u
+#define TIMER_REQ_RELAX    0x80000000u   /* period_us flag: a relax, not a begin */
 
 typedef struct {
     uint32_t id;          /* 0: free */
@@ -61,7 +72,8 @@ typedef struct {
 
 /* The layout's identity: a change to TimerRequest or TimerRegistry needs a
    NEW GUID, so images of either layout keep to their own table.
-   Layout 1: {6a1d3c4e-9b2f-4c7a-8e51-2d930f6ba417} */
+   Layout 1: {6a1d3c4e-9b2f-4c7a-8e51-2d930f6ba417} -- TIMER_REQ_RELAX
+   included, readable by pre-relax images (see the file comment). */
 static EFI_GUID mTimerRegistryGuid =
     { 0x6a1d3c4e, 0x9b2f, 0x4c7a, { 0x8e, 0x51, 0x2d, 0x93, 0x0f, 0x6b, 0xa4, 0x17 } };
 
@@ -184,10 +196,11 @@ prune(
     }
 }
 
-/* Put the tick where the active requests say: the finest of them, or --
-   with none left -- back to the period found, if the tick is still the one
-   AXL set (something outside AXL may have moved it since). False if the
-   firmware refused the period. */
+/* Put the tick where the active requests say: the finest begin, or -- with
+   none -- the finest relax (never finer than found), or -- with no request
+   left -- back to the period found, if the tick is still the one AXL set
+   (something outside AXL may have moved it since). False if the firmware
+   refused a begin's period; a refused relax falls back to found. */
 static bool
 apply(
     TimerRegistry           *r,
@@ -195,27 +208,43 @@ apply(
     )
 {
     uint32_t finest = 0;
+    uint32_t relax  = 0;
     for (uint32_t i = 0; i < TIMER_REG_SLOTS; i++) {
-        if (r->req[i].id != 0 && (finest == 0 || r->req[i].period_us < finest)) {
-            finest = r->req[i].period_us;
+        uint32_t p = r->req[i].period_us;
+        if (r->req[i].id == 0) {
+            continue;
+        }
+        if ((p & TIMER_REQ_RELAX) != 0) {
+            p &= ~TIMER_REQ_RELAX;
+            relax = (relax == 0 || p < relax) ? p : relax;
+        } else {
+            finest = (finest == 0 || p < finest) ? p : finest;
         }
     }
     if (!r->found_valid) {
         return true;
     }
     uint64_t now = timer_get(t);
-    if (finest == 0) {
+    if (finest == 0 && relax == 0) {
         if (now == r->last_set_100ns && r->found_100ns != 0 && now != r->found_100ns) {
             t->SetTimerPeriod(t, r->found_100ns);
         }
         r->found_valid = 0;
         return true;
     }
-    uint64_t want = (uint64_t)finest * TIMER_100NS_PER_US;
-    if (want > r->found_100ns) {
-        want = r->found_100ns;   /* never coarser than it was found */
+    uint64_t want = (uint64_t)(finest != 0 ? finest : relax) * TIMER_100NS_PER_US;
+    if (finest != 0 ? want > r->found_100ns : want < r->found_100ns) {
+        want = r->found_100ns;   /* a begin never coarser, a relax never finer, than found */
     }
     bool ok = (now == want) || !EFI_ERROR(t->SetTimerPeriod(t, want));
+    if (!ok && finest == 0) {
+        /* A relax period the firmware will not take: the found one, which
+           it ticked at before -- not an error (axl_timer_resolution_relax). */
+        if (timer_get(t) != r->found_100ns) {
+            t->SetTimerPeriod(t, r->found_100ns);
+        }
+        ok = true;
+    }
     r->last_set_100ns = timer_get(t);
     return ok;
 }
@@ -251,6 +280,7 @@ release_own(
 int
 axl_backend_timer_resolution_begin(
     uint32_t  period_us,
+    bool      relax,
     uint32_t *out_id,
     uint32_t *out_granted_us
     )
@@ -297,7 +327,7 @@ axl_backend_timer_resolution_begin(
         r->next_id = 1;
     }
     slot->id        = r->next_id++;
-    slot->period_us = period_us;
+    slot->period_us = relax ? (period_us | TIMER_REQ_RELAX) : period_us;
     slot->owner     = (void *)gImageHandle;
     slot->token     = own_token();
     if (!image_identity(gImageHandle, &slot->image_base, &slot->image_size)
