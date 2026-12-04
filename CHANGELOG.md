@@ -3,6 +3,144 @@
 All notable changes to the AXL SDK are documented here. This project
 follows [Semantic Versioning](https://semver.org/).
 
+## 5.2.0 — 2026-12-04
+
+### Added
+
+- **XML round trip: `axl_xml_reformat()` and the primitives under it.**
+  `axl_xml_reformat(in, len, flags, stream, &line, &col, &msg)` re-emits a
+  document one element per line (`AXL_XML_INDENT(n)`) or compact
+  (`AXL_XML_DEFAULT`), streaming to an `AxlStream` in ~4 KiB pieces: empty
+  elements as `<Value/>`, attributes in source order, text, attribute values
+  and markup copied from the raw source bytes (entities, CRLFs inside text and
+  CDATA survive exactly; nothing is escaped twice), the declaration, comments,
+  PIs, DOCTYPE and a BOM kept, mixed content written inline, trailing NUL
+  padding ignored. Malformed input writes nothing and returns `AXL_INVALID`
+  with the 1-based line and column. `AXL_XML_REFORMAT_LATIN1_OUT` writes a
+  byte that is not well-formed UTF-8 (the reader passes such bytes through)
+  as its Latin-1 character (and a NUL inside the document as U+2400), so a
+  UTF-8 console shows it rather than skipping or misdecoding it; well-formed
+  UTF-8 is untouched. It is for display: the output no longer matches the
+  source byte for byte. `AXL_XML_REFORMAT_KEEP_BLANKS` keeps the source's
+  whitespace (every element inline; the token sequence round-trips with
+  nothing dropped, unless markup is dropped too) and `AXL_XML_REFORMAT_DROP_MARKUP` leaves out the
+  declaration, comments, PIs and DOCTYPE. `AXL_XML_UTF8_STRICT` (the value
+  of `AXL_JSON_UTF8_STRICT`; reader and reformat) refuses ill-formed UTF-8
+  before the first token, at the first byte of the bad sequence, with its
+  kind in the message. The pieces are public: `raw` on every
+  `AxlXmlToken`; `axl_xml_reader_attr_count()` / `axl_xml_reader_attr_at()`
+  (attributes by source position, decoded and raw); `axl_xml_reader_new_full()`
+  with `AXL_XML_SKIP_BLANKS` (drop layout whitespace, keep whitespace that is
+  data) and `AXL_XML_REPORT_MARKUP` (declaration, PI, comment and DOCTYPE
+  tokens); `axl_xml_writer_start_elementn()`, `axl_xml_writer_attribute_raw()`,
+  `axl_xml_writer_text_raw()`, `axl_xml_writer_markup_raw()` and
+  `axl_xml_writer_set_inline()`. The header now documents that the writer's
+  string may be drained between any two calls, that the reader is
+  byte-transparent (no UTF-8 validation), and that only nesting is limited
+  (64), not text or document size. `AxlXmlWriter` and `AxlXmlToken` gained
+  fields and `AxlXmlTokenType` four values (delivered only on request), so
+  code built against them must be recompiled; a `switch` over the token type
+  with no `default` now draws `-Wswitch`.
+
+- **`axl_shell_which()` and the `which` tool: what the UEFI Shell runs for a
+  name.** Matches come back in the Shell's own lookup order -- built-in
+  (internal or dynamic), alias, `NAME:` drive change, then `NAME`,
+  `NAME.NSH`, `NAME.EFI` across the current directory and `path`, the
+  extension loop outermost -- first only, or all with
+  `AXL_SHELL_WHICH_ALL` (`which -a`). A built-in is told from an
+  application shipping a manual page by asking `GetHelpText` for both
+  `NAME` and `.\NAME`; see the header for what that probe can and cannot
+  see, and for its side effect (it may load `NAME.efi` to read its help).
+  It answers for the shell actually hosting the caller: on the EFI 1.x shell
+  (the EDK Shell) the order is alias, drive change, built-in (told by the
+  shell's own `help NAME`), then `NAME.efi` (with a PE header) and
+  `NAME.nsh` in the current directory and each `path` entry, the directory
+  loop outermost and a name not ending in `.efi`/`.nsh` never tried as typed;
+  on Dell's custom UEFI Shell a name not ending in `.efi`/`.nsh` is not run
+  as typed.
+
+### Changed
+
+- **XML: the indenting writer no longer puts layout where it would change
+  text.** Once an open element (or an ancestor) has text, or is marked inline,
+  `AXL_XML_INDENT(n)` writes no line break inside it: `<p>hi <b>x</b>!</p>`
+  stays one line instead of gaining a newline and indent inside `<p>`. In
+  indent mode `axl_xml_writer_prologue()` and `axl_xml_writer_doctype()` now
+  end their own line. Compact output is unchanged.
+
+- **XML: the writer escapes TAB, LF and CR in attribute values and CR in text
+  as character references** (`&#x9;` `&#xA;` `&#xD;`), the only form a
+  conforming parser does not normalize away. `axl_xml_writer_prologue()` is
+  now refused after a DOCTYPE, as it already was after an element.
+
+- **XML: the reader refuses an XML declaration that is not first** (`XML
+  declaration not at the start of the document`), skips a UTF-8 byte order
+  mark, and refuses UTF-16 input at 1:1. Leading whitespace before the
+  declaration is still accepted.
+
+- **`axl_file_info()` returns `AXL_NO_RESOURCES` when memory runs out**, not
+  `AXL_ERR`, so a caller can tell "no such file" from "could not ask".
+
+- **The release tarballs and the `.deb` are compressed with `gzip -6`, not
+  `-9`.** On a staged SDK a tarball packs about ten times faster and is 1.3%
+  larger, and a `.deb` about three times faster and 1.8% larger. The contents
+  are unchanged.
+
+### Fixed
+
+- **The XML reader refuses `]]>` in text.** XML 1.0 (section 2.4) forbids
+  the sequence in character data outside a CDATA section; the reader
+  accepted it, so `axl_xml_reformat()` could copy it into output another
+  parser rejects. It is now a parse error, `']]>' not allowed in text`, at
+  the `]` that begins it. An attribute value may still hold it, and
+  `]]&gt;` is fine. A consumer reading XML from a non-conforming peer (a
+  WebDAV PROPFIND response with a raw `]]>` in a name) now gets a parse
+  error for that document instead of its contents.
+
+- **`axl_stdout` / `axl_stderr` text into a file or pipe no longer depends
+  on where a write ended.** A `\r` ending one write and a `\n` starting the
+  next were each expanded on their own, so a CRLF cut between two writes (a
+  buffered flush, `axl_xml_reformat()`'s ~4 KiB drains) reached a `>` or
+  `2>` file or a pipe as CR CR LF -- two line breaks to a parser reading it
+  back -- and a UTF-8 character cut the same way was dropped as invalid.
+  Each text sink now carries up to three bytes of a cut character to its
+  next write (the raw sinks' console path too), and into a file or pipe the
+  pending `\r` as well. On the screen the `\r` is not carried: other
+  writers move the cursor in between, and a doubled `\r` there shows
+  nothing. A tool that writes a data `\r` and then the line's `\n` now
+  puts one CRLF in a `>` file where it used to put CR CR LF. The state
+  starts afresh for a new handle or a resident driver's next launcher.
+
+- **XML: a DOCTYPE with a `>` or `]` inside a quoted literal or a comment**
+  (`<!DOCTYPE r SYSTEM "a>b">`, an entity value holding `]>`) no longer ends
+  early and turns the rest of the declaration into a parse error.
+
+- **`axl_shell_execute_status()` refuses an alias for `exit` on the EFI 1.x
+  shell too**, as its contract always said: the alias check now reads that
+  shell's aliases (its UEFI variables), where before it found none and ran
+  the line.
+
+- **The x64 BIOS-window rule no longer risks a fault on firmware that
+  unmaps the window.** 5.1.0 reports an undescribed `[0xE0000, 0x100000)`
+  as RESERVED so gated reads find `$RCI` and friends there. On firmware
+  whose page tables mark that window not-present, the read would have been
+  a page fault. The region map now asks `EFI_MEMORY_ATTRIBUTE_PROTOCOL`
+  about each of the window's 32 pages and applies the rule only when all
+  are present; a page that reads `EFI_MEMORY_RP`, or whose probe fails,
+  leaves the firmware maps alone to classify the window, with a debug log
+  line naming the page and status. Without the protocol the rule applies
+  as in 5.1.0.
+- **The UEFI header generator no longer drops GUIDs the spec prints flat**
+  (all eleven parts in one pair of braces, or closed with `)`, or with a
+  line continuation before the last brace), and refuses a part wider than
+  its field. 111 GUIDs were missing from
+  `include/uefi/generated/guids.h` -- among them the TLS, Hash2, MTFTP6,
+  Bluetooth and `EFI_MEMORY_ATTRIBUTE_PROTOCOL` GUIDs -- so
+  `axl_protocol_guid_name()` and `lsproto` could not name them. Four
+  hand-written copies in `axl-uefi-extra.h` (CPU and timer architectural
+  protocols, SMBus host controller, the DXE Services table) and one in
+  `src/fv/axl-fv.c` (Firmware Volume 2) are now the generated ones.
+
 ## 5.1.0 — 2026-11-30
 
 ### Breaking

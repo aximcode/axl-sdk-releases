@@ -2,9 +2,9 @@
 # test-gate-scoping-selftest.sh — the scoping knobs on the gate runners:
 # verify.sh --apps and run-integration.sh --for -- and verify.sh's refusal of
 # --lint-files, now that the lint is incremental (section 2).
-# selftest-schedule: tree -- it READS build/x64-debug's ctest registration
-# (ctest --test-dir, verify.sh --print-ctest), which test-runner-selftest.sh's
-# stub runs can reconfigure.
+# It READS build/x64-debug's ctest registration (ctest --test-dir, verify.sh
+# --print-ctest); the self-tests that write a tree (reconfigure it, plant an
+# owner) do so in their own (lib/private-tree.sh), so it shares the run.
 #
 # WHY A SELF-TEST AND NOT AN INTEGRATION TEST. These are the GATE RUNNERS. A
 # defect here does not fail a build, it makes every other gate lie -- a scoped
@@ -95,6 +95,9 @@ cp "$REPO/scripts/verify.sh" "$REPO/scripts/qloop-verdict.sh" "$REPO/scripts/axl
 cp "$REPO/test/integration/lib/pool-or-boot.sh" "$REPO/test/integration/lib/fwd-signal.sh" \
    "$REPO/test/integration/lib/sdk-stage.sh" "$vstub/test/integration/lib/"
 cp "$REPO/scripts/sdk-prefix.sh" "$vstub/scripts/"
+# verify.sh's body is `scripts/axltest verify` (the runner port, P5): linked,
+# so the stub checkout is a mirror of links the command works in.
+ln -s "$REPO/scripts/axltest" "$vstub/scripts/axltest"
 # A stub DEFAULT pool client (`axlvmpool` first on PATH, the harness's client
 # since the P7 cutover) for the quiet slot's pooled runs (1k3): `settle`
 # answers as AXL_STUB_SETTLE says (ok | busy), `lease` leases
@@ -396,6 +399,7 @@ cp "$RP/scripts/verify.sh" "$RP/scripts/axl-cmake-pin.sh" "$RP/scripts/ci-cmake.
    "$RP/scripts/axl-common.sh" "$RP/scripts/axl-trap.sh" "$RP/scripts/sdk-prefix.sh" "$st/scripts/"
 cp "$RP/test/integration/lib/ctest-session.sh" "$RP/test/integration/lib/sdk-stage.sh" \
    "$st/test/integration/lib/"
+ln -s "$RP/scripts/axltest" "$st/scripts/axltest"
 echo "/* tree */" > "$st/include/axl/axl-x.h"
 mkdir -p "$sp/repo-stage/include/axl-sdk/axl"
 echo "/* staged before an edit */" > "$sp/repo-stage/include/axl-sdk/axl/axl-x.h"
@@ -427,8 +431,8 @@ need '^x64-ctest-test: unit.one-boot$' "$o" "control: the stub tree did not sele
 # selection held to the pre-S12 rule -- verify picked tests by NAME and the
 # `artifact` label then; the registration's verify:<job> labels must give the
 # same set. ORACLE below is that rule, kept here on purpose as the second
-# answer. $O is the run's log directory, $R the checkout, $J and $L the
-# -j and --test-load verify derives from nproc, $N a socket with no service.
+# answer. $O is the run's log directory, $R the checkout, $J the -j verify
+# gives a tree (its value is test-verify-characterise-selftest.sh's), $N a socket with no service.
 before=$fail
 oracle() {   # oracle TREE JOBS-CSV [APPS] -> the test names the pre-S12 rule selects
     local tree="$1" jobs=",$2," apps=" ${3//,/ } "
@@ -454,8 +458,7 @@ vgolden() {   # vgolden WANT ARGS... -- verify's --print-ctest for ARGS (no pool
     shift
     raw=$( { AXL_POOL_DEFAULT_SOCK="$vstub/golden-none/pool.sock" "$V" --print-ctest "$@"; echo "rc=$?"; } 2>&1 \
            | sed -E -e "s|/tmp/axl-verify\.[A-Za-z0-9]{6}|\$O|g" -e "s|$vstub/golden-none/pool.sock|\$N|g" \
-                 -e "s|$REPO|\$R|g" -e "s| -j $(( ($(nproc) + 4) / 2 )) | -j \$J |" \
-                 -e "s| --test-load $(( $(nproc) - 2 )) | --test-load \$L |")
+                 -e "s|$REPO|\$R|g" -e '/^qloop-/!s/ -j [0-9]+ --no-tests/ -j $J --no-tests/')
     got=$(grep -v -- '-ctest-test: ' <<<"$raw")
     if [[ "$got" != "$want" ]]; then
         bad "golden verify --print-ctest $*: the environment or argv moved"
@@ -481,13 +484,13 @@ x64-ctest-env: AXL_PREP_TESTS=
 x64-ctest-env: AXL_IT_POOL=auto
 x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2
 x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
-x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 aa64-ctest-env: AXL_IT_LOGDIR=$O/aa64
 aa64-ctest-env: AXL_PREP_TESTS=
 aa64-ctest-env: AXL_IT_POOL=auto
 aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2
 aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
-aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 qloop-ctest-env: AXL_IT_LOGDIR=$O/qloop
 qloop-ctest-env: AXL_PREP_TESTS=
 qloop-ctest-env: AXL_IT_POOL=auto
@@ -500,13 +503,13 @@ x64-ctest-env: AXL_PREP_TESTS=
 x64-ctest-env: AXL_IT_POOL=auto
 x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2
 x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
-x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 aa64-ctest-env: AXL_IT_LOGDIR=$O/aa64
 aa64-ctest-env: AXL_PREP_TESTS=
 aa64-ctest-env: AXL_IT_POOL=auto
 aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2
 aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
-aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 qloop-ctest-env: AXL_IT_LOGDIR=$O/qloop
 qloop-ctest-env: AXL_PREP_TESTS=
 qloop-ctest-env: AXL_IT_POOL=auto
@@ -516,35 +519,35 @@ vgolden 'x64-ctest-env: AXL_IT_LOGDIR=$O/x64
 x64-ctest-env: AXL_PREP_TESTS=
 x64-ctest-env: AXL_IT_POOL=auto
 x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
-x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 rc=0' --only=docs
 vgolden 'x64-ctest-env: AXL_IT_LOGDIR=$O/x64
 x64-ctest-env: AXL_PREP_TESTS=
 x64-ctest-env: AXL_IT_POOL=auto
 x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
-x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 rc=0' --only=lint
 vgolden 'x64-ctest-env: AXL_IT_LOGDIR=$O/x64
 x64-ctest-env: AXL_PREP_TESTS=
 x64-ctest-env: AXL_IT_POOL=auto
 x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
-x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 aa64-ctest-env: AXL_IT_LOGDIR=$O/aa64
 aa64-ctest-env: AXL_PREP_TESTS=
 aa64-ctest-env: AXL_IT_POOL=auto
 aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
-aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 rc=0' --only=gates
 vgolden 'x64-ctest-env: AXL_IT_LOGDIR=$O/x64
 x64-ctest-env: AXL_PREP_TESTS=
 x64-ctest-env: AXL_IT_POOL=auto
 x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
-x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 aa64-ctest-env: AXL_IT_LOGDIR=$O/aa64
 aa64-ctest-env: AXL_PREP_TESTS=
 aa64-ctest-env: AXL_IT_POOL=auto
 aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
-aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 rc=0' --only=imggates
 vgolden 'qloop-ctest-env: AXL_IT_LOGDIR=$O/qloop
 qloop-ctest-env: AXL_PREP_TESTS=
@@ -556,27 +559,27 @@ x64-ctest-env: AXL_IT_LOGDIR=$O/x64
 x64-ctest-env: AXL_PREP_TESTS=
 x64-ctest-env: AXL_IT_POOL=auto
 x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1
-x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 rc=0' --only=x64
 vgolden 'verify: aa64 units: one boot (pool: none (no service at $N) -- guest= tests boot)
 aa64-ctest-env: AXL_IT_LOGDIR=$O/aa64
 aa64-ctest-env: AXL_PREP_TESTS=
 aa64-ctest-env: AXL_IT_POOL=auto
 aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1
-aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 rc=0' --only=aa64
 vgolden 'x64-ctest-env: AXL_IT_LOGDIR=$O/x64
 x64-ctest-env: AXL_PREP_TESTS=
 x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2
 x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1
 x64-ctest-env: AXL_UNIT_NO_WRITE=1
-x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+x64-ctest: ctest --test-dir $R/build/x64-debug --tests-from-file $O/x64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 aa64-ctest-env: AXL_IT_LOGDIR=$O/aa64
 aa64-ctest-env: AXL_PREP_TESTS=
 aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2
 aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1
 aa64-ctest-env: AXL_UNIT_NO_WRITE=1
-aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --test-load $L --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
+aa64-ctest: ctest --test-dir $R/build/aa64-debug --tests-from-file $O/aa64-selected.txt -j $J --no-tests=error --output-on-failure --output-junit $O/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608
 rc=0' --only=x64,aa64 --apps=AxlTestMem,AxlTestString
 [[ $fail -eq $before ]] && pass "every verify job set's --print-ctest is the golden one, its selection the pre-S12 rule's"
 
@@ -752,7 +755,6 @@ done
 pv=$("$V" --print-ctest --only=qloop 2>&1)
 check_sel qloop "gate.qloop" "qloop runs gate.qloop, alone"
 need '^qloop-ctest: ctest .* -j 1 ' "$pv" "qloop does not run at -j 1"
-nonope 'test-load' "$(grep '^qloop-ctest:' <<<"$pv")" "qloop is throttled by --test-load (it runs alone)"
 # ...and leases its guest as the units do: verify's pool mode, or an opt-out.
 need '^qloop-ctest-env: AXL_IT_POOL=auto$' "$pv" "qloop is not handed verify's pool mode (AXL_IT_POOL=auto)"
 need '^qloop-ctest-env: AXL_IT_POOL=0$' "$(AXL_VERIFY_POOL=0 "$V" --print-ctest --only=qloop 2>&1)" \
@@ -985,7 +987,7 @@ before=$fail
 po=$("$WG" --porcelain --files src/net/axl-ssh-server.c 2>&1); rc=$?
 [[ $rc -eq 0 ]] || bad "which-gates --porcelain exited $rc"
 need '^jobs=x64,aa64,lint,gates,imggates$' "$po" "porcelain did not name the verify.sh jobs"
-need '^cover=test/integration/test-ssh-hostile-qemu\.sh$' "$po" \
+need '^cover=test/integration/test-efi-pack-release-qemu\.sh$' "$po" \
      "porcelain did not name the covering test"
 # Machine-readable means EVERY line parses. A stray prose line is how a
 # consumer ends up regexing the output after all.
@@ -1022,8 +1024,9 @@ need '^jobs=lint,gates,imggates$' "$("$WG" --porcelain --files cmake/AxlIntegrat
 # ...and ONLY a gate's: the registration also runs gate.docs, gate.lint and
 # gate.qloop, whose scripts keep their own jobs (review: an unscoped lookup
 # sent build-docs.sh to every job, and qloop-verdict.sh to gates+imggates).
-need '^jobs=docs$' "$("$WG" --porcelain --files scripts/build-docs.sh 2>&1)" \
-    "build-docs.sh left the docs job alone"
+# (and the gates job: the shell gates read every shell file.)
+need '^jobs=gates,docs$' "$("$WG" --porcelain --files scripts/build-docs.sh 2>&1)" \
+    "build-docs.sh left the docs job alone, beside the shell gates'"
 nonope '^jobs=.*imggates' "$("$WG" --porcelain --files scripts/qloop-verdict.sh 2>&1)" \
     "qloop-verdict.sh (not a check gate) was routed to imggates"
 nonope '^jobs=.*imggates' "$("$WG" --porcelain --files scripts/lint.sh 2>&1)" \
@@ -1039,79 +1042,124 @@ need '^jobs=gates,imggates$' "$("$WG" --porcelain --files test/integration/lib/d
 # bundle) and a test-file edit (that file's bundle, beside the bash test that
 # names it). These pin today's trees: a new pytest file changes them.
 before=$fail
-G='pytest.tools/test_tools.py::test_tool'
-# pytest_bundles ARCH: the ctest= lines for every pytest FILE (bundle) the arch's
-# tree registers -- what a change to the framework or the build reaches. Read
-# from the tree's own registration, never typed in: a new harness or test
-# file must not break this golden (P1 added five, and it did).
-pytest_bundles() {   # pytest_bundles X64|AARCH64
+# Every pytest expectation below is DERIVED from the tree's own CTest listing,
+# never typed in: P9 adds pytest files batch by batch, and a typed golden broke
+# with each (the bundles in P1, every tool's cases in P9 batch 1). The order is
+# the caller's collation, as which-gates sorts (gates.py: sort(1)'s order).
+listing_json() {   # listing_json X64|AARCH64
     local tree=x64; [[ "$1" == AARCH64 ]] && tree=aa64
-    AXL_IT_POOL=off ctest --test-dir "$REPO/build/$tree-debug" --show-only=json-v1 2>/dev/null \
-        | jq -r '.tests[].name | select(test("^pytest\\.[^:]+\\.py$"))' | LC_ALL=C sort -u \
+    AXL_IT_POOL=off ctest --test-dir "$REPO/build/$tree-debug" --show-only=json-v1 2>/dev/null
+}
+LJ_X64=$(listing_json X64)
+LJ_AARCH64=$(listing_json AARCH64)
+# pytest_bundles ARCH: the ctest= line of every pytest FILE (bundle) the arch's
+# tree registers -- what a change to the framework or the build reaches.
+pytest_bundles() {   # pytest_bundles X64|AARCH64
+    local j="LJ_$1"
+    jq -r '.tests[].name | select(test("^pytest\\.[^:]+\\.py$"))' <<< "${!j}" | sort -u \
         | sed "s/^/ctest=$1:/"
 }
+# reach ARCH COND: the pytest cases whose labels satisfy COND (a jq test over
+# the label array), per file -- named as the file's bundle when they are all of
+# its cases. which-gates reads the same labels, so what this pins is its rule
+# for each kind of path, its per-file collapse and its per-arch lists, not the
+# labels themselves. (verify --affected reads what each case was OBSERVED to
+# stage, which also counts a row's prerequisites: pick a tool no row requires.)
+reach() {   # reach X64|AARCH64 JQ-COND
+    local j="LJ_$1"
+    jq -r "[.tests[] | select(.name | test(\"^pytest\\\\.[^:]+\\\\.py::\"))
+          | {f: (.name | split(\"::\")[0]), n: .name,
+             t: ([.properties[]? | select(.name == \"LABELS\").value[]] | $2)}]
+        | group_by(.f)[] | select(any(.t)) | if all(.t) then .[0].f else (.[] | select(.t).n) end" \
+        <<< "${!j}" | sort | sed "s/^/ctest=$1:/"
+}
+# A tool's source: its own cases. A library source or public header: every case
+# that runs an image linking libaxl (a tool or a build-root image: the corpus's
+# !IMAGE rows), and a
+# src/<m> file its module's too. The pool agent: every case on a guest.
+GREP='index("tool:grep") != null'
+LINKS='any(.[]; startswith("tool:") or startswith("image:"))'
+GUEST='any(.[]; startswith("guest:"))'
 PYB_X64=$(pytest_bundles X64)
-PYB_AA64=$(pytest_bundles AARCH64)
-# CONTROL: the registration was read (it holds the two files that predate the port).
+PYB_AARCH64=$(pytest_bundles AARCH64)
+GREP_X64=$(reach X64 "$GREP")
+GREP_AARCH64=$(reach AARCH64 "$GREP")
+LIB_X64=$(reach X64 "$LINKS or index(\"module:data\") != null")
+LIB_AARCH64=$(reach AARCH64 "$LINKS or index(\"module:data\") != null")
+HDR_X64=$(reach X64 "$LINKS")
+AGENT_X64=$(reach X64 "$GUEST")
+# CONTROLS: the registration was read (it holds the two files that predate the
+# port), and grep's cases were found in more than one file and as cases, so the
+# grep golden below is not vacuous.
 [[ $(grep -cE ':pytest\.(harness/test_axltest|tools/test_tools)\.py$' <<< "$PYB_X64") == 2 ]] \
     || bad "the x64 tree's pytest bundles were not read (got: $PYB_X64)"
+[[ $(grep -c '::' <<< "$GREP_X64") -ge 5 ]] \
+    || bad "reach found too few grep cases to judge (got: $GREP_X64)"
+# ...and the image: and guest rules each select a case outside tools/ that
+# the tool: rule would not, so they are not vacuous either.
+grep -q 'pytest\.crt0/' <<< "$LIB_X64" || bad "no image: case outside tools/ reached (got: $LIB_X64)"
+grep -q 'pytest\.util/' <<< "$AGENT_X64" || bad "no guest case outside tools/ reached (got: $AGENT_X64)"
 want_po() {   # want_po PATH WANT
     local got; got=$("$WG" --porcelain --files "$1" 2>&1)
     [[ "$got" == "$2" ]] || { bad "porcelain for $1 is not exact:"; diff <(printf '%s\n' "$2") <(printf '%s\n' "$got") | sed 's/^/      /'; }
 }
 want_po tools/grep.c "jobs=x64,aa64,lint,gates,imggates
 cover=test/integration/test-gate-scoping-selftest.sh
-ctest=X64:$G[grep_badargs]
-ctest=X64:$G[grep_count]
-ctest=X64:$G[grep_match]
-ctest=X64:$G[grep_missing]
-ctest=X64:$G[grep_nomatch]
-ctest=AARCH64:$G[grep_badargs]
-ctest=AARCH64:$G[grep_count]
-ctest=AARCH64:$G[grep_match]
-ctest=AARCH64:$G[grep_missing]
-ctest=AARCH64:$G[grep_nomatch]"
+$GREP_X64
+$GREP_AARCH64"
 # A framework file reaches every pytest test on both trees; the bash tests
 # that NAME it are its covering tests (test-test-cache.sh's control names it).
-want_po test/integration/py/axltest/plugin.py "jobs=
+# (Every .py routes the gates job: check-py-shebang reads each one.)
+want_po test/axltest/plugin.py "jobs=gates
 cover=test/integration/fixtures/ctest-report/make-pytest-fixtures.sh
 cover=test/integration/test-gate-scoping-selftest.sh
 cover=test/integration/test-test-cache.sh
 ctest=X64:integration.test-test-cache
 $PYB_X64
-$PYB_AA64"
+$PYB_AARCH64"
 # (The path assembled from pieces: written out whole, it would make THIS
 # file one of its covering tests.)
-want_po "test/integration/py/tools/test_$(echo tools).py" "jobs=
+want_po "test/tools/test_$(echo tools).py" "jobs=gates
 cover=test/integration/test-tools-qemu.sh
 ctest=X64:integration.test-tools-qemu
 ctest=X64:pytest.tools/test_tools.py
 ctest=AARCH64:pytest.tools/test_tools.py"
-# A library source reaches every tool's cases (each tool links libaxl) --
-# all of the file's, so named as its bundle.
+# A library source reaches every case whose image links libaxl.
 want_po src/data/axl-str.c "jobs=x64,aa64,lint,gates,imggates
 cover=test/integration/test-efi-pack-release-qemu.sh
 cover=test/integration/test-gate-scoping-selftest.sh
-ctest=X64:integration.test-efi-pack-release-qemu
-ctest=X64:pytest.tools/test_tools.py
-ctest=AARCH64:integration.test-efi-pack-release-qemu
-ctest=AARCH64:pytest.tools/test_tools.py"
+$(sort <<< "ctest=X64:integration.test-efi-pack-release-qemu
+$LIB_X64")
+$(sort <<< "ctest=AARCH64:integration.test-efi-pack-release-qemu
+$LIB_AARCH64")"
 # The pool agent reaches every guest case (no record holds it), a public
-# header every tool case, the build system every pytest test.
-for c in "tools/agent.c|ctest=X64:pytest.tools/test_tools.py" \
-         "include/axl/axl-str.h|ctest=X64:pytest.tools/test_tools.py" \
+# header every case whose image links libaxl, the build system every test.
+for c in "tools/agent.c|$(paste -sd' ' <<< "$AGENT_X64")" \
+         "include/axl/axl-str.h|$(paste -sd' ' <<< "$HDR_X64")" \
          "CMakeLists.txt|$(paste -sd' ' <<< "$PYB_X64")"; do
     got=$("$WG" --porcelain --files "${c%%|*}" 2>&1 | grep '^ctest=X64:pytest\.' | paste -sd' ')
     [[ "$got" == "${c#*|}" ]] || bad "${c%%|*} reached the pytest tests [$got], want [${c#*|}]"
 done
-# CONTROLS: a tool no pytest file runs reaches no pytest test; prose names no
+# CONTROLS: a tool no pytest case names reaches no pytest test; prose names no
 # ctest; and a tree that cannot be LISTED is said (unlisted=), never read as
 # "no covering test" -- a jq that fails stands in for a listing that does.
-nonope '^ctest=.*pytest' "$("$WG" --porcelain --files tools/mkrd.c 2>&1)" \
-    "a tool no pytest file stages (mkrd) reached a pytest test"
+labelled=$(jq -r '.tests[].properties[]? | select(.name == "LABELS").value[]
+                  | select(startswith("tool:")) | ltrimstr("tool:")' <<< "$LJ_X64" | sort -u)
+unrun=""
+for src in "$REPO"/tools/*.c; do
+    t=$(basename "$src" .c)
+    [[ -f "$REPO/build/x64-debug/tools/$t.efi" ]] && ! grep -qx "$t" <<< "$labelled" && { unrun=$t; break; }
+done
+if [[ -z "$unrun" ]]; then
+    bad "no tools/*.c image is left that no pytest case runs: the control has nothing to judge"
+else
+    nonope '^ctest=.*pytest' "$("$WG" --porcelain --files "tools/$unrun.c" 2>&1)" \
+        "a tool no pytest case runs ($unrun) reached a pytest test"
+fi
 nonope '^ctest=' "$("$WG" --files tools/grep.c 2>&1)" "the prose mode leaked ctest= lines"
-need "^    \./test/integration/run-integration\.sh --only='pytest\.tools/test_tools\.py::test_tool\[grep_badargs\],pytest\.tools/test_tools\.py::test_tool\[grep_count\]," \
-    "$("$WG" --files tools/grep.c 2>&1)" "the prose does not name the tool's pytest tests as one --only"
+grep_only=$(sed 's/^ctest=X64://' <<< "$GREP_X64" | paste -sd,)
+grep -qxF -- "    ./test/integration/run-integration.sh --only='$grep_only'" <<< "$("$WG" --files tools/grep.c 2>&1)" \
+    || bad "the prose does not name the tool's pytest tests as one --only ('$grep_only')"
 fakejq=$(mktemp -d); printf '#!/bin/bash\nexit 1\n' > "$fakejq/jq"; chmod +x "$fakejq/jq"
 po=$(PATH="$fakejq:$PATH" "$WG" --porcelain --files tools/grep.c 2>&1)
 need '^unlisted=X64 \(the listing of build/x64-debug could not be read\)$' "$po" "a tree whose listing failed was not said"
@@ -1245,7 +1293,7 @@ need '^    # estimate \(no build\): ~[0-9]+ unit binaries, ~[0-9]+ tests$' "$pr"
 # CONTROL: a unit test's own source estimates ITS binary, not all of them.
 # Every unit object exports _AxlEntry and every tool main; a name more than
 # one object defines says nothing about which image linked THIS one.
-pr=$("$WG" --files test/unit/axl-test-mem.c 2>&1)
+pr=$("$WG" --files test/mem/axl-test-mem.c 2>&1)
 need '^    # estimate \(no build\): ~1 unit binaries, ' "$pr" \
     "a unit test's source does not estimate exactly its own binary"
 # ...a tool linked straight into its image is followed through the LINK, not
@@ -1403,7 +1451,7 @@ before=$fail
 fo=$(cd "$REPO" && ./test/integration/run-integration.sh \
         --for=src/net/axl-ssh-server.c --list 2>&1); rc=$?
 [[ $rc -eq 0 ]] || bad "--for --list exited $rc"
-need '^integration\.test-ssh-hostile-qemu$' "$fo" "--for did not derive the covering test"
+need '^integration\.test-efi-pack-release-qemu$' "$fo" "--for did not derive the covering test"
 need 'which-gates' "$fo" "--for did not say where the selection came from"
 # NARROWED: the full discovery is 200+ tests. If --for ever widened to the
 # suite this count is the assertion that notices.
@@ -1544,9 +1592,13 @@ need 'no-such-file\.c' "$fo4" "--for did not name the path it could not see"
 
 # --- 3i. --for and --only together are ambiguous, not additive.
 before=$fail
-(cd "$REPO" && ./test/integration/run-integration.sh \
-        --for=src/net/axl-ssh-server.c --only=test-ssh-auth-qemu.sh --list >/dev/null 2>&1); rc=$?
+# The refusal is checked by its words: a name the tree does not register
+# fails too, so an exit status alone would pass for the wrong reason.
+fo2=$(cd "$REPO" && ./test/integration/run-integration.sh \
+        --for=src/net/axl-ssh-server.c --only=test-efi-pack-release-qemu.sh --list 2>&1); rc=$?
 [[ $rc -ne 0 ]] || bad "--for with --only exited 0"
+need '^run-integration: --for and --only each name a selection; pick one\.$' "$fo2" \
+     "--for with --only was not refused as ambiguous"
 [[ $fail -eq $before ]] && pass "--for refuses to combine with --only"
 
 # --- 3k. an EMPTY selection value must not silently become the whole suite.

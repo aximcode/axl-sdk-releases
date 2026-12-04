@@ -43,7 +43,7 @@
  *                                  NUMBERS COME FIRST because the host parses
  *                                  this record by column and the name is the
  *                                  peer's to choose. Graded on the host, in
- *                                  test-ssh-auth-qemu.sh
+ *                                  test/net/ssh/test_ssh_auth.py
  *   SERVER: PRINCIPAL-RELEASED  -- release_principal ran (once per ACCEPT)
  *   SERVER: COMPLETE-STALE      -- a completion found nobody waiting
  *   SERVER: COMPLETE-ERR <rc>   -- a completion failed any other way
@@ -98,7 +98,7 @@
  *                                  refused the same way a completion against
  *                                  a genuinely freed server is -- that case
  *                                  is test_ssh_auth_complete_after_free
- *                                  (test/unit/axl-test-ssh.c)
+ *                                  (test/net/ssh/axl-test-ssh.c)
  *   SERVER: FREE-FAIL <irc> <rc>
  *                               -- as ITERATE-FAIL, for a "free" hook
  *   SERVER: HOOK-DEPTH-MAX <n>  -- the most hooks (password or publickey)
@@ -366,7 +366,7 @@
  * Task P (per-source penalties) adds three, each optional and each "-" for
  * "leave it alone". Without them the server runs the SHIPPED penalties --
  * on, OpenSSH's defaults, exempting nothing -- which is what
- * test-ssh-auth-qemu.sh and test-ssh-transport-qemu.sh exercise.
+ * test_ssh_auth.py (its "-"s) and test_ssh_transport.py exercise.
  *   penalties  AUTHFAIL:NOAUTH:GRACE:MIN:MAX, seconds, handed to
  *              axl_ssh_server_set_penalties() for BOTH servers.
  *   exempt     comma-separated ranges for axl_ssh_server_set_penalty_exempt()
@@ -396,11 +396,11 @@
 #define CHANGE_BANNER        "password change required: use the web UI"
 /* How long an "iterate" hook dispatches the loop from inside itself. Long
    enough to span a reaper tick past the login grace in
-   test-ssh-hostile-hooks-qemu.sh's auth-hook-reenter, whose comment carries
+   test_ssh_hostile_hooks.py's auth-hook-reenter, whose comment carries
    the margin arithmetic -- change the two together. */
 #define ITERATE_US           20000000u
 /* How long a "nest" hook dispatches. Long enough that the host can release
-   two more clients' passwords inside it (test-ssh-hostile-hooks-qemu.sh's
+   two more clients' passwords inside it (test_ssh_hostile_hooks.py's
    auth-hook-nest polls the guest log once a second), and short enough that
    three of them in series (18 s) stay comfortably inside whatever login
    grace is in force: that file's GRACE_SEC (40 s, Task G), which it shares
@@ -418,7 +418,7 @@
    than the reaper's 5 s tick ON PURPOSE: the point is that a sweep would
    have happened in this window had the loop been dispatched, so "no
    mid-hook line" is evidence about the watchdog and not about the clock.
-   test-ssh-hostile-hooks-qemu.sh's auth-hook-reenter sets a 5 s budget with
+   test_ssh_hostile_hooks.py's auth-hook-reenter sets a 5 s budget with
    hookbudget=, which this must also exceed for the RETURN line -- the
    control that proves the hook really held the server -- to be written. */
 #define BLOCK_MS             6000u
@@ -580,7 +580,7 @@ opt_value(const char *arg, const char *name)
    filled it falls past the end of the loop below and is IGNORED -- the
    server boots configured differently from what the test believes, which is
    the exact failure the hard-failure branch exists to prevent.
-   test-ssh-hostile-qemu.sh already fills all nine, so that was one scenario
+   test_ssh_hostile.py already fills all nine, so that was one scenario
    away from biting. Stopping at any '=' puts every misspelling inside the
    option section, where the else branch refuses it by name. */
 static int
@@ -679,7 +679,7 @@ defer(AxlSshAuthRequest req, AxlSshAuthVerdict v, bool with_principal,
    table, but its memory is still intact because this hook's own call is
    still on the stack. It does NOT exercise a dangling pointer (P3 security
    re-review NEW-6): that case, where the memory itself has been released, is
-   test_ssh_auth_complete_after_free in test/unit/axl-test-ssh.c, which runs
+   test_ssh_auth_complete_after_free in test/net/ssh/axl-test-ssh.c, which runs
    against the DEBUG quarantine's poison fill and would fault on a version
    that walked the freed server's connection list.
 
@@ -693,7 +693,7 @@ dispatch_then_complete(AxlSshAuthRequest req, uint64_t wait_us,
        wait below. The completion after that must still be aimed at the
        ADDRESS axl_ssh_server_free() just acted on -- that is what proves the
        STOPPED case documented above check_password's "free" branch, not a
-       NULL-argument check, and test-ssh-hostile-hooks-qemu.sh pins the
+       NULL-argument check, and test_ssh_hostile_hooks.py pins the
        exact result (SERVER: FREE-DONE -5) that only the real address
        produces. */
     AxlSshServer *srv          = g_srv;
@@ -812,7 +812,7 @@ check_password(AxlSshAuthRequest req, const char *user, const char *password,
                that would write that line is dispatched from this very
                stack. The RETURN report still lands, and that is the whole
                design of the assertion pair in
-               test-ssh-hostile-hooks-qemu.sh: without it, "no mid-hook
+               test_ssh_hostile_hooks.py: without it, "no mid-hook
                line" would be satisfied by a hook that was simply fast.
 
                axl_msleep, not axl_loop_iterate_until. Be precise about what
@@ -942,7 +942,7 @@ on_password(AxlSshAuthRequest req, const char *user, const char *password,
 {
     (void)ud;
     /* The LENGTH only, never a byte of the password itself. It is what
-       test-ssh-auth-qemu.sh reads to prove an empty password never reaches a
+       test_ssh_auth.py reads to prove an empty password never reaches a
        hook (axl_ssh_password_reaches_hook): the test asserts PW-LEN 0 is
        absent while a real length is present, so the negative is anchored to
        a line the same run proves this fixture really prints. */
@@ -1299,7 +1299,7 @@ on_complete_tick(void *data)
 
 /* ---------------------------------------------------------------------------
    THE FIXTURE SHELL (channels=1): just enough application behind a session
-   channel to drive every test-ssh-session-qemu.sh scenario, each output line
+   channel to drive every test_ssh_session.py scenario, each output line
    exact. Every hook takes the SERVER as its ud (set_channel_ops' user data),
    never g_srv, so a hook that frees the server touches nothing global.
 
@@ -2704,7 +2704,7 @@ main(int argc, char **argv)
        -- identical to a loop that has stopped dispatching. That mistake cost
        several runs and one worthless sabotage validation.
 
-       KEEP THIS AFTER EVERY listen() CALL ABOVE. test-ssh-hostile-qemu.sh's
+       KEEP THIS AFTER EVERY listen() CALL ABOVE. test_ssh_hostile.py's
        penalty knocks grade the loop on this heartbeat, and what the check
        really detects is STARVATION: a refusal that stalled after its RST
        leaves the next knock waiting, the re-armed Accept() completes at once,

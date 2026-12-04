@@ -1,0 +1,131 @@
+# run-integration.sh --print-ctest / --list / refusal corpus (harness/test_runner_test.py).
+# LOCALES | ENV... -- ARGS: each row runs under each LC_ALL named, by the
+# shim, from the same cwd ({W}/cwd), over the stub tests ({S}: test-tra-qemu,
+# test-trb-qemu both arches, test-trl-qemu x64 local-only), and must give its
+# answer in run-integration-golden.json byte for byte (status, stdout, stderr). record_goldens.py records those, held to the bash
+# run-integration.sh from git history; a -RUN_INTEGRATION_DIR row (the real
+# registration) runs that bash beside the shim instead. After a new row: record_goldens.py.
+# ENV: K=V sets, -K unsets (RUN_INTEGRATION_DIR={S} is the default). {W} is the
+# work directory; its aff-*.sh and wg-*.sh are the selector stand-ins.
+# Rows never start a real run: the characterisation selftests own those.
+# `LOCALES !R1 | ...`: a §6 fix (P6) makes the shim differ from the bash there
+# on purpose; the recording refuses a row where it no longer does.
+#
+# -- the golden matrix's ten flag sets, and translations --
+C,en_US.UTF-8 | -- --print-ctest
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs -j3 --timeout 7 --no-build --no-cache
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs --only=test-trb-qemu
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs --ci
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs --only-local
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs --pool=/x/s.sock
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs --pool
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs --no-pool
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs --arch AARCH64
+C,en_US.UTF-8 | -- --print-ctest --arch aa64 --list
+C,en_US.UTF-8 | -- --list
+C,en_US.UTF-8 | -- --list --ci
+C,en_US.UTF-8 | -- --list --only-local
+C,en_US.UTF-8 | -- --list --arch x86_64
+C,en_US.UTF-8 | -RUN_INTEGRATION_DIR -- --list
+C,en_US.UTF-8 | -RUN_INTEGRATION_DIR -- --print-ctest --only=test-axl-build-backend,pytest.tools/test_tools.py
+C,en_US.UTF-8 | -RUN_INTEGRATION_DIR -- --print-ctest --ci --only=test-axl-build-backend
+C,en_US.UTF-8 | -RUN_INTEGRATION_DIR -- --list --ci
+# -- §6 R1, R2, R3, R5 as they are --
+C,en_US.UTF-8 !R1 | -- --print-ctest --logdir {W}/logs -j0
+C,en_US.UTF-8 !R1 | -- --print-ctest --logdir {W}/logs -jx
+C,en_US.UTF-8 !R1 | -- --print-ctest --logdir {W}/logs -j 0
+C,en_US.UTF-8 !R1 | -- --print-ctest --logdir {W}/logs -j
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs -j03
+C,en_US.UTF-8 !R1 | -- --print-ctest --logdir {W}/logs -j00
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs -j99999999999999999999
+C,en_US.UTF-8 !R1 !R2 | -- --print-ctest --logdir {W}/logs -j --list
+C,en_US.UTF-8 !R2 | -- --print-ctest --logdir --list
+C,en_US.UTF-8 | -- --print-ctest --logdir rel/dir
+C,en_US.UTF-8 !R3 | -- --print-ctest --logdir {W}/logs --pool=0
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs --pool --pool=rel.sock
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs --pool=rel.sock --pool
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs --pool=auto
+C,en_US.UTF-8 | -- --list --print-ctest --only=test-trb-qemu,test-tra-qemu
+C,en_US.UTF-8 | -- --list --only test-trb-qemu
+C,en_US.UTF-8 !R5 | -- --list --only=test-tra-qemu,test-tra-qemu.sh
+C,en_US.UTF-8 !R5 | -- --print-ctest --logdir {W}/logs --only=test-tra-qemu,a/b/test-tra-qemu.sh
+# -- the environment: its order, the seams, the scrub list --
+C,en_US.UTF-8 | RUN_TEST_CACHE_DIR=cache.d RUN_PROJECT_DIR={W}/proj AXL_QEMU_TMPDIR=qtmp RUN_NO_BUILD=1 -- --print-ctest --logdir {W}/logs --only=test-trb-qemu
+C,en_US.UTF-8 | RUN_TEST_CACHE_DIR=cache.d RUN_NO_BUILD=yes -- --print-ctest --logdir {W}/logs --no-cache --only=test-trb-qemu
+C,en_US.UTF-8 | TEST_MAX_DURATION=9 AXL_UNIT_ZED=1 AXL_UNIT_ABC=1 TEST_SKIP_RATCHET=1 AXL_ONE_ZED=1 AXL_ONE_ABC=1 AXL_TEST_CACHE=1 AXL_PREP_ZED=1 AXL_PREP_ABC=1 TEST_APPS_ONLY=x AXL_IT_ZED=1 AXL_IT_ABC=1 AXL_IT_POOL=1 -- --print-ctest --logdir {W}/logs --only=test-trb-qemu
+C,en_US.UTF-8 | AXL_QEMU_TMPDIR={W}/a-long-qemu-temporary-base-directory-name-that-goes-on-and-on-and-on-past-the-limit -- --print-ctest --only=test-tra-qemu
+# -- %q: the locale decides --
+# LANG=C: a C locale and no other locale variable (Python would coerce it to
+# C.UTF-8); ENV-I: `env -i`, only the pin and the system's tools on PATH.
+LANG=C,ENV-I | -- --print-ctest --only=test-tra-qemu --logdir "{W}/a b/é ~x"
+LANG=C,ENV-I | -- --print-ctest --logdir {W}/logs --only=test-tra-qemu --timeout ٣
+LANG=C,ENV-I | -- --list --arch É
+LANG=C,ENV-I | -- --list
+LANG=C,ENV-I | AXL_WHICH_GATES={W}/wg-vague.sh -- --for=src/common.h,é.c --print-ctest --logdir {W}/é
+C,en_US.UTF-8 | -- --print-ctest --only=test-tra-qemu --logdir "{W}/a b/é ~x"
+C,en_US.UTF-8 | -- --print-ctest --only=test-tra-qemu --logdir "{W}/it's#[1]=$x"
+C,en_US.UTF-8 | -- --print-ctest --only=test-tra-qemu --logdir "~home"
+# -- refusals: arguments --
+C,en_US.UTF-8 !R6 | -- --bogus
+C,en_US.UTF-8 !R6 | -- --help
+C,en_US.UTF-8 !R6 | -- -h
+C,en_US.UTF-8 !R6 | -- some-name
+C,en_US.UTF-8 !R6 | -- --kind unit
+C,en_US.UTF-8 | -- --only=
+C,en_US.UTF-8 | -- --only '' --list
+C,en_US.UTF-8 | -- --list --only
+C,en_US.UTF-8 | -- --for=
+C,en_US.UTF-8 | -- --pool=
+C,en_US.UTF-8 | -- --for=a --for=b
+C,en_US.UTF-8 | -- --rerun-failed --rerun-failed
+C,en_US.UTF-8 | -- --only=x --for=y
+C,en_US.UTF-8 | -- --affected --rerun-failed
+C,en_US.UTF-8 | -- --affected --affected
+C,en_US.UTF-8 | -- --affected=
+C,en_US.UTF-8 | -- --pool --no-pool
+C,en_US.UTF-8 !R4 | -- --print-ctest --logdir {W}/logs --pool=off --no-pool
+C,en_US.UTF-8 | -- --ci --arch AARCH64
+C,en_US.UTF-8 !R2 | -- --arch --list
+C,en_US.UTF-8 | -- --arch bogus
+C,en_US.UTF-8 | -- --arch Aa64 --arch É
+C,en_US.UTF-8 !R2 | -- --timeout --list
+C,en_US.UTF-8 | -- --timeout 0
+C,en_US.UTF-8 | -- --print-ctest --logdir {W}/logs --only=test-tra-qemu --timeout ٣
+C,en_US.UTF-8 | -- --ci --timeout 900
+C,en_US.UTF-8 | -- --ci --only-local
+C,en_US.UTF-8 | -- --shard 0/2
+C,en_US.UTF-8 | -- --shard=0/2
+C,en_US.UTF-8 | -- --cache
+C,en_US.UTF-8 | -- --check-est
+# -- refusals: the selection --
+C,en_US.UTF-8 | -- --ci --list --only=test-trl-qemu
+C,en_US.UTF-8 | -- --only-local --list --only=test-tra-qemu,test-trb-qemu.sh
+C,en_US.UTF-8 | -- --print-ctest --only=integration.test-tra-qemu
+C,en_US.UTF-8 | -- --print-ctest --only=nope,test-tra-qemu,also-nope
+C,en_US.UTF-8 | -- --print-ctest --only=,
+C,en_US.UTF-8 | -- --list --only=pytest.nope.py::t[a,b]
+C,en_US.UTF-8 | -- --list --arch AARCH64 --only=test-trl-qemu
+# -- --for, through which-gates stand-ins --
+C,en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-noexec.sh -- --for=x.c --list
+C,en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-fail.sh -- --for=x.c --list
+C,en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-missing.sh -- --for=a/b.c,c.h --list
+C,en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-none.sh -- --for=x.c --list
+C,en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-vagueonly.sh -- --for=src/common.h --list
+C,en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-vague.sh -- --for=src/common.h,x.c --print-ctest --logdir {W}/logs
+C,en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-norun.sh -- --for=x.c --list
+C,en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-ok.sh -- --ci --for=x.c --list
+C,en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-ok.sh -- --for=a,,b, --print-ctest --logdir {W}/logs
+C,en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-unlisted.sh -- --for=x.c --list
+C,en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-unreg.sh -- --for=x.c --list
+# -- --affected, through selector stand-ins --
+C,en_US.UTF-8 | AXL_AFFECTED_TESTS={W}/aff-names.sh -- --affected --list
+C,en_US.UTF-8 | AXL_AFFECTED_TESTS={W}/aff-names.sh -- --affected=main --print-ctest --logdir {W}/logs
+C,en_US.UTF-8 | AXL_AFFECTED_TESTS={W}/aff-local.sh -- --ci --affected --list
+C,en_US.UTF-8 | AXL_AFFECTED_TESTS={W}/aff-localonly.sh -- --ci --affected --list
+C,en_US.UTF-8 | AXL_AFFECTED_TESTS={W}/aff-none.sh -- --affected=no-such-ref-xyz --list
+C,en_US.UTF-8 | AXL_AFFECTED_TESTS={W}/aff-none.sh -- --affected --print-ctest
+C,en_US.UTF-8 | AXL_AFFECTED_TESTS={W}/aff-bogus.sh -- --affected --list
+C,en_US.UTF-8 | AXL_AFFECTED_TESTS={W}/aff-rc3.sh -- --affected --list
+C,en_US.UTF-8 | AXL_AFFECTED_TESTS={W}/aff-unreg.sh -- --affected --list
+C,en_US.UTF-8 | AXL_AFFECTED_TESTS={W}/aff-names.sh -- --affected --arch AARCH64 --list

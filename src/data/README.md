@@ -1657,13 +1657,13 @@ JSON5 features the parser accepts:
 
 Every flag value goes through the same parser, so each of those features
 is gated individually: `AXL_JSON_ALLOW_COMMENTS` alone permits comments
-and nothing else. `test/unit/axl-test-data.c` proves it with an N×N
+and nothing else. `test/data/axl-test-data.c` proves it with an N×N
 rejection matrix — search `matrix:` — whose load-bearing half is the
 negative one, since a lexer that ignored the flag word entirely would
 pass every positive case.
 
 **`AXL_JSON_STRICT` is RFC 8259**, verified against all 316 embedded
-JSONTestSuite cases in `test/unit/axl-test-json-conformance.c`: every
+JSONTestSuite cases in `test/data/axl-test-json-conformance.c`: every
 `y_` accepted, every `n_` rejected. It rejects what the standard forbids
 and nothing more — a bare-primitive root and duplicate object keys are
 both accepted, because RFC 8259 permits them.
@@ -1888,7 +1888,10 @@ Streaming XML writer over an `AxlString` plus a pull-token reader
 over a byte buffer. Caller manages namespaces (qnames like
 `D:multistatus` are opaque to the writer; namespace declarations
 are normal attributes). Out of scope: DTD validation, XSD, RelaxNG,
-XPath, XSLT, XML signatures. UTF-8 only.
+XPath, XSLT, XML signatures. The reader is byte-transparent: it does not
+validate UTF-8, so a stray high byte passes through instead of failing
+the parse (names are ASCII; a UTF-8 byte order mark is skipped; UTF-16
+is refused).
 
 Header: `<axl/axl-xml.h>`
 
@@ -1907,10 +1910,17 @@ Two independent APIs:
   `AXL_XML_TOKEN_{START_ELEMENT, END_ELEMENT, TEXT, END_DOCUMENT}`
   per `axl_xml_reader_next` call. Attribute lookup via
   `axl_xml_reader_attr` while positioned at a `START_ELEMENT`.
+  Attributes are also enumerable in source order
+  (`axl_xml_reader_attr_count` / `axl_xml_reader_attr_at`).
   Entity decoding (5 named + `&#NNN;` / `&#xHH;`) into a
-  reader-owned scratch buffer reused per token. CDATA passes
-  through with `is_cdata` set. Comments, processing instructions,
-  and DOCTYPE declarations are skipped silently.
+  reader-owned scratch buffer reused per token; every token also
+  carries its undecoded source bytes in `raw`. CDATA passes
+  through with `is_cdata` set. The XML declaration, comments,
+  processing instructions and DOCTYPE declarations are skipped
+  silently unless `AXL_XML_REPORT_MARKUP` asks for them as tokens.
+- **Reformat** (`axl_xml_reformat`) — one call that re-emits a
+  document indented (or compact), byte-exact where it matters,
+  streaming to an `AxlStream`. See *Re-emitting a document* below.
 
 ### Writing XML
 
@@ -1985,9 +1995,105 @@ if (axl_xml_reader_error(r, &line, &col, &msg)) {
 axl_xml_reader_free(r);
 ```
 
-Token `name` / `text` pointers reference reader-owned storage and
-are invalidated on the next `axl_xml_reader_next` call. Copy out
-anything you need to keep.
+Two lifetimes. A TEXT token's decoded `text`, `ns_uri`, and an
+attribute's decoded `value` live in reader storage and are invalidated on
+the next `axl_xml_reader_next` call; copy out anything you need to keep.
+Everything else — element and attribute `name`, every `raw` slice, a
+markup token's `text` — points into YOUR input buffer and lives as long as
+it does.
+
+Text is delivered as authored apart from entity decoding: line ends are
+not normalized (CRLF arrives as CR LF), `]]>` outside a CDATA section is a
+parse error (`']]>' not allowed in text`, XML 1.0 section 2.4), and a
+whitespace-only run between elements arrives as its own TEXT token. Pass
+`AXL_XML_SKIP_BLANKS` to
+`axl_xml_reader_new_full` to drop the runs that are only layout — those in
+an element whose content is child elements and nothing else. A run that is
+data stays: an element's whole content (`<a> </a>`), or any run in mixed
+content (`<p>hi <b>x</b> <i/>!</p>`). That is libxml2's blank-node rule
+(`xmllint --noblanks`), made exact by looking ahead over the element once.
+
+### Re-emitting a document
+
+`axl_xml_reformat` pretty-prints (or, with `AXL_XML_DEFAULT`, strips) a
+whole document in one call:
+
+```c
+uint32_t    line, col;
+const char *msg;
+AxlStatus   rc = axl_xml_reformat(blob, blob_len, AXL_XML_INDENT(2),
+                                  axl_stdout, &line, &col, &msg);
+if (rc == AXL_INVALID && msg != NULL) {
+    axl_printerr("not XML at %u:%u: %s\n", line, col, msg);
+}
+```
+
+One element per line at the given indent; `<Value></Value>` becomes
+`<Value/>`; attributes keep source order; text, attribute values and
+markup are copied from the RAW source bytes, so `&amp;`, `&#xD;`, CRLFs
+inside text and CDATA survive exactly and nothing is escaped twice. The
+declaration, comments, PIs, the DOCTYPE and a leading BOM are kept; a
+mixed-content element is written inline so no layout lands inside its
+text; trailing NUL padding (a memory dump) is ignored. parse(input) and
+parse(output) give the same element, attribute and text sequence, modulo
+the layout whitespace. Malformed input writes NOTHING (the document is
+validated in a first pass) and returns `AXL_INVALID` with the 1-based line
+and byte column, so a caller can fall back to another printer cleanly.
+
+The reader does not check UTF-8, so a stray 0x80-0xFF byte (a string in a
+single-byte code page) is copied as it came -- and `axl_stdout`, which
+transcodes UTF-8 for the console, silently skips or misdecodes a byte that
+is not well-formed UTF-8. OR in `AXL_XML_REFORMAT_LATIN1_OUT` to write each
+such byte as the Latin-1 character of the same value (0xFF as U+00FF,
+encoded `C3 BF`), and a NUL inside the document as U+2400: the output is
+then always well-formed UTF-8, the console shows what a byte-per-character
+printer would, and well-formed UTF-8 and ASCII pass through untouched. It
+is for display: the mapped bytes no longer match the source, and an
+encoding declaration is copied as it was, so leave it off for a file
+another parser will read. The flag is the reformatter's; the reader and
+writer refuse it.
+
+Two more reformatter flags turn the defaults off. `AXL_XML_REFORMAT_KEEP_BLANKS`
+keeps whitespace-only text and writes every element inline, so the
+source's own layout is the only layout inside the root and the token
+sequence round-trips with nothing dropped (text either side of markup
+DROP_MARKUP removed comes back as one run). `AXL_XML_REFORMAT_DROP_MARKUP`
+leaves out the declaration, comments, PIs and the DOCTYPE (a BOM and CDATA
+stay); text either side of a dropped comment or PI is written adjacent, with the
+`>` escaped where the join would spell `]]>`.
+
+To refuse a document that is not well-formed UTF-8 instead of copying its
+stray bytes, OR in `AXL_XML_UTF8_STRICT` -- a reader flag that
+`axl_xml_reformat` also takes, with `AXL_JSON_UTF8_STRICT`'s value. The
+whole input is checked before the first token, so nothing is written, and
+the error names the first byte of the bad sequence and its kind
+(`ill-formed UTF-8: lone continuation byte`, `truncated sequence`,
+`overlong sequence`, `surrogate`, `above U+10FFFF`, `invalid byte`). It is
+an encoding check only: a NUL or another control character passes.
+
+It streams: output reaches the stream in ~4 KiB pieces, never as a second
+copy of the document. That works because the writer only ever appends to
+its `AxlString` and never reads it back — so any caller may drain and
+`axl_string_clear` the string between ANY two writer calls, and the pieces
+join to exactly the document an undrained writer builds.
+
+To build your own re-emitter, the primitives are public: `raw` on every
+token, `axl_xml_reader_attr_at` for attributes in order,
+`axl_xml_writer_start_elementn`, `axl_xml_writer_attribute_raw`,
+`axl_xml_writer_text_raw`, `axl_xml_writer_markup_raw`, and
+`axl_xml_writer_set_inline` for an element that must get no layout.
+
+Prior art: expat's default handler (raw source passthrough), libxml2's
+`xmlTextReader` `AttributeCount` / `MoveToAttributeNo` (enumeration by
+index), pugixml's `parse_ws_pcdata` / `parse_ws_pcdata_single` and
+xmllint's `--format` blank-node rule (which whitespace is layout).
+
+The writer's indent mode follows the same principle: once an open element
+(or an ancestor) has text, or is inline, it writes no line break — a break
+there would become part of the text. In the other direction, its escaping
+now writes TAB, LF and CR in attribute values and CR in text as character
+references, which is the only form a conforming parser does not normalize
+away.
 
 ### Entity decoding + safety
 
@@ -2002,7 +2108,10 @@ DOCTYPE declarations are tokenized and skipped, but the reader
 balances `[` and `]` brackets across the declaration so any
 internal entity definitions are NEVER processed. This closes the
 billion-laughs / external-entity attack classes without any
-content-side checks.
+content-side checks. Quoted literals and comments inside the declaration
+are stepped over whole, so a `>` or `]` in `SYSTEM "a>b"` cannot end it
+early. An entity the DOCTYPE declares is therefore a parse error where it
+is used.
 
 ### Well-formedness
 
@@ -2011,7 +2120,10 @@ Strict by construction:
 - Tag balance enforced (mismatched end tag → error).
 - Exactly one root element (content after root → error).
 - Non-whitespace content before / after the root → error.
-- Tag nesting capped at 64 levels in both writer and reader.
+- An XML declaration anywhere but first (after optional whitespace) →
+  error.
+- Tag nesting capped at 64 levels in both writer and reader. There is no
+  limit on a text run, an attribute value or the document size.
 
 ### Status code
 
@@ -2019,7 +2131,10 @@ X1 (writer) shipped 2026-05-10. X2 (reader) shipped 2026-05-10.
 WebDAV `axl_http_server_add_webdav`'s PROPFIND emit migrated to
 `AxlXmlWriter` in X3 the same day; class-2 verb bodies
 (PROPPATCH / LOCK / UNLOCK) become implementable via the reader
-when a consumer asks.
+when a consumer asks. Round-trip support (attribute enumeration, raw
+slices, `AXL_XML_SKIP_BLANKS`, `AXL_XML_REPORT_MARKUP`, the raw writer
+calls and `axl_xml_reformat`) added 2026-12-03 for re-emitting a BIOS
+setup database dumped from memory.
 
 ## AxlCache — TTL Cache
 

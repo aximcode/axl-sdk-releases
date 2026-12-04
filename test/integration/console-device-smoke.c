@@ -40,7 +40,7 @@
  * (A broken restore wedges on the first OutputString: this is exactly the
  * use-after-free the smoke caught, where uninstall freed our SimpleTextOut while
  * ConSplitter still held it -- fixed by DisconnectController-before-free.) This
- * is the console-device-restore-smoke.efi target; see test-console-device-qemu.sh.
+ * is the console-device-restore-smoke.efi target; see test_console_device.py.
  *
  * Wide variant: -DGRID_COLS/-DGRID_ROWS (default 80x25) + -DAUTO_ALT=true builds a
  * NON-80x25 take-over console (console-device-wide-smoke, 142x44) to exercise a

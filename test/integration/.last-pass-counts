@@ -9,7 +9,7 @@ AxlTestSmbus 39
 AxlTestTask 99
 AxlTestNet 770
 AxlTestIpmi 94
-AxlTestPlatform 760
+AxlTestPlatform 772
 AxlTestEvent 76
 AxlTestRuntime 114
 AxlTestXml 147

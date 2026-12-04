@@ -1,4 +1,8 @@
 #!/bin/bash
+# test-meta: arch=x64
+# (Stated, not defaulted: this file's fixture heredocs carry `# test-meta:`
+# lines of their own, and a whole-file reader would take the first of them
+# for this file's -- docs/AXL-Test-Runner-Port-Design.md §6 S3.)
 # test-select-characterise-selftest.sh -- CHARACTERISATION of
 # scripts/which-gates.sh and scripts/affected-tests.py: what they do TODAY
 # wherever no other test pins it (docs/AXL-Test-Runner-Port-Design.md §7 P0;
@@ -98,7 +102,7 @@ W="$WORK/wg"
 stub_wg_repo() {
     mkdir -p "$W/scripts" "$W/test/integration/lib" "$W/cmake" "$W/docs/sphinx" \
              "$W/src/loop" "$W/src/data" "$W/src/backend/native" "$W/src/util" \
-             "$W/include/uefi" "$W/include/axl" "$W/test/unit" "$W/test/pool" "$W/tools" \
+             "$W/include/uefi" "$W/include/axl" "$W/test/loop" "$W/test/pool" "$W/tools" \
              "$W/.github/workflows" "$W/test/cover"
     ln -s "$PROJECT_DIR/scripts/which-gates.sh" "$W/scripts/which-gates.sh"
     ln -s "$PROJECT_DIR/test/integration/lib/discover.sh" "$W/test/integration/lib/discover.sh"
@@ -122,13 +126,19 @@ stub_wg_repo
 export WG_EST_LOG="$WORK/est.log"
 for f in src/loop/axl-loop.c src/backend/native/axl-backend-native-event.c \
          src/backend/native/axl-backend-native.c src/backend/axl-backend.h \
-         include/uefi/axl-uefi-extra.h src/util/axl-time.c test/unit/axl-test-loop.c \
-         test/unit/axl-test.h src/data/axl-stub.c include/axl/axl-stub.h tools/stubtool.c \
+         include/uefi/axl-uefi-extra.h src/util/axl-time.c test/loop/axl-test-loop.c \
+         test/axl-test.h src/data/axl-stub.c include/axl/axl-stub.h tools/stubtool.c \
          test/integration/fixture.c test/integration/fixture.cpp test/integration/fixture.h \
          test/integration/test-foo.sh test/integration/lib/run-one.sh \
          test/integration/common-test.sh test/pool/classes.toml scripts/lint.sh \
          scripts/tool.sh VERSION CHANGELOG.md .github/workflows/ci.yml docs/notes.md \
-         scripts/common-thing.sh scripts/twelve-thing.sh; do
+         scripts/common-thing.sh scripts/twelve-thing.sh \
+         test/axltest/__init__.py test/axltest/meta.py \
+         test/axltest/runner/verify.py \
+         test/axltest/runner/select/gates.py scripts/axltest \
+         scripts/verify.sh scripts/which-gates-stub.sh scripts/affected-tests.py \
+         scripts/ctest-report.py test/integration/run-integration.sh; do
+    mkdir -p "$(dirname "$W/$f")"
     printf 'stub\n' > "$W/$f"
 done
 printf 'build/\n' > "$W/.gitignore"
@@ -151,7 +161,7 @@ for f in src/loop/axl-loop.c src/backend/native/axl-backend-native-event.c \
 "jobs=x64,aa64,lint,gates,imggates,qloop
 $UNCONF"
 done
-for f in include/uefi/axl-uefi-extra.h test/unit/axl-test-loop.c test/unit/axl-test.h; do
+for f in include/uefi/axl-uefi-extra.h test/loop/axl-test-loop.c test/axl-test.h; do
     check "qloop: $f routes the code jobs plus qloop (no listing: not a reach path)" \
         "$(wg --porcelain --files "$f")" "jobs=x64,aa64,lint,gates,imggates,qloop"
 done
@@ -344,11 +354,11 @@ for i in $(seq 1 13); do printf 'bash "$PROJECT_DIR/scripts/common-thing.sh"\n' 
 for i in $(seq 1 12); do printf 'bash "$PROJECT_DIR/scripts/twelve-thing.sh"\n' > "$W/test/cover/u$i.sh"; done
 check "13 naming tests: vague=, not cover= (the ceiling is > 12); a vague path asks no listing" \
     "$(wg --porcelain --files scripts/common-thing.sh)" \
-"jobs=
+"jobs=gates
 vague=scripts/common-thing.sh (13)"
 check "12 naming tests: every one is cover=" \
     "$(wg --porcelain --files scripts/twelve-thing.sh)" \
-"jobs=
+"jobs=gates
 $(for i in $(seq 1 12); do echo "cover=test/cover/u$i.sh"; done | LC_ALL=C sort)
 $UNCONF"
 check "the CANNOT ATTRIBUTE prose" \
@@ -370,7 +380,7 @@ rm -f "$W"/test/cover/*.sh
 
 # The prose's path list and the cover= lines are sort(1)'s order: the
 # caller's collation. Under en_US.UTF-8 a leading '.' is ignored.
-if locale -a 2>/dev/null | grep -qix 'en_US.utf8'; then
+if grep -qix 'en_US.utf8' <<< "$(locale -a 2>/dev/null)"; then   # not `| grep -q`: SIGPIPE under pipefail
     check "the file list's order is the caller's locale (en_US.UTF-8 ignores the dot)" \
         "$(LC_ALL=en_US.UTF-8 wg --files CHANGELOG.md .github/workflows/ci.yml | sed -n '3,4p')" \
 "    CHANGELOG.md
@@ -384,9 +394,7 @@ out=$(wg --bogus); rc=$?
 check "an unknown option: exit 2, named" "$out rc=$rc" "which-gates: unknown option --bogus rc=2"
 out=$(wg --help); rc=$?
 check "--help prints the header comment, # stripped, exit 0 (head)" "$(head -n 3 <<< "$out") rc=$rc" \
-"axl-desc: print which gates a change actually needs (advisory; runs nothing)
-
-which-gates.sh — read a diff, print the gate to run. PRINTS, NEVER RUNS. rc=0"
+"$(awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; if (++n == 3) exit }' "$PROJECT_DIR/scripts/which-gates.sh") rc=0"
 check "--help: as many lines as the header comment" "$(wc -l <<< "$out")" \
     "$(awk 'NR>1 && /^#/ { n++; next } NR>1 { exit } END { print n }' "$PROJECT_DIR/scripts/which-gates.sh")"
 check "positional refs are IGNORED under --files (an unresolvable one is not refused)" \
@@ -408,14 +416,19 @@ check "control: the real registration gives no warning" \
 
 echo "=== which-gates: change-set handling -- renames, deletions, additions ==="
 gitc "$W" reset -q --hard "$WBASE"
-# §6 S5: current behaviour; P6 fixes it. git's rename detection folds a
-# rename to its NEW path, so a gate-routed file moved away routes nothing.
+# §6 S5 (fixed): --no-renames, as affected-tests reads the change: a rename
+# is its old path deleted and its new one added, so a gate-routed file moved
+# away still routes its gate.
 gitc "$W" mv scripts/lint.sh docs/lint-moved.sh
-check "S5: a staged rename lists only the new path" "$(wg | sed -n '1,3p')" \
-"which-gates — 1 file(s) changed
+check "S5: a staged rename lists the old path and the new" "$(wg | sed -n '1,4p')" \
+"which-gates — 2 file(s) changed
 
-    docs/lint-moved.sh"
-check "S5: ...so the lint gate the old path routed is not run" "$(wg --porcelain)" "jobs="
+    docs/lint-moved.sh
+    scripts/lint.sh"
+check "S5: ...so the lint gate the old path routed is run" "$(wg --porcelain)" "jobs=lint,gates"
+gitc "$W" commit -q -m moved
+check "S5: ...between two commits too" "$(wg --porcelain HEAD~1 HEAD)" "jobs=lint,gates"
+check "S5: ...and against one" "$(wg --porcelain HEAD~1)" "jobs=lint,gates"
 gitc "$W" reset -q --hard "$WBASE"
 gitc "$W" rm -q scripts/lint.sh
 check "a deletion is listed, and routes by its path" "$(wg --porcelain)" "jobs=lint,gates"
@@ -424,23 +437,72 @@ printf 'new\n' > "$W/scripts/check-new.py"; gitc "$W" add scripts/check-new.py
 check "a staged addition routes by its path" "$(wg --porcelain)" "jobs=lint,gates"
 gitc "$W" reset -q --hard "$WBASE"
 
-echo "=== which-gates: test infrastructure routes no job (§6 S1, S2) ==="
-# §6 S1: current behaviour; P6 fixes it. A fixture source routes NO job --
-# not even lint, which lints test/integration/*.c.
+echo "=== which-gates: test infrastructure routes no job (§6 S1); the gates that read it (§6 S2) ==="
+# §6 S1 (fixed): a fixture source routes lint, which lints
+# test/integration/*.c (and the gates lint routes with it); its image is
+# judged by bytes, so it is not harness.
 for f in test/integration/fixture.c test/integration/fixture.cpp test/integration/fixture.h; do
-    check "S1: $f routes no job" "$(wg --porcelain --files "$f")" "jobs="
+    check "S1: $f routes lint" "$(wg --porcelain --files "$f")" "jobs=lint,gates"
 done
-# §6 S2: current behaviour; P6 fixes it. The gates that READ test scripts
-# (check-test-meta, -inputs, -exit-trap, -pipefail-sigpipe, -test-est) are
-# not routed for them. Against the REAL gate registration.
+# §6 S2 (fixed): the gates that READ test scripts (check-test-meta, -inputs,
+# -exit-trap, -pipefail-sigpipe, -test-est; check-size-gate-paths, an
+# artifact gate, reads their size-gate-paths=) run for them. Against the
+# REAL gate registration.
 for f in test/integration/test-foo.sh test/integration/lib/run-one.sh \
          test/integration/common-test.sh test/pool/classes.toml; do
-    check "S2: $f routes no gate" "$(wg --porcelain --files "$f")" "jobs="
+    check "S2: $f routes the gates" "$(wg --porcelain --files "$f")" "jobs=gates,imggates"
 done
+# §6 S2, extended: the RUNNER -- axltest.runner, the package __init__ every
+# import of it runs, the test-meta parser it reads, and the shims that exec
+# it -- runs every job verify runs, so a change to it routes every job: it
+# moved out of scripts/ in the port and must not lose the routing a harness
+# change has (it once routed nothing: `jobs=`, and verify --affected ran no
+# lint, gate or qloop for a runner change).
+for f in test/axltest/runner/verify.py \
+         test/axltest/runner/select/gates.py \
+         test/axltest/__init__.py test/axltest/meta.py; do
+    check "S2: the runner's $f routes every job" "$(wg --porcelain --files "$f")" \
+"jobs=x64,aa64,lint,gates,imggates,qloop,docs
+$UNCONF"
+done
+for f in scripts/axltest scripts/verify.sh scripts/which-gates.sh scripts/affected-tests.py scripts/ctest-report.py \
+         test/integration/run-integration.sh; do
+    check "S2: the runner's shim $f routes every job" "$(wg --porcelain --files "$f")" \
+        "jobs=x64,aa64,lint,gates,imggates,qloop,docs"
+done
+# ...and the selector's own readers (the review's M1): they decide what is
+# selected as the runner does.
+for f in scripts/test-images.py scripts/image-manifest.py test/integration/lib/test-cache.sh \
+         test/integration/lib/build-products.sh scripts/axl_cache_keys.py scripts/axl_test_inputs.py; do
+    check "S2: the selector's reader $f routes every job" \
+        "$(wg --porcelain --files "$f" | grep '^jobs=')" "jobs=x64,aa64,lint,gates,imggates,qloop,docs"
+done
+check "S2 control: a scripts/ shell file that is no shim of the runner is not routed as one" \
+    "$(wg --porcelain --files scripts/which-gates-stub.sh)" "jobs=gates"
+# EVERY shell file routes the gates job (Mike, 2026-12-01): check-exit-trap
+# and check-pipefail-sigpipe read every tracked file that is shell -- named
+# *.sh, or with a #! line that runs bash or sh (axl_shell_lex.is_shell, the
+# gates' own predicate, asked). And every .py: check-py-shebang reads every
+# tracked .py.
+printf '#!/bin/bash\necho\n' > "$W/scripts/extless-tool"
+printf 'not shell\n' > "$W/scripts/data-file"
+printf 'print(1)\n' > "$W/docs/helper.py"
+for f in scripts/tool.sh scripts/extless-tool docs/helper.py; do
+    check "every shell or Python file routes the gates job: $f" \
+        "$(wg --porcelain --files "$f" | grep '^jobs=')" "jobs=gates"
+done
+check "control: a file that is neither routes nothing" \
+    "$(wg --porcelain --files scripts/data-file | grep '^jobs=')" "jobs="
+rm -f "$W/scripts/extless-tool" "$W/scripts/data-file" "$W/docs/helper.py"
 
 echo "=== which-gates: the tree listing -- its unlisted= reasons (§6 S4) ==="
 mkdir -p "$W/build/x64-debug" "$W/build/aa64-debug"
 : > "$W/build/x64-debug/CTestTestfile.cmake"; : > "$W/build/aa64-debug/CTestTestfile.cmake"
+# Each tree names the ctest that configured it (the `tree` fake): the one a
+# listing runs (§6 S4), never the PATH's.
+for t in x64 aa64; do
+    printf 'CMAKE_CTEST_COMMAND:INTERNAL=%s\n' "$TREECT/ctest" > "$W/build/$t-debug/CMakeCache.txt"
+done
 listing "$WORK/wg-listing.json" "integration.test-a|integration" \
     "pytest.tools/test_t.py::test_cat|pytest,case,tool:stubtool" "pytest.unavailable|pytest"
 : > "$FAKE_CT_LOG"
@@ -452,14 +514,19 @@ ctest=X64:pytest.tools/test_t.py::test_cat
 ctest=X64:pytest.unavailable
 ctest=AARCH64:pytest.tools/test_t.py::test_cat
 ctest=AARCH64:pytest.unavailable"
-# §6 S4: current behaviour; P6 fixes it. The PATH's ctest (not the tree's),
-# the pool off, the stub dirs stripped, its own JUnit file.
-check "S4: which-gates lists with the PATH ctest, AXL_IT_POOL=off, three variables stripped" \
+# §6 S4 (fixed): ONE lister -- the TREE's ctest (its CMakeCache.txt's, not
+# the PATH's), the pool off, the stub dirs stripped; its own JUnit file.
+check "S4: which-gates lists with the tree's ctest, AXL_IT_POOL=off, three variables stripped" \
     "$(cat "$FAKE_CT_LOG")" \
-"path: --test-dir build/x64-debug -N --show-only=json-v1 --output-junit <junit> | AXL_IT_POOL=off AXL_IT_DIR=<unset> AXL_PYTEST_DIR=<unset> RUN_PROJECT_DIR=<unset>
-path: --test-dir build/aa64-debug -N --show-only=json-v1 --output-junit <junit> | AXL_IT_POOL=off AXL_IT_DIR=<unset> AXL_PYTEST_DIR=<unset> RUN_PROJECT_DIR=<unset>"
+"tree: --test-dir build/x64-debug -N --show-only=json-v1 --output-junit <junit> | AXL_IT_POOL=off AXL_IT_DIR=<unset> AXL_PYTEST_DIR=<unset> RUN_PROJECT_DIR=<unset>
+tree: --test-dir build/aa64-debug -N --show-only=json-v1 --output-junit <junit> | AXL_IT_POOL=off AXL_IT_DIR=<unset> AXL_PYTEST_DIR=<unset> RUN_PROJECT_DIR=<unset>"
+mv "$W/build/aa64-debug/CMakeCache.txt" "$WORK/aa64-cache.keep"
+check "S4: a tree whose CMakeCache.txt names no ctest is unlisted, said" \
+    "$(FAKE_CT_JSON="$WORK/wg-listing.json" wg --porcelain --files tools/stubtool.c | grep '^unlisted=')" \
+    "unlisted=AARCH64 (build/aa64-debug names no ctest: its CMakeCache.txt has no CMAKE_CTEST_COMMAND)"
+mv "$WORK/aa64-cache.keep" "$W/build/aa64-debug/CMakeCache.txt"
 check "control: a path no pytest test reaches names no pytest.unavailable" \
-    "$(FAKE_CT_JSON="$WORK/wg-listing.json" wg --porcelain --files test/unit/axl-test.h)" \
+    "$(FAKE_CT_JSON="$WORK/wg-listing.json" wg --porcelain --files test/axl-test.h)" \
     "jobs=x64,aa64,lint,gates,imggates,qloop"
 out=$(FAKE_CT_RC=7 wg --porcelain --files tools/stubtool.c)
 check "unlisted=: ctest -N failed, its exit named" "$out" \
@@ -496,13 +563,13 @@ rm -rf "$W/build"
 # affected-tests.py
 # =============================================================================
 R="$WORK/repo"; I="$R/test/integration"; T="$WORK/tree"
-mkdir -p "$I/lib" "$I/fixtures" "$I/data" "$R/scripts" "$R/src" "$R/test/pool" "$R/test/unit" \
-         "$R/test/fuzz" "$R/deps/lib" "$R/sdk/examples" "$I/py/axltest" "$I/py/tools" "$T/tools"
+mkdir -p "$I/lib" "$I/fixtures" "$I/data" "$R/scripts" "$R/src" "$R/test/pool" "$R/test/mem" \
+         "$R/test/fuzz" "$R/deps/lib" "$R/sdk/examples" "$R/test/axltest" "$R/test/tools" "$T/tools"
 printf 'build/\n' > "$R/.gitignore"
 printf 'echo qemu\n' > "$R/scripts/run-qemu.sh"
 printf '# keep\n' > "$R/test/pool/classes.toml"
 printf 'int a(void){return 0;}\n' > "$R/src/a.c"
-printf 'int u;\n' > "$R/test/unit/u.c"
+printf 'int u;\n' > "$R/test/mem/axl-test-u.c"
 printf 'int f;\n' > "$R/test/fuzz/f.c"
 printf '# deps\n' > "$R/deps/lib/CMakeLists.txt"
 printf '# example\n' > "$R/sdk/examples/CMakeLists.txt"
@@ -512,7 +579,7 @@ printf 'int fx;\n' > "$I/fixture.c"; printf 'int fxx;\n' > "$I/fixture.cpp"; pri
 printf '{a: 1}\n' > "$I/fixtures/f.json5"; printf '{d: 1}\n' > "$I/data/d.json5"
 printf '# unit runner\n' > "$I/test-axl.sh"
 printf '# test-meta: arch=x64 needs= est=1 local-only=0\ntest_add_efi "$TEST_BUILD_DIR/AxlTestNet.efi"\n' > "$I/test-net.sh"
-printf '# test-meta: arch=x64 needs= est=1 local-only=0\ntest_use_nsh\n' > "$I/test-nsh.sh"
+printf '# test-meta: arch=x64 needs= est=1 local-only=0\ntest_use_nsh\ncc "$SCRIPT_DIR/fixture.cpp"\n' > "$I/test-nsh.sh"
 printf 'echo hi\n' > "$I/test-nsh.nsh"
 printf '# test-meta: arch=none needs= est=1 local-only=0\n"$PROJECT_DIR/scripts/install.sh" --prefix x\n' > "$I/test-sdk.sh"
 # S3: a ghost guest= in a heredoc (fixture text) -- the header has none.
@@ -526,8 +593,10 @@ EOF
 # has an observed record.
 printf '# test-meta: needs= est=1 local-only=0\necho noarch\n' > "$I/test-noarch.sh"
 printf '# test-meta: arch=x64 needs= est=1 local-only=0\necho witharch\n' > "$I/test-witharch.sh"
-printf '# plugin\n' > "$I/py/axltest/stubmod.py"
-printf 'def test_t(): pass\n' > "$I/py/tools/test_t.py"
+printf '# plugin\n' > "$R/test/axltest/stubmod.py"
+printf '# meta\n' > "$R/test/axltest/meta.py"
+mkdir -p "$R/test/axltest/runner"; printf '# runner\n' > "$R/test/axltest/runner/r.py"
+printf 'def test_t(): pass\n' > "$R/test/tools/test_t.py"
 gitc "$R" init -q && gitc "$R" add -A && gitc "$R" commit -q -m base
 base=$(gitc "$R" rev-parse HEAD)
 btree=$(gitc "$R" rev-parse 'HEAD^{tree}')
@@ -576,6 +645,8 @@ printf 'net-2' > "$T/AxlTestNet.efi"
 check "a unit's image changed: unit.<App> AND its unit-mp.<App> when listed" "$(selc -v)" \
 "integration.test-net
   because image: AxlTestNet.efi
+integration.test-noarch
+  because unknown (no observed run of this script): images changed
 integration.test-witharch
   because unknown (no observed run of this script): images changed
 unit-mp.AxlTestNet
@@ -587,18 +658,52 @@ printf 'data-2' > "$T/AxlTestData.efi"
 check "control: a unit with no unit-mp.<App> registered gets none" \
     "$(selc | grep '^unit')" "unit.AxlTestData"
 printf 'data-1' > "$T/AxlTestData.efi"
-printf '# edited\n' >> "$I/py/tools/test_t.py"
+printf '# edited\n' >> "$R/test/tools/test_t.py"
 check "a pytest test file changed: pytest.unavailable, said so, and the file's bundle" "$(selc -v)" \
 "pytest.tools/test_t.py
-  because input: test/integration/py/tools/test_t.py
+  because input: test/tools/test_t.py
 pytest.unavailable
   because a pytest test file changed"
 reset_repo
-printf '# edited\n' >> "$I/py/axltest/stubmod.py"
+# A pytest case that reads the staged SDK (sdk(): CTest label sdk) is selected
+# by what can break installing or consuming the SDK, as an @sdk bash test is
+# -- a packaging edit changes no image, so no record could select it.
+L3="$WORK/at-listing-sdk.json"
+listing "$L3" "integration.prep|prep" "integration.test-sdk|integration" \
+    "pytest.tools/test_t.py|integration,pytest,bundle" \
+    "pytest.tools/test_t.py::test_sdk|pytest,case,sdk" \
+    "pytest.tools/test_t.py::test_plain|pytest,case" "pytest.unavailable|pytest"
+mkdir -p "$R/packaging"; printf 'x\n' > "$R/packaging/p.txt"
+check "an SDK-side change selects a pytest case labelled sdk ('sdk:')" \
+    "$(selc -v --listing "$L3" | grep -A1 '^pytest\.tools')" \
+"pytest.tools/test_t.py::test_sdk
+  because sdk: packaging/p.txt"
+reset_repo
+# A pytest file that names a checkout file literally (a source it compiles at
+# test time with the staged SDK) is selected when that file changes, as a bash
+# test that names one is: the file, bundled, since its text cannot say which
+# node reads it. A file it does not name selects nothing.
+printf 'SRC = "test/integration/fixture.cpp"\n' >> "$R/test/tools/test_t.py"
+gitc "$R" commit -qam names
+python3 "$IM" snapshot --tree "$T" --out "$T/.image-manifests/$(gitc "$R" rev-parse 'HEAD^{tree}').txt"
+printf '/* edited */\n' >> "$I/fixture.cpp"
+check "a checkout file a pytest file names literally selects that file ('input:')" \
+    "$(selc -v --base HEAD | grep -A1 '^pytest\.tools')" \
+"pytest.tools/test_t.py
+  because input: test/integration/fixture.cpp"
+reset_repo
+gitc "$R" commit -qam names --allow-empty
+printf 'SRC = "test/integration/fixture.cpp"\n' >> "$R/test/tools/test_t.py"; gitc "$R" commit -qam names
+python3 "$IM" snapshot --tree "$T" --out "$T/.image-manifests/$(gitc "$R" rev-parse 'HEAD^{tree}').txt"
+printf '/* edited */\n' >> "$I/fixture.c"
+check "control: a checkout file it does not name selects it not" \
+    "$(selc -v --base HEAD | grep -A1 '^pytest\.tools')" ""
+reset_repo
+printf '# edited\n' >> "$R/test/axltest/stubmod.py"
 check "the pytest framework changed: pytest.unavailable with the framework's reason" \
     "$(selc -v | grep -A1 '^pytest.unavailable')" \
 "pytest.unavailable
-  because pytest framework: test/integration/py/axltest/stubmod.py"
+  because pytest framework: test/axltest/stubmod.py"
 reset_repo
 printf 'echo q2\n' > "$R/scripts/run-qemu.sh"
 check "a harness change: pytest.unavailable with the harness reason" \
@@ -635,7 +740,7 @@ check "an untracked addition under src/: the file set changed" "$(sel -v)" \
 "test test-sdk.sh
   because sdk: src/b.c"
 reset_repo
-for f in test/unit/u.c test/fuzz/f.c; do
+for f in test/mem/axl-test-u.c test/fuzz/f.c; do
     gitc "$R" rm -q "$f"
     check "a DELETED $f: under test/, so harness -- everything" "$(sel -v)" "$(everything "$f")"
     reset_repo
@@ -648,46 +753,118 @@ for f in test/integration/fixtures/f.json5 test/integration/data/d.json5 \
     check "$f edited: harness -- everything" "$(sel -v)" "$(everything "$f")"
     reset_repo
 done
-# §6 S1: current behaviour; P6 fixes it. A fixture SOURCE at the top of
-# test/integration is harness by the cache's glob, though its image is judged
-# by bytes.
-for f in test/integration/fixture.c test/integration/fixture.cpp test/integration/fixture.h; do
+# §6 S1 (fixed): a fixture SOURCE at the top of test/integration is not
+# harness: the image built from it is judged by its bytes, and a test that
+# compiles it itself names it (an input). Edited, with no image changed and
+# no test naming it, it reaches nothing.
+for f in test/integration/fixture.c test/integration/fixture.h; do
     printf '/* edited */\n' >> "$R/$f"
-    check "S1: $f edited: harness -- everything" "$(sel -v)" "$(everything "$f")"
+    check "S1: $f edited: not harness -- nothing reached" "$(sel -v)" ""
     reset_repo
 done
-# §6 S8: current behaviour; P6 fixes it. The companion-.nsh rule
-# (`input: test/integration/<stem>.nsh`) can never fire: the .nsh is harness.
-printf 'echo bye\n' > "$I/test-nsh.nsh"
-check "S8: a test's companion .nsh: 'harness:', never 'input:'" \
-    "$(sel -v | grep -A1 '^test test-nsh.sh')" \
+# ...and one a test compiles through its own directory ($SCRIPT_DIR/x, the
+# tree's usual spelling) selects that test alone.
+printf '/* edited */\n' >> "$I/fixture.cpp"
+check "S1: a fixture a test compiles as \$SCRIPT_DIR/fixture.cpp selects that test" "$(sel -v)" \
 "test test-nsh.sh
-  because harness: test/integration/test-nsh.nsh"
+  because input: test/integration/fixture.cpp"
+reset_repo
+# ...but a test that names it literally is selected by it.
+printf '/* edited */\n' >> "$I/fixture.c"
+printf 'cc "$PROJECT_DIR/test/integration/fixture.c"\n' >> "$I/test-witharch.sh"
+check "S1: a fixture a test names literally selects that test ('input:')" "$(sel -v)" \
+"test test-witharch.sh
+  because input: test/integration/fixture.c"
+reset_repo
+# The runner is harness (the cache's rule: scripts/ shims run it), and so is
+# the test-meta parser it and scripts/test-images.py read (§6 S3) -- edited,
+# or DELETED (a deleted path is read off its name: the tree no longer has it).
+printf '# edited\n' >> "$R/test/axltest/meta.py"
+check "test/axltest/meta.py edited: harness -- everything" "$(sel -v)" \
+    "$(everything test/axltest/meta.py)"
+reset_repo
+gitc "$R" rm -q test/axltest/runner/r.py
+check "a DELETED runner file: harness -- everything" "$(sel -v)" \
+    "$(everything test/axltest/runner/r.py)"
+reset_repo
+gitc "$R" rm -q test/axltest/stubmod.py
+check "control: a DELETED framework file is the framework's, not harness" \
+    "$(selc -v | grep -A1 '^pytest.unavailable')" \
+"pytest.unavailable
+  because pytest framework: test/axltest/stubmod.py"
+reset_repo
+# A DELETED fixture source or companion .nsh is judged as an edit to it is
+# (review M2): the tests that name it, or its own test -- not everything.
+gitc "$R" rm -q test/integration/fixture.cpp
+check "a DELETED fixture a test compiles: that test ('input:')" "$(sel -v)" \
+"test test-nsh.sh
+  because input: test/integration/fixture.cpp"
+reset_repo
+gitc "$R" rm -q test/integration/fixture.c
+check "a DELETED fixture no test names: nothing" "$(sel -v)" ""
+reset_repo
+gitc "$R" rm -q test/integration/test-nsh.nsh
+check "a DELETED companion .nsh: its test ('input:')" "$(sel -v)" \
+"test test-nsh.sh
+  because input: test/integration/test-nsh.nsh"
+reset_repo
+# ...and so is a DELETED test script (a bash test converted to pytest): an
+# edit to one is that test's, never harness, so its deletion reaches only a
+# test that names it. Its tree no longer registers it (L2).
+L2="$WORK/at-listing-nowitharch.json"
+listing "$L2" "integration.prep|prep" \
+    "integration.test-net|integration" "integration.test-nsh|integration" \
+    "integration.test-sdk|integration" "integration.test-ghost|integration" \
+    "integration.test-noarch|integration" \
+    "unit.AxlTestNet|unit" "unit-mp.AxlTestNet|unit" "unit.AxlTestData|unit" \
+    "pytest.tools/test_t.py|integration,pytest,bundle" "pytest.unavailable|pytest"
+gitc "$R" rm -q test/integration/test-witharch.sh
+check "a DELETED test script no test names: nothing" "$(sel -v --listing "$L2")" ""
+reset_repo
+# The reader must be in the base: an edit to it would select it for itself.
+printf 'grep -q x "$PROJECT_DIR/test/integration/test-witharch.sh"\n' >> "$I/test-noarch.sh"
+gitc "$R" commit -qam reader
+python3 "$IM" snapshot --tree "$T" --out "$T/.image-manifests/$(gitc "$R" rev-parse 'HEAD^{tree}').txt"
+gitc "$R" rm -q test/integration/test-witharch.sh
+check "a DELETED test script another test reads: that test ('input:')" \
+    "$(sel -v --listing "$L2" --base HEAD)" \
+"test test-noarch.sh
+  because input: test/integration/test-witharch.sh"
+reset_repo
+# §6 S8 (fixed): a test's companion .nsh is its own input, not harness --
+# it selects that test alone.
+printf 'echo bye\n' > "$I/test-nsh.nsh"
+check "S8: a test's companion .nsh: 'input:', that test alone" "$(sel -v)" \
+"test test-nsh.sh
+  because input: test/integration/test-nsh.nsh"
 reset_repo
 
-echo "=== affected-tests: the two test-meta parsers (§6 S3) ==="
-# §6 S3: current behaviour; P6 fixes it. test-images.py reads EVERY
-# `# test-meta:` line in the file (a heredoc's too); discover.sh only the
-# header block.
+echo "=== affected-tests: ONE test-meta parser (§6 S3) ==="
+# §6 S3 (fixed): the selector reads a test's header the way discovery does
+# (axltest.meta: the header block only, a missing arch= is x64), where
+# test-images.py once read EVERY `# test-meta:` line in the file -- a
+# heredoc's too -- and runs_on took a missing arch= for 'both'.
 printf 'agent-2' > "$T/tools/agent.efi"
-check "S3: a heredoc's ghost guest= makes the test depend on the agent" "$(sel -v)" \
-"test test-ghost.sh
-  because image: tools/agent.efi
+check "S3: a heredoc's ghost guest= is no guest: the agent does not select the test" "$(sel -v)" \
+"test test-noarch.sh
+  because unknown (no observed run of this script): images changed
 test test-witharch.sh
   because unknown (no observed run of this script): images changed"
 printf 'agent-1' > "$T/tools/agent.efi"
-check "S3: ...where discovery's header parser reads no guest= at all" \
+check "S3: ...as discovery's header parser reads no guest= at all" \
     "$(bash -c 'source "$1"; test_meta_field "$2" guest' _ \
         "$PROJECT_DIR/test/integration/lib/discover.sh" "$I/test-ghost.sh")" ""
 check "S3: a missing arch= is x64 to discovery" \
     "$(bash -c 'source "$1"; test_meta_field "$2" arch' _ \
         "$PROJECT_DIR/test/integration/lib/discover.sh" "$I/test-noarch.sh")" "x64"
-check "S3: ...and 'both' to affected-tests' runs_on (an X64 test runs on AARCH64)" \
+check "S3: ...and x64 to affected-tests' runs_on (it does not run on AARCH64)" \
     "$(python3 "$PROJECT_DIR/test/integration/lib/runs-on-probe.py" \
-        "$PROJECT_DIR/scripts/affected-tests.py" "$I/test-noarch.sh" AARCH64)" "True"
-# ...and the map treats the same missing arch= as "no arch": never unknown
-# (?), where arch=x64 with no record is -- see the unit-mp case above, which
-# selected test-witharch and not test-noarch.
+        "$PROJECT_DIR/scripts/affected-tests.py" "$I/test-noarch.sh" AARCH64)" "False"
+check "S3 control: ...and runs on X64" \
+    "$(python3 "$PROJECT_DIR/test/integration/lib/runs-on-probe.py" \
+        "$PROJECT_DIR/scripts/affected-tests.py" "$I/test-noarch.sh" X64)" "True"
+# ...and the map reads the same missing arch= as x64: unknown (?) with no
+# record, as arch=x64 is -- the unit-mp case above selects both.
 
 echo "=== affected-tests: --arch AARCH64 reads the AARCH64 records ==="
 printf 'net-2' > "$T/AxlTestNet.efi"
@@ -712,23 +889,62 @@ check "X64: the same image, absent from its X64 record, does not" \
 printf 'data-1' > "$T/AxlTestData.efi"
 
 echo "=== affected-tests: exit codes outside the happy path (§6 S6, S7) ==="
-# §6 S6: current behaviour; P6 fixes it. A harness change needs no images,
-# but the manifest check comes first.
+# §6 S6 (fixed): a harness change selects everything, and "everything"
+# needs no image -- so no base manifest is no refusal there.
 mv "$T/.image-manifests/$btree.txt" "$WORK/manifest.keep"
 printf 'echo q3\n' > "$R/scripts/run-qemu.sh"
+out=$(sel -v); rc=$?
+check "S6: a harness change with no base manifest: everything, exit 0" "$out
+rc=$rc" "$(everything scripts/run-qemu.sh)
+rc=0"
+out=$(selc); rc=$?
+check "S6: ...in the ctest format too, the pytest tests with it" "$out rc=$rc" \
+"integration.test-ghost
+integration.test-net
+integration.test-noarch
+integration.test-nsh
+integration.test-sdk
+integration.test-witharch
+pytest.tools/test_t.py
+pytest.unavailable
+unit-mp.AxlTestNet
+unit.AxlTestData
+unit.AxlTestNet rc=0"
+reset_repo
+printf '/* edited */\n' >> "$R/src/a.c"
 out=$(sel); rc=$?
-check "S6: a harness change with no base manifest is exit 3, not everything" "$out rc=$rc" \
+check "S6 control: a change that needs the images, with no base manifest, is still exit 3" \
+    "$out rc=$rc" \
     "affected-tests: no image manifest for $base's content ($btree) -- build that content once to record it rc=3"
 mv "$WORK/manifest.keep" "$T/.image-manifests/$btree.txt"
 reset_repo
-# §6 S7: current behaviour; P6 fixes it. An OSError test-images does not
-# catch (its own main does; affected-tests does not): a traceback, exit 1.
+# §6 S7 (fixed): an OSError test-images did not catch was a traceback and
+# exit 1, outside the documented codes. Now exit 2 (could not judge), said.
 mkdir -p "$I/.test-cache/test-net.sh@X64.inputs"
+printf 'net-2' > "$T/AxlTestNet.efi"
 sel > "$WORK/s7.txt"; rc=$?
-check "S7: an unreadable cache-inputs record: exit 1, a Python traceback" \
-    "$(head -n 1 "$WORK/s7.txt") | $(tail -n 1 "$WORK/s7.txt") rc=$rc" \
-    "Traceback (most recent call last): | IsADirectoryError: [Errno 21] Is a directory: '$I/.test-cache/test-net.sh@X64.inputs' rc=1"
+check "S7: an unreadable cache-inputs record: exit 2, said" "$(cat "$WORK/s7.txt") rc=$rc" \
+    "affected-tests: cannot read $I/.test-cache/test-net.sh@X64.inputs: Is a directory rc=2"
+printf 'net-1' > "$T/AxlTestNet.efi"
 rm -rf "$I/.test-cache"
+
+# ...and a file that is not UTF-8 text (the review's M4): a UnicodeDecodeError
+# was a traceback.
+printf '{"kind": "\377"}\n' > "$WORK/notutf8.json"
+out=$(python3 "$AT" --no-build --tree "$T" --root "$R" --observed "$O" --listing "$WORK/notutf8.json" \
+      --arch X64 --base "$base" 2>&1); rc=$?
+check "S7: a listing that is not UTF-8 text: exit 2, said" "$out rc=$rc" \
+    "affected-tests: the listing $WORK/notutf8.json: cannot read: not UTF-8 text rc=2"
+
+# ...and one a reader meets mid-selection (a pytest node's record): said too.
+listing "$WORK/node-listing.json" "pytest.tools/test_t.py::test_t|pytest,case"
+mkdir -p "$O/pytest"; printf '# script x\n\377\n' > "$O/pytest/pytest.tools.test_t.py::test_t@X64.txt"
+printf 'net-2' > "$T/AxlTestNet.efi"
+out=$(python3 "$AT" --no-build --tree "$T" --root "$R" --observed "$O" --listing "$WORK/node-listing.json" \
+      --arch X64 --base "$base" --format=ctest 2>&1); rc=$?
+check "S7: a record that is not UTF-8 text: exit 2, said" "$out rc=$rc" \
+    "affected-tests: a file it read is not UTF-8 text (invalid start byte) rc=2"
+printf 'net-1' > "$T/AxlTestNet.efi"; rm -rf "$O/pytest"
 
 echo "=== affected-tests: its tree lister (§6 S4) ==="
 # The listing from the tree's ctest (CMakeCache.txt's CMAKE_CTEST_COMMAND),
@@ -749,12 +965,12 @@ check "a listing that fails: exit 2, its exit and stderr named" "$out rc=$rc" \
 out=$(FAKE_CT_JSON="$L" AXL_IT_POOL=auto AXL_IT_DIR=/stub/it AXL_PYTEST_DIR=/stub/py \
       RUN_PROJECT_DIR=/stub/run PATH="$FAKEBIN:$PATH" selt); rc=$?
 check "the tree's listing judged: nothing changed, nothing selected" "$out rc=$rc" " rc=0"
-# §6 S4: current behaviour; P6 fixes it. The tree's ctest (not PATH's), the
-# pool NOT turned off, two variables stripped (RUN_PROJECT_DIR kept), no
-# JUnit of its own.
-check "S4: affected-tests lists with the tree's ctest, AXL_IT_POOL inherited, two variables stripped" \
+# §6 S4 (fixed): ONE lister -- the tree's ctest, the pool OFF whatever the
+# caller's AXL_IT_POOL (it changes what a listing holds: off, unset and auto
+# register different fixtures), the three stub variables stripped.
+check "S4: affected-tests lists with the tree's ctest, AXL_IT_POOL=off, three variables stripped" \
     "$(cat "$FAKE_CT_LOG")" \
-    "tree: --test-dir $T -N --show-only=json-v1 | AXL_IT_POOL=auto AXL_IT_DIR=<unset> AXL_PYTEST_DIR=<unset> RUN_PROJECT_DIR=/stub/run"
+    "tree: --test-dir $T -N --show-only=json-v1 | AXL_IT_POOL=off AXL_IT_DIR=<unset> AXL_PYTEST_DIR=<unset> RUN_PROJECT_DIR=<unset>"
 rm -f "$T/CMakeCache.txt"
 
 echo ""

@@ -1,6 +1,6 @@
 #!/bin/bash
-# test-meta: arch=x64 needs= est=140 local-only=1 guest=none
-# test-meta: builds=ARCH=x64,sd-sibling,fs-path-selftest,fs-read,io-streams
+# test-meta: arch=x64 needs= est=190 local-only=1 guest=none
+# test-meta: builds=ARCH=x64,sd-sibling,fs-path-selftest,fs-read,io-streams,shell-status-selftest
 # guest=none: the boot is the subject: the EFI 1.x Shell (--shell) as the
 #   booted Shell, which no pool guest runs.
 # test-old-shell — pins the SDK's old EFI 1.x shell support (no
@@ -23,6 +23,9 @@
 # Later scenarios add the file layer, a resident driver's file read, the
 # stdout/stderr split and (Scenario 8) this shell's `ifconfig` reading the
 # pre-UEFI-2.4 IPv4 protocols AXL publishes once netload brings a NIC up.
+# Scenarios 9 and 10 run `which` under this shell and under Dell's custom
+# UEFI Shell (DellShel.efi beside it, or AXL_DELL_SHELL_EFI; a SKIP line
+# when absent), each of which looks a command up its own way.
 # Without a DEBUG OVMF one Scenario 8 check -- that the protocols outlive
 # netload -- SKIPs: it prints a `SKIP:` line and counts in neither total of
 # the summary, so "N passed" is then one short of a DEBUG-OVMF run's.
@@ -71,9 +74,10 @@ RUN_QEMU="$PROJECT_DIR/scripts/run-qemu.sh"
 NATIVE_DIR="$(test_build_dir)"
 
 # Build the fixtures: the sibling-locate probe + driver, mkrd, the file-layer
-# path-resolution selftest, and the resident-driver file-read + setenv fixture.
+# path-resolution selftest, the resident-driver file-read + setenv fixture,
+# and the shell-module fixture the `which` scenarios drive.
 "$PROJECT_DIR/scripts/axl-build.sh" ARCH=x64 \
-    sd-sibling tools fs-path-selftest fs-read io-streams 2>&1 | tail -2
+    sd-sibling tools fs-path-selftest fs-read io-streams shell-status-selftest 2>&1 | tail -2
 
 PROBE="$NATIVE_DIR/sd-sibling-probe.efi"
 DRIVER_A="$NATIVE_DIR/sd-sibling-driver-a.efi"
@@ -82,9 +86,13 @@ FSSELF="$NATIVE_DIR/fs-path-selftest.efi"
 FSREAD_PROBE="$NATIVE_DIR/fs-read-probe.efi"
 FSREAD_DRIVER="$NATIVE_DIR/fs-read-driver.efi"
 IOSTREAMS="$NATIVE_DIR/io-streams.efi"
+WHICH="$NATIVE_DIR/tools/which.efi"
+SLEEP="$NATIVE_DIR/tools/sleep.efi"
+SHSTAT="$NATIVE_DIR/shell-status-selftest.efi"
 
 if [[ ! -f "$PROBE" || ! -f "$DRIVER_A" || ! -f "$MKRD" || ! -f "$FSSELF" \
-   || ! -f "$FSREAD_PROBE" || ! -f "$FSREAD_DRIVER" || ! -f "$IOSTREAMS" ]]; then
+   || ! -f "$FSREAD_PROBE" || ! -f "$FSREAD_DRIVER" || ! -f "$IOSTREAMS" \
+   || ! -f "$WHICH" || ! -f "$SLEEP" || ! -f "$SHSTAT" ]]; then
     echo "WARN: fixtures not built on this box; skipping."
     echo "old-shell test: SKIP"
     exit 0
@@ -103,8 +111,13 @@ printf 'NESTED\n' > "$WORK/nested.txt"
 # NOTE: startup.nsh runs the old shell in "backward compatible mode", which
 # behaves differently from an interactive prompt (see run_old_shell_interactive).
 run_old_shell() {
-    local nsh="$1" positional="$2"; shift 2
-    timeout 150 "$RUN_QEMU" --arch X64 --shell "$OLD_SHELL" --timeout 60 \
+    run_shell "$OLD_SHELL" "$@"
+}
+
+# run_old_shell under the Shell binary $1 instead.
+run_shell() {
+    local shell="$1" nsh="$2" positional="$3"; shift 3
+    timeout 150 "$RUN_QEMU" --arch X64 --shell "$shell" --timeout 60 \
         --nsh "$nsh" "$@" "$positional" 2>&1
 }
 
@@ -705,6 +718,234 @@ if [[ -n "$READ1" && "$READ3" == "$READ1" ]]; then
     test_host_pass "the refused -s left the NIC's configuration alone"
 else
     test_host_fail "the refused -s left the NIC's configuration alone"
+fi
+
+# ---------------------------------------------------------------------------
+# Scenarios 9 and 10: `which` answers with the HOSTING shell's own lookup.
+# One tree serves both shells; each line of it shadows another, and the two
+# shells disagree on most of them (axl_shell_which in <axl/axl-shell.h>):
+#   cw\a1.efi + cw\a1.nsh       1.x: .efi first in one directory; UEFI: .NSH
+#   cw\a2.nsh + p1\a2.efi       1.x: the directory loop is outermost
+#   p1\a3.efi + p2\a3.nsh       a name with a `\` searches its own directory
+#   p1\sub\a7.efi               ... and never the path: 1.x runs no `sub\a7`
+#   cw\a4 (bare) + p1\a4.efi    1.x and Dell never run a bare name
+#   cw\a5.efi (no PE) + a5.nsh  1.x passes over an .efi with no PE header
+#   cw\a6.efi\ (a directory)    never a match
+#   cw\a9.efi.nsh               1.x tries a typed x.efi as x.efi.nsh
+#   cw\x.txt + cw\x.txt.nsh     Dell skips a typed name not ending .efi/.nsh
+# Each script echoes its own place and the bare cw\a4 is sleep.efi (every
+# other .efi is which.efi), so the SHELL is then made to run the names too:
+# what it ran is the ground truth `which` must agree with, not a reading of
+# its source.
+# ---------------------------------------------------------------------------
+nsh_marker() {   # $1 = marker; prints the staged script's path
+    printf '@echo RAN-%s\n' "$1" > "$WORK/$1.nsh"
+    printf '%s' "$WORK/$1.nsh"
+}
+printf 'not a PE image\n' > "$WORK/notpe.txt"
+WHICH_TREE=(
+    --extra "$WHICH:wt/cw/a1.efi"      --extra "$(nsh_marker cw-a1):wt/cw/a1.nsh"
+    --extra "$(nsh_marker cw-a2):wt/cw/a2.nsh" --extra "$WHICH:wt/p1/a2.efi"
+    --extra "$WHICH:wt/p1/a3.efi"      --extra "$(nsh_marker p2-a3):wt/p2/a3.nsh"
+    --extra "$SLEEP:wt/cw/a4"          --extra "$WHICH:wt/p1/a4.efi"
+    --extra "$WORK/notpe.txt:wt/cw/a5.efi" --extra "$(nsh_marker cw-a5):wt/cw/a5.nsh"
+    --extra "$WORK/notpe.txt:wt/cw/a6.efi/keep.txt" --extra "$WHICH:wt/p1/a6.efi"
+    --extra "$(nsh_marker cw-a9-efi):wt/cw/a9.efi.nsh"
+    --extra "$WHICH:wt/p1/sub/a7.efi"
+    --extra "$WORK/notpe.txt:wt/cw/x.txt" --extra "$(nsh_marker cw-xtxt):wt/cw/x.txt.nsh"
+    --extra "$SHSTAT:shstat.efi"
+)
+# The lines between two markers, without them, the DEBUG build's own
+# leak-verdict log line, and an image's version (`which 5.1.0` -> `which`:
+# the name says which image ran).
+which_window() {
+    sed -n "/^$2\$/,/^$3\$/p" <<< "$1" | sed '1d;$d' | grep -v ' \[INFO\] ' \
+        | sed -E 's/^(which|sleep) [0-9].*$/\1/' || true
+}
+# A shell's log, ANSI and CRs stripped. $1 = shell, $2 = nsh.
+which_boot() {
+    run_shell "$1" "$2" "$WHICH" "${WHICH_TREE[@]}" \
+        | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | tr -d '\r'
+}
+# Assert window $2..$3 of log $1 is exactly $4; $5 names the check.
+which_expect() {
+    local got
+    got=$(which_window "$1" "$2" "$3")
+    echo "$got" | sed "s/^/  $2| /"
+    if [[ "$got" == "$4" ]]; then
+        test_host_pass "$5"
+    else
+        test_host_fail "$5"
+    fi
+}
+
+echo "=== old-shell which (the EFI 1.x lookup) ==="
+
+cat > "$WORK/which.nsh" <<'NSH'
+@echo -off
+fs0:
+cd \wt\cw
+set -v path fs0:\wt\p1;fs0:\wt\p2
+alias -v wa a2
+echo W_FIRST
+\which.efi a1 a2 a4 a5 a6 a9.efi a1.nsh fs0:a1 \wt\p2\a3 ver VER endfor exit reset wa WA dir fs0:
+echo W_RC=[%lasterror%]
+echo W_ALL
+\which.efi -a a1 a2 a3 a4 a5 wa
+echo W_MISS
+\which.efi zz9: axlnope a9 x\ :a1 sub\a7 sub/a7
+echo W_RAN
+a1 --version
+a2
+a4 --version
+a5
+a6 --version
+a9.efi
+\wt\p2\a3
+wa
+sub\a7 --version
+echo SUB_BACKSLASH=[%lasterror%]
+sub/a7 --version
+echo SUB_SLASH=[%lasterror%]
+echo W_OOM
+\shstat.efi which-oom a1 a5 wa fs0:a1 ver \wt\p2\a3
+echo W_EXIT
+alias -v axlq exit
+\shstat.efi line axlq
+echo W_END
+reset -s
+NSH
+
+W1_LOG=$(which_boot "$OLD_SHELL" "$WORK/which.nsh")
+W1_RC=$(grep -o '^W_RC=\[[^]]*\]' <<< "$W1_LOG" || true)
+if [[ "$W1_RC" == 'W_RC=[0]' ]]; then
+    test_host_pass "which on EFI 1.x exits 0 when every name is found"
+else
+    test_host_fail "which on EFI 1.x exits 0 when every name is found (got '$W1_RC')"
+fi
+which_expect "$W1_LOG" W_FIRST 'W_RC=.*' 'fs0:\wt\cw\a1.efi
+fs0:\wt\cw\a2.nsh
+fs0:\wt\p1\a4.efi
+fs0:\wt\cw\a5.nsh
+fs0:\wt\p1\a6.efi
+fs0:\wt\cw\a9.efi.nsh
+fs0:\wt\cw\a1.nsh
+fs0:\wt\cw\a1.efi
+fs0:\wt\p2\a3.nsh
+ver: shell built-in
+VER: shell built-in
+endfor: shell built-in
+exit: shell built-in
+reset: shell built-in
+wa: alias for "a2"
+WA: alias for "a2"
+dir: alias for "ls"
+fs0: change of current filesystem' \
+    "which on the 1.x shell names what that shell runs"
+which_expect "$W1_LOG" W_ALL W_MISS 'fs0:\wt\cw\a1.efi
+fs0:\wt\cw\a1.nsh
+fs0:\wt\cw\a2.nsh
+fs0:\wt\p1\a2.efi
+fs0:\wt\p1\a3.efi
+fs0:\wt\p2\a3.nsh
+fs0:\wt\p1\a4.efi
+fs0:\wt\cw\a5.nsh
+wa: alias for "a2"' \
+    "which -a on the 1.x shell lists the shadowed matches in its order"
+which_expect "$W1_LOG" W_MISS W_RAN 'which: zz9:: not found
+which: axlnope: not found
+which: a9: not found
+which: x\: not found
+which: :a1: not found
+which: sub\a7: not found
+which: sub/a7: not found' \
+    "which on the 1.x shell finds no bare name, unmapped drive or bad path"
+# What the shell itself ran for the names above -- the first answer each time.
+# `sub\a7` is not found; `sub/a7` is not run either: FAT refuses the `/`
+# (Invalid Parameter), so no place on the path holds it.
+which_expect "$W1_LOG" W_RAN W_OOM 'which
+RAN-cw-a2
+which
+RAN-cw-a5
+which
+RAN-cw-a9-efi
+RAN-p2-a3
+RAN-cw-a2
+'"'"'sub\a7'"'"' is not recognized as an internal or external command, operable program, or batch file
+Error reported: Not Found
+SUB_BACKSLASH=[800000000000000E]
+Error reported: Invalid Parameter
+Error reported: Invalid Parameter
+SUB_SLASH=[8000000000000002]' \
+    "the 1.x shell runs what which named for it"
+which_expect "$W1_LOG" W_OOM W_EXIT 'WHICHOOM|a1|2|fs0:\wt\cw\a1.efi|OK
+WHICHOOM|a5|1|fs0:\wt\cw\a5.nsh|OK
+WHICHOOM|wa|1|a2|OK
+WHICHOOM|fs0:a1|2|fs0:\wt\cw\a1.efi|OK
+WHICHOOM|ver|1|(no value)|OK
+WHICHOOM|\wt\p2\a3|1|fs0:\wt\p2\a3.nsh|OK' \
+    "which on the 1.x shell: out of memory anywhere is AXL_NO_RESOURCES, never a wrong answer"
+which_expect "$W1_LOG" W_EXIT W_END 'CASE|line|DENIED' \
+    "axl_shell_execute_status refuses an alias for exit on the 1.x shell"
+
+echo "=== Dell custom Shell which (ExecuteAnyFile off) ==="
+
+# Dell's ShellPkg-built Shell (UEFI kind) from the same corpus. Local-only
+# like Shell106; absent, this scenario SKIPs and counts in neither total.
+DELL_SHELL="${AXL_DELL_SHELL_EFI:-$(dirname "$OLD_SHELL")/DellShel.efi}"
+if [[ ! -f "$DELL_SHELL" ]]; then
+    echo "  SKIP: Dell's Shell not found at '$DELL_SHELL' (set AXL_DELL_SHELL_EFI)"
+else
+    cat > "$WORK/which-dell.nsh" <<'NSH'
+@echo -off
+fs0:
+cd \wt\cw
+set -v path fs0:\wt\p1;fs0:\wt\p2
+echo W_FIRST
+\which.efi a4 x.txt a1.efi A1.EFI a1 DellConfig ver
+echo W_RC=[%lasterror%]
+echo W_ALL
+\which.efi -a a4 x.txt a1 a2
+echo W_RAN
+a4 --version
+x.txt
+a1
+a2
+echo W_OOM
+\shstat.efi which-oom a4 x.txt
+echo W_END
+reset -s
+NSH
+    W2_LOG=$(which_boot "$DELL_SHELL" "$WORK/which-dell.nsh")
+    W2_RC=$(grep -o '^W_RC=\[[^]]*\]' <<< "$W2_LOG" || true)
+    if [[ "$W2_RC" == 'W_RC=[0x0]' ]]; then
+        test_host_pass "which on Dell's Shell exits 0 when every name is found"
+    else
+        test_host_fail "which on Dell's Shell exits 0 when every name is found (got '$W2_RC')"
+    fi
+    which_expect "$W2_LOG" W_FIRST 'W_RC=.*' 'fs0:\wt\p1\a4.efi
+FS0:\wt\cw\x.txt.nsh
+FS0:\wt\cw\a1.efi
+FS0:\wt\cw\a1.efi
+FS0:\wt\cw\a1.nsh
+DellConfig: shell built-in
+ver: shell built-in' \
+        "which on Dell's Shell skips a name not ending .efi/.nsh"
+    which_expect "$W2_LOG" W_ALL W_RAN 'fs0:\wt\p1\a4.efi
+FS0:\wt\cw\x.txt.nsh
+FS0:\wt\cw\a1.nsh
+FS0:\wt\cw\a1.efi
+FS0:\wt\cw\a2.nsh
+fs0:\wt\p1\a2.efi' \
+        "which -a on Dell's Shell lists no bare or non-.efi/.nsh name"
+    which_expect "$W2_LOG" W_RAN W_OOM 'which
+RAN-cw-xtxt
+RAN-cw-a1
+RAN-cw-a2' \
+        "Dell's Shell runs what which named for it"
+    which_expect "$W2_LOG" W_OOM W_END 'WHICHOOM|a4|1|fs0:\wt\p1\a4.efi|OK
+WHICHOOM|x.txt|1|FS0:\wt\cw\x.txt.nsh|OK' \
+        "which on Dell's Shell: out of memory anywhere is AXL_NO_RESOURCES, never a wrong answer"
 fi
 
 test_host_summary "old-shell test (X64)"

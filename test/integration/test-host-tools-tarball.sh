@@ -1,5 +1,6 @@
 #!/bin/bash
-# test-meta: arch=none needs= est=6 local-only=0
+# test-meta: arch=none needs= est=6 local-only=0 guest=none
+# guest=none: host-only -- the one QEMU it names is a stub that exits at once.
 # test-host-tools-tarball.sh -- the host-tools tarball, built and unpacked.
 #
 # WHY THIS EXISTS. This archive was assembled INLINE in release.yml, and
@@ -39,7 +40,7 @@ set -uo pipefail
 MAKER="$PROJECT_DIR/scripts/make-release-assets.sh"
 VERSION="$(cat "$PROJECT_DIR/VERSION")"
 
-WORK="$(mktemp -d -t axl-httar.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
+WORK="$(mktemp -d -t axl-httar.XXXXXXXX)"; axl_trap_exit 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"'
 
 # check <rc> <message>. Defined HERE, above every caller: a function
 # definition returns 0, so one placed between an assertion and the `$?` that
@@ -208,5 +209,77 @@ done < "$CMDS"
 n_exec=$(find "$ROOT/libexec/axl" -maxdepth 1 -type f -perm -u+x | wc -l)
 [[ "$n" -eq "$n_exec" && "$n" -gt 5 && -z "$bad" ]]
 check $? "all $n dispatcher commands run and report $VERSION (${n_exec} executable in libexec)${bad:+ -- failed:$bad}"
+
+echo ""
+echo "=== the unpacked tools extract a firmware's OWN Shell, with nothing cached ==="
+# 5.1.0 could not. find_shell_efi reached its two built-in extractors by
+# REPO paths: the native fwtool through scripts/build-prefix.sh (not
+# shipped), and extract-fv-shell.py as <root>/scripts/ -- in an install
+# axl-common.sh sits in libexec/axl, so that named libexec/scripts/, which
+# does not exist. A host whose Shell was cached never noticed; a fresh
+# install, or a firmware update (the cache is keyed by firmware), found no
+# Shell at all unless uefiextract happened to be installed -- so a stub that
+# fails stands in for it here.
+#
+# Sourced by a RELATIVE path and called after a cd, as a caller may: the
+# helpers beside axl-common.sh are found from where it was SOURCED. The
+# firmware directory is read-only so the Shell caches under XDG, not beside
+# it -- which root can write anyway, so root keeps the key and the MZ and
+# lets the directory go.
+FWD="$WORK/fw"; mkdir -p "$FWD" "$WORK/stub"
+python3 "$SCRIPT_DIR/lib/make-fv-fixture.py" "$FWD/CODE.fd" \
+    7C04A583-9E3E-4F1C-AD65-E05268D0B4D1 > /dev/null
+chmod 555 "$FWD"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/stub/uefiextract"; chmod +x "$WORK/stub/uefiextract"
+shell_got=$(cd "$ROOT" && env XDG_CACHE_HOME="$WORK/shcache" EDK2_DIR= QEMU_DIR= \
+    AXL_FIRMWARE_SEARCH= PATH="$WORK/stub:$PATH" bash -c '
+    source libexec/axl/axl-common.sh 2>"$2"; FW_CODE="$1"; cd /
+    find_shell_efi X64 2>>"$2" | tail -1' _ "$FWD/CODE.fd" "$WORK/shell.err")
+shell_key=$(bash -c 'source "$1/libexec/axl/axl-common.sh" >/dev/null 2>&1; FW_CODE="$2"
+    _shell_cache_key' _ "$ROOT" "$FWD/CODE.fd")
+shell_dir="$WORK/shcache/axl"
+[[ "$EUID" -eq 0 ]] && shell_dir="${shell_got%/*}"
+[[ "$shell_got $(head -c2 "$shell_got" 2>/dev/null)" == \
+   "$shell_dir/Shell_X64-$shell_key.efi MZ" ]]
+check $? "the unpacked tools extract and cache the firmware's Shell (got: ${shell_got:-nothing})"
+# EXACTLY the one line saying so, colour stripped: any other line -- a
+# missing helper, a permission error, a fallback warning -- is a regression.
+shell_said=$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/shell.err")
+[[ "$shell_said" == "[INFO] Extracted Shell.efi for X64 (cached in $shell_dir)" ]]
+check $? "...and says only that (said: $(head -3 "$WORK/shell.err" | tr '\n' '|'))"
+chmod 755 "$FWD"
+
+echo ""
+echo "=== the unpacked tools look for the Shell launcher without a repo ==="
+# run-qemu.sh asks find_shell_launcher on every boot (stage_boot_shell
+# auto). 5.1.0 ran scripts/build-prefix.sh for it unconditionally, so every
+# boot from the tarball printed "No such file". None is shipped, so: not
+# found, and silent.
+launch_rc=0
+(cd "$ROOT" && env AXL_SHELL_LAUNCHER_BIN= bash -c '
+    source libexec/axl/axl-common.sh; cd /
+    find_shell_launcher X64 nobuild' > "$WORK/launch.out" 2> "$WORK/launch.err") \
+    || launch_rc=$?
+[[ "$launch_rc" -eq 1 && ! -s "$WORK/launch.out" && ! -s "$WORK/launch.err" ]]
+check $? "no launcher in the tarball: not found, nothing printed (rc $launch_rc, said: $(head -2 "$WORK/launch.err" | tr '\n' '|'))"
+
+echo ""
+echo "=== the unpacked profile-qemu.sh takes the app's directory for its symbols ==="
+# 5.1.0's profile-qemu.sh took its default --build-dir from
+# scripts/build-prefix.sh, unconditionally: from the tarball that is "No
+# such file" and an EMPTY symbol directory handed to gdb-syms.py. From an
+# install the default is the app's own directory, where axl-cc writes its
+# .so; the line naming it is printed before any firmware or QEMU is looked
+# for, so this needs neither (the release job's host has no OVMF). The stub
+# QEMU only keeps a host that HAS firmware from booting the fake app.
+mkdir -p "$WORK/qstub" "$WORK/app"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/qstub/qemu-system-x86_64"
+chmod +x "$WORK/qstub/qemu-system-x86_64"
+printf 'MZ' > "$WORK/app/hello.efi"
+env QEMU_DIR="$WORK/qstub" "$ROOT/libexec/axl/profile-qemu.sh" --arch X64 \
+    "$WORK/app/hello.efi" > /dev/null 2> "$WORK/profile.err" || true
+grep -qxF "[profile] app symbols: $WORK/app" "$WORK/profile.err" \
+    && ! grep -q 'build-prefix' "$WORK/profile.err"
+check $? "profile-qemu.sh from the tarball takes the app's own directory for its symbols (said: $(grep -m2 -e 'build-prefix' -e 'app symbols' "$WORK/profile.err" | tr '\n' '|'))"
 
 test_host_summary "host-tools-tarball"

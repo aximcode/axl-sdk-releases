@@ -63,7 +63,7 @@ axl_ssh_hk_stored_check(
  *
  * The library's definition is WEAK and always false, so production carries no
  * trace of a test control; a test image links a strong one
- * (test/unit/axl-test-ssh.c, test/integration/sshd-test-hook.c). Same pattern
+ * (test/net/ssh/axl-test-ssh.c, test/integration/sshd-test-hook.c). Same pattern
  * as _axl_service_stage_test_point.
  *
  * EVERY TEST SEAM IS NAMED `*_test_point`: test-efi-pack-release-qemu.sh

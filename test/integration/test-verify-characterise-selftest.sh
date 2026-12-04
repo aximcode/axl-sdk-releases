@@ -114,21 +114,31 @@ if section parse; then
 runs_of() { sed -n 's/^\([a-z0-9]*\)-ctest: .*/\1/p' "$O.out" | paste -sd' '; }
 tests_of() { sed -n "s/^$1-ctest-test: //p" "$O.out" | paste -sd' '; }
 
-# §6 V2: current behaviour; P6 fixes it. A repeated --only takes the LAST.
+# §6 V2 (fixed): a repeated --only or --apps is refused -- it took the
+# LAST, silently dropping the first.
 fresh
 run --print-ctest --only=x64 --only=aa64
-check "§6 V2 --only twice: rc" "$VRC" 0
-check "§6 V2 --only twice: the last one wins" "$(runs_of)" "aa64"
-# §6 V2: current behaviour; P6 fixes it. A repeated --apps takes the LAST.
+check "§6 V2 --only twice: rc" "$VRC" 2
+check "§6 V2 --only twice: refused" "$(out)|$(err)" \
+    "|verify.sh: --only given twice; name every job in one."
 run --print-ctest --only=x64 --apps=AxlTestAlpha --apps=AxlTestBeta
-check "§6 V2 --apps twice: rc" "$VRC" 0
-check "§6 V2 --apps twice: the last one wins" "$(tests_of x64)" "unit.AxlTestBeta unit.inventory"
-# §6 V1: current behaviour; P6 fixes it. --no-docs is silently ignored
-# beside --only: the docs job named there runs.
+check "§6 V2 --apps twice: rc" "$VRC" 2
+check "§6 V2 --apps twice: refused" "$(out)|$(err)" \
+    "|verify.sh: --apps given twice; name every binary in one."
+run --print-ctest --only=x64 --apps=AxlTestAlpha,AxlTestBeta
+check "§6 V2 control: one --apps naming both runs both" "$(tests_of x64)" \
+    "unit.AxlTestAlpha unit.AxlTestBeta unit-mp.AxlTestAlpha unit.inventory"
+# §6 V1 (fixed): --no-docs beside --only is refused -- it was silently
+# ignored there, and the docs job --only named ran.
 run --print-ctest --no-docs --only=docs
-check "§6 V1 --no-docs with --only=docs: rc" "$VRC" 0
-check "§6 V1 --no-docs with --only=docs: docs still runs" "$(runs_of) / $(tests_of x64)" "x64 / gate.docs"
-check "§6 V1 --no-docs with --only=docs: and nothing says so" "$(err)" ""
+check "§6 V1 --no-docs with --only=docs: rc" "$VRC" 2
+check "§6 V1 --no-docs with --only=docs: refused" "$(out)|$(err)" \
+    "|verify.sh: --no-docs and --only both choose the jobs; leave docs out of --only instead."
+run --print-ctest --only=x64 --no-docs
+check "§6 V1 --no-docs after --only=x64: refused too (the pair, whatever --only names)" \
+    "$VRC: $(err)" "2: verify.sh: --no-docs and --only both choose the jobs; leave docs out of --only instead."
+run --print-ctest --no-docs
+check "§6 V1 control: --no-docs alone drops the docs job" "$VRC: $(runs_of)" "0: x64 aa64 qloop"
 # §8 #19: an empty name inside --only is a job named '' -- unknown.
 fresh
 run --only=x64,,aa64
@@ -194,15 +204,27 @@ check "an empty selection: the refusal" "$VRC: $(err)" \
 "2: verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))
 verify.sh: the x64 tree registers none of the selected tests -- an empty selection is not a pass"
 
-# §6 V4: current behaviour; P6 fixes it. qloop's selection is the literal
-# gate.qloop, checked against nothing: a tree that does not register it --
-# that cannot even be LISTED -- still prints it.
+# §6 V4 (fixed): qloop's selection, gate.qloop, is checked against the x64
+# tree's registration as every other job's is -- it was the literal, checked
+# against nothing, so a tree that could not even be LISTED still printed it.
 fresh
 _vs_listing "$(_vs_test gate.lint verify:lint)" > "$R/build/x64-debug/stub-listing.json"
 : > "$R/ctl/list-fail-x64-debug"
 run --print-ctest --only=qloop
-check "§6 V4 qloop unchecked: rc" "$VRC" 0
-check "§6 V4 qloop unchecked: gate.qloop selected" "$(sed -n 's/^qloop-ctest-test: //p' "$O.out")" "gate.qloop"
+check "§6 V4 a tree that cannot be listed: refused" "$VRC: $(out)|$(err)" \
+    "2: |verify.sh: cannot list @R@/build/x64-debug's tests (ctest --show-only)"
+rm -f "$R/ctl/list-fail-x64-debug"
+run --print-ctest --only=qloop
+check "§6 V4 a tree that does not register gate.qloop: refused" "$VRC: $(out)|$(err)" \
+    "2: |verify.sh: the x64 tree does not register gate.qloop -- the qloop job cannot run there"
+_vs_listing "$(_vs_test unit.one-boot verify:x64)" > "$R/build/x64-debug/stub-listing.json"
+run --print-ctest --only=x64,qloop
+check "§6 V4 ...beside the x64 job too (its listing read once)" "$VRC: $(err | tail -1)" \
+    "2: verify.sh: the x64 tree does not register gate.qloop -- the qloop job cannot run there"
+fresh
+run --print-ctest --only=qloop
+check "§6 V4 control: a tree that registers it selects it" \
+    "$VRC: $(sed -n 's/^qloop-ctest-test: //p' "$O.out")" "0: gate.qloop"
 
 # §8 #21: a selected test that needs the prep but maps to no verify job is a
 # NAMED error (the jq's own message), before any stage is compared.
@@ -339,7 +361,8 @@ cat > "$R/build/x64-debug/stub-listing.json" <<'JSON'
  {"name":"unit.one-boot","properties":[{"name":"LABELS","value":["unit"]}]},
  {"name":"unit.AxlTestAlpha","properties":[{"name":"LABELS","value":["verify:x64"]},{"name":"ENVIRONMENT","value":["TEST_TIMEOUT_SCALE=2","AXL_ONE_POOL_SOCK=/nonexistent/stub-pool-one.sock"]}]},
  {"name":"unit.AxlTestBeta","properties":[{"name":"LABELS","value":["verify:x64"]},{"name":"ENVIRONMENT","value":["AXL_ONE_POOL_SOCK=/nonexistent/stub-pool-two.sock"]}]},
- {"name":"unit.inventory","properties":[{"name":"LABELS","value":["verify:x64"]}]}]}
+ {"name":"unit.inventory","properties":[{"name":"LABELS","value":["verify:x64"]}]},
+ {"name":"gate.qloop","properties":[{"name":"LABELS","value":["verify:qloop"]}]}]}
 JSON
 run --print-ctest --only=x64,qloop
 check "pool resolved: rc" "$VRC" 0
@@ -353,7 +376,7 @@ x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1
 x64-ctest-test: unit.AxlTestAlpha
 x64-ctest-test: unit.AxlTestBeta
 x64-ctest-test: unit.inventory
-x64-ctest: ctest --test-dir @R@/build/x64-debug --tests-from-file @O@/x64-selected.txt -j 6 --test-load 6 $(tail9 x64)
+x64-ctest: ctest --test-dir @R@/build/x64-debug --tests-from-file @O@/x64-selected.txt -j 8 $(tail9 x64)
 qloop-ctest-env: AXL_IT_LOGDIR=@O@/qloop
 qloop-ctest-env: AXL_PREP_TESTS=
 qloop-ctest-env: AXL_IT_POOL=auto
@@ -365,8 +388,9 @@ qloop-ctest: ctest --test-dir @R@/build/x64-debug --tests-from-file @O@/qloop-se
 #   - the scales: conc counts neither tests nor qloop (no TIMEOUT_SCALE);
 #     TEST_MAX_DURATION after AXL_IT_POOL; AXL_UNIT_NO_WRITE=1 last;
 #     AXL_IT_POOL present although units were named;
-#   - §6 V3: current behaviour; P6 fixes it. The aa64 selector's unit.* line
-#     is collected though aa64's unit job is not selected (AxlTestBeta);
+#   - §6 V3 (fixed): each arch's unit binaries are its own selector's -- the
+#     aa64 selector's unit.AxlTestBeta is not run on x64 (it was, collected
+#     per run), and aa64's unit job is not selected;
 #   - the streams: --affected status lines on stdout, the budget on stderr.
 fresh
 printf '%s\n' unit.AxlTestAlpha integration.test-foo integration.test-bar \
@@ -380,7 +404,7 @@ check "affected print: the selector was asked both arches" "$(vs_norm "$R" "$T" 
 check "affected print: stderr (the budget alone)" "$(err)" \
       "verify: unit budget declared by the caller: 300 s (AXL_VERIFY_UNIT_BUDGET)"
 check "affected print: stdout" "$(out)" \
-"verify: --affected: AxlTestAlpha,AxlTestBeta (the change since HEAD)
+"verify: --affected: AxlTestAlpha (the change since HEAD)
 x64-ctest-env: AXL_IT_LOGDIR=@O@/x64
 x64-ctest-env: AXL_PREP_TESTS=@R@/test/integration/test-foo.sh @R@/test/integration/test-bar.sh
 x64-ctest-env: AXL_IT_POOL=auto
@@ -388,13 +412,12 @@ x64-ctest-env: TEST_MAX_DURATION=300
 x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1
 x64-ctest-env: AXL_UNIT_NO_WRITE=1
 x64-ctest-test: unit.AxlTestAlpha
-x64-ctest-test: unit.AxlTestBeta
 x64-ctest-test: unit-mp.AxlTestAlpha
 x64-ctest-test: unit.inventory
 x64-ctest-test: integration.test-foo
 x64-ctest-test: integration.test-bar
 x64-ctest-test: pytest.tools/test_tools.py
-x64-ctest: ctest --test-dir @R@/build/x64-debug --tests-from-file @O@/x64-selected.txt -j 6 --test-load 6 $(tail9 x64)
+x64-ctest: ctest --test-dir @R@/build/x64-debug --tests-from-file @O@/x64-selected.txt -j 8 $(tail9 x64)
 aa64-ctest-env: AXL_IT_LOGDIR=@O@/aa64
 aa64-ctest-env: AXL_PREP_TESTS=@R@/test/integration/test-foo.sh
 aa64-ctest-env: AXL_IT_POOL=auto
@@ -402,7 +425,7 @@ aa64-ctest-env: TEST_MAX_DURATION=300
 aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1
 aa64-ctest-env: AXL_UNIT_NO_WRITE=1
 aa64-ctest-test: integration.test-foo
-aa64-ctest: ctest --test-dir @R@/build/aa64-debug --tests-from-file @O@/aa64-selected.txt -j 6 --test-load 6 $(tail9 aa64)
+aa64-ctest: ctest --test-dir @R@/build/aa64-debug --tests-from-file @O@/aa64-selected.txt -j 8 $(tail9 aa64)
 qloop-ctest-env: AXL_IT_LOGDIR=@O@/qloop
 qloop-ctest-env: AXL_PREP_TESTS=
 qloop-ctest-env: AXL_IT_POOL=auto
@@ -426,8 +449,35 @@ x64-ctest-env: AXL_PREP_TESTS=
 x64-ctest-env: AXL_IT_POOL=auto
 x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40
 x64-ctest-test: gate.lint
-x64-ctest: ctest --test-dir @R@/build/x64-debug --tests-from-file @O@/x64-selected.txt -j 6 --test-load 6 $(tail9 x64)"
+x64-ctest: ctest --test-dir @R@/build/x64-debug --tests-from-file @O@/x64-selected.txt -j 8 $(tail9 x64)"
 check "affected, no units: stderr" "$(err)" ""
+# §6 V3 (fixed), both arches: each runs its OWN selector's binaries, said per
+# arch when they differ; an arch whose selector names none runs no unit job.
+fresh
+printf '%s\n' unit.AxlTestAlpha > "$R/ctl/sel-X64.out"
+printf '%s\n' unit.AxlTestBeta > "$R/ctl/sel-AARCH64.out"
+run --print-ctest --only=x64,aa64 --affected
+check "§6 V3 per arch: rc" "$VRC" 0
+check "§6 V3 per arch: said per arch" "$(grep '^verify: --affected' "$O.out")" \
+    "verify: --affected: x64 AxlTestAlpha; aa64 AxlTestBeta (the change since HEAD)"
+check "§6 V3 per arch: x64 runs x64's" "$(sed -n 's/^x64-ctest-test: //p' "$O.out" | paste -sd' ')" \
+    "unit.AxlTestAlpha unit-mp.AxlTestAlpha unit.inventory"
+check "§6 V3 per arch: aa64 runs aa64's" "$(sed -n 's/^aa64-ctest-test: //p' "$O.out" | paste -sd' ')" \
+    "unit.AxlTestBeta unit.inventory"
+fresh
+printf '%s\n' unit.AxlTestAlpha > "$R/ctl/sel-X64.out"
+: > "$R/ctl/sel-AARCH64.out"
+run --print-ctest --only=x64,aa64 --affected
+check "§6 V3 one arch's selector names none: its unit job is not run, said" \
+    "$VRC: $(grep '^verify: --affected' "$O.out") / $(sed -n 's/^\([a-z0-9]*\)-ctest: .*/\1/p' "$O.out" | paste -sd' ')" \
+    "0: verify: --affected: no aa64 unit binary changed (base HEAD ?)
+verify: --affected: AxlTestAlpha (the change since HEAD) / x64"
+fresh
+printf '%s\n' unit.AxlTestAlpha > "$R/ctl/sel-X64.out"
+printf '%s\n' unit.AxlTestAlpha > "$R/ctl/sel-AARCH64.out"
+run --print-ctest --only=x64,aa64 --affected
+check "§6 V3 control: the same binaries on both arches: one line, as before" \
+    "$(grep '^verify: --affected' "$O.out")" "verify: --affected: AxlTestAlpha (the change since HEAD)"
 
 # §8 #17 / design §5 trap 1: bash printf %q of the argv, with a space and a
 # quote in the checkout's path and in TMPDIR. Written out by hand: the port
@@ -440,17 +490,17 @@ check "%q: rc" "$VRC" 0
 _q="$(sed -n 's/^x64-ctest: //p' "$O.out")"
 _q="${_q//axl-verify.??????/axl-verify.XXXXXX}"
 check "%q: the argv" "$_q" \
-"ctest --test-dir $W/c$N/re\\ po\\'x/build/x64-debug --tests-from-file $W/c$N/t\\ m\\\$p/axl-verify.XXXXXX/x64-selected.txt -j 6 --test-load 6 --no-tests=error --output-on-failure --output-junit $W/c$N/t\\ m\\\$p/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608"
+"ctest --test-dir $W/c$N/re\\ po\\'x/build/x64-debug --tests-from-file $W/c$N/t\\ m\\\$p/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit $W/c$N/t\\ m\\\$p/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608"
 
-# §8 #18: -j and --test-load from nproc: J=(n+4)/2, L=n-2 clamped to 1, and a
+# §8 #18, changed 2026-12-02: each tree's -j is nproc and no --test-load; a
 # failed nproc counts 2.
 fresh
 jl() { echo "$1" > "$R/ctl/nproc"; run --print-ctest --only=x64
-       sed -n 's/^x64-ctest: .* -j \([0-9]*\) --test-load \([0-9]*\) .*/-j \1 --test-load \2/p' "$O.out"; }
-check "nproc 16" "$(jl 16)" "-j 10 --test-load 14"
-check "nproc 3" "$(jl 3)" "-j 3 --test-load 1"
-check "nproc 1" "$(jl 1)" "-j 2 --test-load 1"
-check "nproc fails" "$(jl fail)" "-j 3 --test-load 1"
+       sed -n 's/^x64-ctest: .*x64-selected\.txt \(.*\) --no-tests=error .*/\1/p' "$O.out"; }
+check "nproc 16" "$(jl 16)" "-j 16"
+check "nproc 3" "$(jl 3)" "-j 3"
+check "nproc 1" "$(jl 1)" "-j 1"
+check "nproc fails" "$(jl fail)" "-j 2"
 fi
 
 # ---------------------------------------------------------------------------

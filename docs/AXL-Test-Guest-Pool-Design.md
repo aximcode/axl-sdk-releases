@@ -1342,7 +1342,7 @@ timing bounds were tuned there), so on them AxlTaskPool, AxlAsync over it and
   `unit-mp`): `test-axl.sh` with `TEST_SMP=4`, through
   `pool-or-boot.sh --class unit_smp4`, booted `-smp 4` without the pool.
 - **The control that the pass SEES the APs.** `TEST_SMP=N` passes
-  `--cpus=N` to every binary (`test_expected_cpus`, `test/unit/axl-test.h`),
+  `--cpus=N` to every binary (`test_expected_cpus`, `test/axl-test.h`),
   and the count-dependent assertions compare against the HARNESS's number,
   never the library's: a task that only completes if it ran beside its
   submitter, one worker per AP, a full pool refusing, the topology's
@@ -4039,7 +4039,7 @@ commits:
   the pool still registers. `test-poolclient.sh` keeps the loader's and the mark's cases.
 - **The docs**, this note among them, and the Python `qemu.qmp` requirement:
   nothing imports it any more (the pool CLI's `qmp` is native), so CI's
-  self-hosted check and `test/integration/py/requirements.txt` drop it
+  self-hosted check and `test/requirements.txt` drop it
   (`test-ci-plan.sh` pins its absence, with a control), and the two booted
   tests that drive their own QEMU's QMP declare `needs=axlvmpool`.
 

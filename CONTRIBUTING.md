@@ -12,7 +12,7 @@ document before opening a pull request.
 - Keep pull requests focused — one concern per PR.
 - Follow the style rules in `docs/AXL-Coding-Style.md`.
 - Include tests for new behavior; match the style of the existing
-  unit tests under `test/unit/`.
+  unit tests in their module's directory, `test/<module>/`.
 - Run the test suite locally (`./test/integration/test-axl.sh`) before
   submitting.
 

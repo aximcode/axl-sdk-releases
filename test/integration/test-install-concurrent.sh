@@ -5,9 +5,10 @@
 #
 # THE DEFECT. install.sh always builds into build/<arch>-release,
 # REGARDLESS of --prefix: --prefix says where to stage, not where to build.
-# Three integration tests invoke install.sh (test-jose-cc-qemu,
-# test-install-idempotent, test-host-deps-minimal), so under -j8 all three aim
-# a parallel build at the SAME tree. There is now exactly ONE tree -- the
+# install.sh runs beside other tests: test-install-idempotent and
+# test-host-deps-minimal invoke it, and so do the suite's preps that restage the
+# SDK (integration.prep, pytest.prep.sdk), so under -j8 several aim a parallel
+# build at the SAME tree. There is now exactly ONE tree -- the
 # AXL_TLS suffix is gone -- which makes that collision MORE likely, not less.
 # Two builds writing one target set is not safe: the observed symptoms are a
 # partial archive and "the input file ... is empty" from objcopy.

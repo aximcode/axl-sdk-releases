@@ -91,8 +91,19 @@ check "...asked of the arch's own tree, against the default base, for CTest name
 # A REAL selection's size (139 tests: one string in src/fv/axl-fv.c,
 # 2026-11-17) resolves in seconds. Matching each name against discovery by a
 # subshell per pair was ~75,000 forks and 67 s -- longer than the selector.
+# What is measured is a SIZE, so the selection is the first 139 tests the x64
+# tree registers -- bash and pytest alike -- not a frozen list, which shrank
+# below the size it was kept for as bash tests were converted to pytest.
+# A listing that could not be taken is named, never read as a short one.
+listing=$(ctest --test-dir "$PROJECT_DIR/build/x64-debug" -N -L '^integration$' 2>&1)
+lrc=$?
+check "ctest lists the x64 tree's integration tests" "$lrc" "0"
+sel=$(sed -nE 's/^ *Test +#[0-9]+: ((integration\.test-|pytest\.).*)$/\1/p' <<< "$listing" \
+    | sed -n 1,139p)
+n=$(grep -c . <<< "$sel")
+check "the selection is a real size: 139 tests the x64 tree registers" "$n" "139"
 t0=$SECONDS
-out=$(STUB_CT_X64="$(sed 's/^test \(.*\)\.sh$/integration.\1/' "$SCRIPT_DIR/fixtures/affected/selection-139.txt")" ri --affected)
+out=$(STUB_CT_X64="$sel" ri --affected)
 check "a 139-test selection resolves within 30 s (it took 67 s)" \
     "$(head -1 <<< "$out") $(grep -c '^ctest-test:' <<< "$out") $(( SECONDS - t0 <= 30 ))" "rc=0 139 1"
 : > "$STUB_LOG"
@@ -102,7 +113,7 @@ check "--arch AARCH64 --affected=REF: the aa64 tree, that base" \
 check "...and its selection runs there" "$(grep -E '^(rc=|ctest-test:)' <<< "$out")" \
 "rc=0
 ctest-test: integration.test-agent-qemu"
-out=$(STUB_CT_X64='integration.test-console-device-fbcon-qemu' ri --ci --affected)
+out=$(STUB_CT_X64='integration.test-sendkey-render-qemu' ri --ci --affected)
 check "every selected test outside this run (a local-only one under --ci): a refusal, not 'nothing affected'" \
     "$(grep -E '^(rc=|run-integration:)' <<< "$out")" \
 "rc=2
@@ -166,13 +177,11 @@ echo "=== verify.sh --affected ==="
 : > "$STUB_LOG"
 out=$(STUB_CT_X64='unit.AxlTestMem\nintegration.test-unit-ratchet' STUB_CT_AARCH64='unit.AxlTestPlatform' \
       vf --only=x64,aa64 --affected)
-check "the union of both arches' unit binaries runs on both arches (--only: no tests job)" \
+check "each arch runs its own selector's unit binaries (§6 V3; --only: no tests job)" \
     "$(grep -E '^(rc=|x64-ctest-test: (unit|integration)\.|aa64-ctest-test: (unit|integration)\.)' <<< "$out")" \
 "rc=0
 x64-ctest-test: unit.AxlTestMem
-x64-ctest-test: unit.AxlTestPlatform
 x64-ctest-test: unit.inventory
-aa64-ctest-test: unit.AxlTestMem
 aa64-ctest-test: unit.AxlTestPlatform
 aa64-ctest-test: unit.inventory"
 check "...both arches asked, each of its own tree, for CTest names" "$(sort "$STUB_LOG")" \
@@ -263,8 +272,6 @@ x64-ctest-test: unit.inventory
 x64-ctest-test: gate.lint
 x64-ctest-test: integration.test-ctest-report
 x64-ctest-test: $PYT
-aa64-ctest-test: unit.AxlTestMem
-aa64-ctest-test: unit.inventory
 aa64-ctest-test: $PYT"
 check "...which-gates asked of the same change, the selector of both trees" "$(sort "$STUB_LOG")" \
 "--porcelain
@@ -282,7 +289,11 @@ check "...the gates job and no other: imggates, docs and qloop were not routed" 
     "$(grep -cE '^(x64|aa64)-ctest-test: gate\.check-' <<< "$out") $(grep -cE '^x64-ctest-test: gate\.(docs|qloop)$|^qloop-ctest' <<< "$out")" \
     "$((ngx + nga)) 0"
 check "...and it says what it runs" "$(grep '^verify: --affected: runs' <<< "$out")" \
-    "verify: --affected: runs x64 aa64 lint gates tests (which-gates: jobs=x64,aa64,lint,gates; the selector: 1 unit binary, 2 x64 tests, 1 aa64 test)"
+    "verify: --affected: runs x64 lint gates tests (which-gates: jobs=x64,aa64,lint,gates; the selector: 1 unit binary, 2 x64 tests, 1 aa64 test)"
+check "...the unit binary is x64's alone: aa64's selector named none (§6 V3)" \
+    "$(grep -E '^verify: --affected: (no|AxlTest)' <<< "$out")" \
+"verify: --affected: no aa64 unit binary changed (base HEAD $base)
+verify: --affected: AxlTestMem (the change since HEAD)"
 out=$(STUB_WG='jobs=x64,aa64,qloop' STUB_CT_X64='unit.AxlTestLoop' vf --affected)
 check "qloop, when routed, is its own call after the trees" \
     "$(grep -E '^qloop-ctest-test:' <<< "$out")" "qloop-ctest-test: gate.qloop"

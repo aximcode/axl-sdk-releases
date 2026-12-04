@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=110 local-only=0 builds=crashhandler,crashtest guest=none
+# test-meta: arch=both needs= est=12 local-only=0 builds=crashhandler,crashtest guest=none
 # guest=none: the boot is the subject: it crashes the guest and reads what
 #   the crash handler left on the NEXT boot.
 # test-crashhandler.sh -- end-to-end test for the CrashHandler DXE driver
@@ -15,14 +15,12 @@
 # and the aa64 register spellings they select) only make sense if the aa64 leg
 # runs. So aa64 was written for, documented, and then never scheduled.
 #
-# Measured before flipping it, on this box, three runs: x64 41s / 23 passed,
-# aa64 108s and 109s / 23 passed each. `est=` now carries the aa64 number
-# because it is the one that unbalances a shard when it is wrong, and the
-# figure is a single field shared by both legs.
+# Its crash boot once sat out QEMU_TIMEOUT (25 s x64, 85 s aa64); it now ends
+# on the handler's last line (run_boot): 8 s x64 and 4 s aa64 on an idle box.
 #
 # No CI cost: ci.yml runs the integration suite `--arch X64` only, so this
 # schedules the aa64 leg for local runs (`run-integration.sh --arch AARCH64`)
-# and nothing else. The default --timeout is 900s, comfortably above 110.
+# and nothing else.
 #
 # Auxiliary: opt out of the test-axl.sh pass-count ratchet (it boots QEMU
 # several times with its own PASS/FAIL accounting, not the guest-emitted
@@ -109,6 +107,9 @@ build_crash_qemu_cmd() {
 
 run_boot() {
     # $1 = log path. Re-stages the disk from current TEST_STAGING and runs.
+    # $2 = a line that ends the run (optional): the crash boot never ends by
+    # itself -- the handler spins once the record is saved, its last act --
+    # so without it the run sat out the whole QEMU_TIMEOUT (85 s on aa64).
     test_build_image
     build_crash_qemu_cmd
     _prof_launch crash "${CRASH_QEMU_CMD[@]}"
@@ -118,6 +119,15 @@ run_boot() {
     timeout "$QEMU_TIMEOUT" ${TEST_QEMU_NAMED[@]+"${TEST_QEMU_NAMED[@]}"} "${CRASH_QEMU_CMD[@]}" > "$1" 2>&1 < /dev/null &
     pid=$!
     test_timing_watch "$pid" "$1"
+    if [[ -n "${2:-}" ]]; then
+        while kill -0 "$pid" 2>/dev/null; do
+            if grep -qaF -- "$2" "$1"; then
+                kill "$pid" 2>/dev/null || true   # timeout passes it on to QEMU
+                break
+            fi
+            sleep 0.2
+        done
+    fi
     wait "$pid" || rc=$?
     test_timing_end "$rc"
 }
@@ -134,7 +144,7 @@ echo "CrashHandler loaded, triggering crash..."
 fs0:\CrashTest.efi ud
 EOF
 LOG1="$TEST_TMPDIR/boot1.log"
-run_boot "$LOG1"
+run_boot "$LOG1" "Reboot to see full report."
 
 if grep -q "CRASH:" "$LOG1"; then
     pass "CrashHandler caught exception"

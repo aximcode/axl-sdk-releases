@@ -97,6 +97,8 @@ apps() {   # apps ARCH B_COUNT [BINARY...] -- the named binaries, B_COUNT each
 gen verify-x64-apps "$(apps X64 5 AxlTestB)"
 gen verify-aa64-apps "$(apps AARCH64 5 AxlTestB)"
 gen verify-aa64-apps-diverged "$(apps AARCH64 4 AxlTestB)"
+# --affected per arch (§6 V3): x64's selector named A and B, aa64's B alone.
+gen verify-x64-apps-ab "$(apps X64 5 AxlTestA AxlTestB)"
 # The tree registered no unit.AxlTestB: the inventory alone ran.
 gen verify-x64-apps-none "$(apps X64 5)"
 # A FULL run with the units POOLED: every binary its own test, the ratchet

@@ -1088,7 +1088,7 @@ axl_ssh_server_set_max_startups(
  * the same way, so a two-byte `e`-acute arrives as eight characters. And a
  * banner with no final newline -- what a settings-page textarea submits --
  * leaves its last line unterminated for the client too: whatever `ssh(1)`
- * prints next continues that line. `test-ssh-policy-qemu.sh` re-measures all
+ * prints next continues that line. `test_ssh_policy.py` re-measures all
  * of this on every suite run rather than leaving it a claim made once.
  *
  * Separate from the banner an authentication verdict may carry

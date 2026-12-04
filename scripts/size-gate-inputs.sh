@@ -169,7 +169,7 @@ made=$( { grep -vE '\.(obj|o)$' <<< "$out"; sed -n 's/^    //p' <<< "$deps"; } |
 # non-CMakeLists input of the regeneration (cmake/, CMakePresets.json, the
 # lists file, VERSION...), and a CMakeLists.txt only at the root or in a
 # directory that holds -- or is above -- one of the goal's own inputs. Every
-# directory's CMakeLists.txt regenerates the build, but test/unit's cannot
+# directory's CMakeLists.txt regenerates the build, but test/'s cannot
 # change sshd's bytes, and demanding it be routed would route every unit-test
 # edit to the size gate.
 local dirs

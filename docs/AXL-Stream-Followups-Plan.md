@@ -95,7 +95,7 @@ full BMP.
 > the loop, and kept appending the codepoints after it — losing a character
 > out of the MIDDLE of otherwise well-formed output. Docstring idioms get
 > copy-pasted, so that is shipped code. The corrected idiom re-measures after
-> substituting, and `utf8_enc_idiom` in `test/unit/axl-test-string.c` executes
+> substituting, and `utf8_enc_idiom` in `test/data/axl-test-string.c` executes
 > it verbatim so it cannot rot back.
 >
 > The plan's claim that "`check-dogfood` exists for exactly this" was wrong:

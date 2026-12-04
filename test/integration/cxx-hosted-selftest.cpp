@@ -15,7 +15,7 @@
     the containers at `bits/requires_hosted.h` under `-ffreestanding`,
     and `axl-c++ --hosted` was what lifted it; T3 dropped that flag
     from the C++ line, so the containers are simply available and the
-    `--hosted` spelling now hard-errors. test-cxx-hosted-qemu.sh
+    `--hosted` spelling now hard-errors. py/cxxrt/test_cxx_hosted.py
     asserts both halves — that this builds bare, and that `--hosted`
     is rejected by name.
 

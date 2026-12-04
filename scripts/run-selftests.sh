@@ -66,7 +66,22 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TESTDIR="$SCRIPT_DIR/../test/integration"
+# AXL_SELFTESTS_DIR: another directory of self-tests, for this script's own
+# test (test-run-selftests.sh, a stub directory).
+TESTDIR="${AXL_SELFTESTS_DIR:-$SCRIPT_DIR/../test/integration}"
+# AXL_SELFTESTS_NO_STRAY_CHECK: skip the stray-guest check -- for that stub
+# run only, which runs INSIDE the suite: the check measures the whole host,
+# and every other test's guest would read as one the stub left behind. The
+# real self-tests' verdict includes what they leave, so it is refused there.
+NO_STRAY=0
+if [[ -n "${AXL_SELFTESTS_NO_STRAY_CHECK:-}" ]]; then
+    if [[ -z "${AXL_SELFTESTS_DIR:-}" ]]; then
+        echo "run-selftests: AXL_SELFTESTS_NO_STRAY_CHECK is for a stub AXL_SELFTESTS_DIR only --" \
+             "the real self-tests' verdict includes what they leave behind" >&2
+        exit 2
+    fi
+    NO_STRAY=1
+fi
 
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
@@ -97,6 +112,8 @@ _strays() {   # -> one line per guest pid and per temp base
 _new_strays() { comm -13 <(printf '%s\n' "$1") <(_strays | sort) | sed '/^$/d'; }
 # THE DETECTOR PROVES IT CAN SEE, every run: a base planted between two
 # snapshots must be reported. A check that cannot fail reads as "clean".
+# (Not when the check is off: its probes would start processes for nothing.)
+if (( ! NO_STRAY )); then
 _probe_before=$(_strays | sort)
 _probe=$(mktemp -d -p /dev/shm axl-ct-strayprobe.XXXXXX 2>/dev/null || mktemp -d -p /tmp axl-ct-strayprobe.XXXXXX)
 _seen=$(_new_strays "$_probe_before" | grep -c -- "$_probe" || true)
@@ -143,6 +160,7 @@ if [[ "$_seen" != 1 ]]; then
     exit 1
 fi
 STRAYS_BEFORE=$(_strays | sort)
+fi
 
 # A SELF-TEST MUST DIE BY INT AND TERM. A bash trap handler that does not exit
 # RESUMES the script, so `trap 'cleanup' EXIT INT TERM` turns a TERM into "clean
@@ -374,6 +392,14 @@ for st in "${SELFTESTS[@]}"; do
         grep -E '^ *SKIP:' "$RES/$name.log" | sed 's/^ */      /' || true
     else
         fail "$name exited $rc after ${secs}s"
+        # EVERY line of its log that says FAIL, numbered, wherever it is --
+        # then the tail. A tail alone once left a flaky failure unreadable:
+        # its FAIL line sat above the last 20, and the log goes below.
+        _fails=$(grep -n 'FAIL' "$RES/$name.log" || true)
+        if [[ -n "$_fails" ]]; then
+            echo "      FAIL lines ($(wc -l <<< "$_fails")):"
+            sed 's/^/      /' <<< "$_fails"
+        fi
         sed 's/^/      /' "$RES/$name.log" | tail -20
     fi
 done
@@ -386,6 +412,9 @@ echo "  selftests: ${wall}s wall for ${work}s of self-test work" \
 # "4 passed" while holding two qemu processes has not told the truth. Reported
 # rather than cleaned: this is a diagnostic, and something that silently tidies
 # up cannot tell you it had to.
+if (( NO_STRAY )); then
+    echo "  stray-guest check: SKIPPED (AXL_SELFTESTS_NO_STRAY_CHECK) -- this run is not the judge of the host"
+else
 new_strays=$(_new_strays "$STRAYS_BEFORE")
 stray_q=$(grep -c '^pid ' <<< "$new_strays" || true)
 stray_t=$(grep -c '^dir ' <<< "$new_strays" || true)
@@ -396,6 +425,16 @@ else
     while read -r _k _v _; do
         if [[ "$_k" == pid ]]; then ps -o pid=,args= -p "$_v" 2>/dev/null | cut -c1-160; else echo "$_v"; fi
     done <<< "$new_strays" | sed 's/^/      /' | sed -n '1,8p'
+fi
+fi
+# A self-test with a private project (test/integration/lib/private-tree.sh)
+# must never configure a REAL tree: one that did left the real tree pointing at
+# a deleted temporary project (2026-12-01). Every debug tree's cache names it.
+_tainted=$(grep -l 'axl-private-project' "$SCRIPT_DIR"/../build/*-debug/CMakeCache.txt 2>/dev/null || true)
+if [[ -z "$_tainted" ]]; then
+    pass "no real tree was configured from a private project"
+else
+    fail "a real tree was configured from a private project (reconfigure it: cmake --preset <p> --fresh): $(echo $_tainted)"
 fi
 
 echo ""

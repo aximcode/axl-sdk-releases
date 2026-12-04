@@ -1053,7 +1053,7 @@ conn_linger(SshConn *c);
       a flush is scheduled only with nothing in flight, plus its scheduled
       channel flush (rule 7) -- so this server's own demand is 2 x MAX_CONNS
       plus schedule_server_free's one. test_ssh_defer_ring_bound
-      (test/unit/axl-test-ssh.c) pins that an EMPTY ring holds that much;
+      (test/net/ssh/axl-test-ssh.c) pins that an EMPTY ring holds that much;
       what the other tenants take is theirs to bound.
 
    7. Channel output reaches the queue only through ONE scheduled CHANNEL
@@ -4622,7 +4622,7 @@ on_payload(SshConn *c, const uint8_t *p, uint32_t len, uint32_t seq)
            second line of defence: an unconditional allocation would leak the
            first buffer, 35,000 bytes per rekey, on a live session. One buffer
            serves every exchange: the size is the protocol ceiling, not a
-           property of the keys. test-ssh-rekey-qemu.sh's alloc-across-rekey
+           property of the keys. test_ssh_rekey.py's alloc-across-rekey
            compares the allocator's live count across several rekeys. */
         if (c->payload == NULL) {
             c->payload = axl_malloc(PAYLOAD_MAX);
@@ -5256,7 +5256,7 @@ accept_rearm(AxlSshServer *s)
    does not return: the loop pegs a core and stops dispatching timers, so ONE
    18-byte connection sending `SSH-1.99-x` wedged the whole event loop until
    reboot. Measured, and measured again with RESET to confirm it is the
-   discriminator; test-ssh-hostile-qemu.sh is the regression guard, and its
+   discriminator; test_ssh_hostile.py is the regression guard, and its
    liveness assertion is that the guest reaches its own deadline, because a
    spinning loop still ACCEPTS connections and would pass a weaker probe.
 
@@ -5350,7 +5350,7 @@ conn_drop(SshConn *c, AxlTeardown how)
         penalty_accrue(c);
     }
     /* The state lifetime rule 3 is about, made visible: frames waiting behind
-       a send whose callback has not run. test-ssh-send-teardown-qemu.sh
+       a send whose callback has not run. test_ssh_send_teardown.py
        counts this line to prove it built that state. */
     if (c->tx_ticket != NULL && c->txq.pending_frames > 0) {
         axl_debug("drop: %u frame(s) queued behind a send in flight",
@@ -5853,7 +5853,7 @@ on_accept(AxlTcp *client, AxlStatus st, void *data)
        for a peer that does not close, up to ~3 s for one that never ACKs. An ABORTIVE close has no such wait:
        EDK2 completes it inside Close() (the penalty comment above has the
        chain), and in 58fde4dc five of them produced no measurable spike.
-       test-ssh-hostile-qemu.sh's penalty knocks measure a refusal of exactly
+       test_ssh_hostile.py's penalty knocks measure a refusal of exactly
        this shape at a median of ~20 ms unloaded on both arches, and
        test-ssh-admission-qemu.sh drives a 70-connection flood through the
        eviction path and requires the server to answer afterwards.

@@ -106,8 +106,8 @@ fi
 # Note this deliberately perturbs the DESTINATION, never the source tree. An
 # earlier draft mutated scripts/efi-localize.ver in place to prove "a changed
 # SOURCE is reinstalled", which is unsafe twice over: a Ctrl-C in the window
-# leaves the developer's git-tracked tree dirty, and test-jose-cc-qemu.sh runs
-# its own install.sh --arch x64 concurrently under run-integration.sh, so it
+# leaves the developer's git-tracked tree dirty, and the suite's preps run
+# install.sh concurrently under run-integration.sh (they restage the SDK), so one
 # could stage the corrupted linker script into an unrelated test's prefix. The
 # coverage is not lost: `install -C` compares CONTENT, so source-differs and
 # destination-differs take the identical branch — and the destination-side

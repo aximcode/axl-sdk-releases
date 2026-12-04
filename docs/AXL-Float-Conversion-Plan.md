@@ -53,7 +53,7 @@ Tests are `test_check` assertions in `test/unit/`, run in QEMU on both arches vi
 | `include/axl/axl-str.h` | *Modify.* Declarations for all six new conversion functions. |
 | `src/data/axl-str.c` | *Modify.* `axl_double_to_str` / `axl_float_to_str` / `axl_u64_to_str` / `axl_s64_to_str` — thin, next to the existing `axl_str_to_*` family. |
 | `src/format/axl-scanf.c` | *Modify.* `%f/%e/%g/%E/%G` conversions. (If scanf lives elsewhere, find it with `grep -rn axl_vsscanf src/`.) |
-| `test/unit/axl-test-string.c` | *Modify.* All new tests; the `axl_str_to_u64` family already lives here. |
+| `test/data/axl-test-string.c` | *Modify.* All new tests; the `axl_str_to_u64` family already lives here. |
 | `Makefile` | *Modify.* Add `src/format/axl-strtod.c` to the format source list (~line 272). |
 
 ---
@@ -65,7 +65,7 @@ Tests are `test_check` assertions in `test/unit/`, run in QEMU on both arches vi
 - Modify: `src/math/axl-math.c` (confirm path: `grep -rn "axl_floor" src/ --include=*.c`)
 - Modify: `src/format/axl-format.c:270` and `:285`
 - Modify: `include/axl/axl-format.h` (the `axl_dtoa` docstring, ~line 124)
-- Test: `test/unit/axl-test-string.c`
+- Test: `test/data/axl-test-string.c`
 
 **Interfaces:**
 - Consumes: nothing.
@@ -150,7 +150,7 @@ Still in `include/axl/axl-math.h`, extend the `@file` block (after the existing
 
 - [ ] **Step 3: Write the failing tests**
 
-In `test/unit/axl-test-string.c`, add a new function and register it in the file's
+In `test/data/axl-test-string.c`, add a new function and register it in the file's
 `main`-equivalent runner alongside the other `test_*` calls:
 
 ```c
@@ -261,7 +261,7 @@ Expected: both arches 0 failed, every gate clean.
 ```bash
 git status
 git add include/axl/axl-math.h src/math/axl-math.c src/format/axl-format.c \
-        include/axl/axl-format.h test/unit/axl-test-string.c \
+        include/axl/axl-format.h test/data/axl-test-string.c \
         test/integration/.last-pass-count
 git commit -m "math: add the IEEE special-value surface (nan/inf predicates)
 
@@ -286,7 +286,7 @@ the exactness -- nothing said so before."
 - Create: `src/format/axl-strtod.c`
 - Modify: `include/axl/axl-str.h` (declarations, in the "Number parsing" section ~line 995)
 - Modify: `Makefile` (~line 272, beside `src/format/axl-dtoa.c`)
-- Test: `test/unit/axl-test-string.c`
+- Test: `test/data/axl-test-string.c`
 
 **Interfaces:**
 - Consumes: `axl_isnan`/`axl_isinf`/`AXL_MATH_INF`/`AXL_MATH_NAN` from Task 1.
@@ -336,7 +336,7 @@ axl_str_to_double(
 
 - [ ] **Step 2: Write the failing tests — tier 1 range only**
 
-Add to `test/unit/axl-test-string.c` and register the function in the runner:
+Add to `test/data/axl-test-string.c` and register the function in the runner:
 
 ```c
 static void
@@ -752,7 +752,7 @@ If any assertion fails, fix it before moving on — do not let it ride.
 ```bash
 git status
 git add include/axl/axl-str.h src/format/axl-strtod.c Makefile \
-        test/unit/axl-test-string.c
+        test/data/axl-test-string.c
 git commit -m "str: axl_str_to_double lexer + Clinger exact fast path
 
 Tier 1 of two. When the mantissa fits in 2^53 and |exp| <= 22, both
@@ -771,7 +771,7 @@ lands next, along with the tests for the behaviour only it provides."
 
 **Files:**
 - Modify: `src/format/axl-strtod.c` (replace the stub from Task 2 Step 7)
-- Test: `test/unit/axl-test-string.c`
+- Test: `test/data/axl-test-string.c`
 
 **Interfaces:**
 - Consumes: `DecNum`, `strtod_slow` signature from Task 2.
@@ -930,7 +930,7 @@ Same block as Task 1 Step 8.
 
 ```bash
 git status
-git add src/format/axl-strtod.c test/unit/axl-test-string.c \
+git add src/format/axl-strtod.c test/data/axl-test-string.c \
         test/integration/.last-pass-count
 git commit -m "str: exact decimal fallback completes axl_str_to_double
 
@@ -957,7 +957,7 @@ exactly N assertions, all of them tier-2 ones."
 **Files:**
 - Modify: `include/axl/axl-str.h`
 - Modify: `src/data/axl-str.c`
-- Test: `test/unit/axl-test-string.c`
+- Test: `test/data/axl-test-string.c`
 
 **Interfaces:**
 - Consumes: `axl_dtoa` (existing), `axl_str_to_double` (Task 2/2b),
@@ -1119,7 +1119,7 @@ that parses back to the same float — or simply document that it uses the doubl
 - [ ] **Step 6: Commit**
 
 ```bash
-git add include/axl/axl-str.h src/data/axl-str.c test/unit/axl-test-string.c \
+git add include/axl/axl-str.h src/data/axl-str.c test/data/axl-test-string.c \
         test/integration/.last-pass-count
 git commit -m "str: axl_double_to_str completes the round-trip pair
 
@@ -1151,7 +1151,7 @@ exactly the asymmetry this project exists to remove.
 **Files:**
 - Modify: `include/axl/axl-str.h`
 - Modify: `src/format/axl-strtod.c`
-- Modify: `test/unit/axl-test-string.c`
+- Modify: `test/data/axl-test-string.c`
 
 **Interfaces:**
 - Consumes: `axl_str_to_double` (Task 2/2b), `axl_float_to_str` (Task 3),
@@ -1277,7 +1277,7 @@ own `AXL_ERR` — a double-range error is also a float-range error.
 
 ```bash
 git add include/axl/axl-str.h src/format/axl-strtod.c \
-        test/unit/axl-test-string.c test/integration/.last-pass-count
+        test/data/axl-test-string.c test/integration/.last-pass-count
 git commit -m "str: axl_str_to_float completes the float pair
 
 The approved design required this beside axl_str_to_double, but the
@@ -1301,7 +1301,7 @@ Also adds the -0.0f assertion Task 3's review flagged as missing."
 **Files:**
 - Modify: `include/axl/axl-str.h`
 - Modify: `src/data/axl-str.c`
-- Test: `test/unit/axl-test-string.c`
+- Test: `test/data/axl-test-string.c`
 
 **Interfaces:**
 - Consumes: nothing.
@@ -1417,7 +1417,7 @@ Take the magnitude of `int64_t` as `uint64_t` — `(uint64_t)-(v + 1) + 1` — s
 - [ ] **Step 6: Full gates both arches, then commit**
 
 ```bash
-git add include/axl/axl-str.h src/data/axl-str.c test/unit/axl-test-string.c \
+git add include/axl/axl-str.h src/data/axl-str.c test/data/axl-test-string.c \
         test/integration/.last-pass-count
 git commit -m "str: axl_u64_to_str / axl_s64_to_str complete the conversion surface
 
@@ -1516,7 +1516,7 @@ compatibility cost, and this is the last moment it is free.
 **Files:**
 - Modify: `include/axl/axl-str.h` (four docstrings + the `@return` of each)
 - Modify: `src/data/axl-str.c` (`emit_result`, `int_emit`, callers)
-- Test: `test/unit/axl-test-string.c`
+- Test: `test/data/axl-test-string.c`
 
 **The target contract, identical for all four:**
 - Always NUL-terminate when `bufsz >= 1`. Write as much as fits.
@@ -1556,7 +1556,7 @@ compatibility cost, and this is the last moment it is free.
 - Modify: `include/axl/axl-str.h` — the conversion-specifier list in the block
   comment above `axl_sscanf` (~line 1326), which currently enumerates the
   supported set and must stay accurate
-- Test: `test/unit/axl-test-string.c`
+- Test: `test/data/axl-test-string.c`
 
 **Interfaces:**
 - Consumes: `axl_str_to_double` (Task 2/2b).
@@ -1626,7 +1626,7 @@ test_sscanf_float(void)
 - [ ] **Step 5: Verify PASS, full gates both arches, commit**
 
 ```bash
-git add include/axl/axl-str.h src/format/... test/unit/axl-test-string.c \
+git add include/axl/axl-str.h src/format/... test/data/axl-test-string.c \
         test/integration/.last-pass-count
 git commit -m "str: axl_sscanf gains %f/%e/%g
 

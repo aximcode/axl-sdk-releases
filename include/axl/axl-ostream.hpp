@@ -23,7 +23,7 @@
  * `std::cout` WORKS now. Every C++ link carries the toolchain's real
  * libstdc++ (`docs/AXL-Libc-Substrate-Design.md` §4d), so `<iostream>`,
  * `<sstream>` and `<fstream>` compile, link and run under UEFI —
- * `test-cxx-iostreams-qemu.sh` boots all three on both arches. Two of the
+ * `py/cxxrt/test_cxx_iostreams.py` boots all three on both arches. Two of the
  * three objections above are therefore RETIRED: the multiply-definition
  * collision with `libaxl-cxx.a` is gone with that archive, and nothing needs
  * `--allow-multiple-definition` any more.

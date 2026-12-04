@@ -399,8 +399,9 @@ scan_literal_limits() {
         n=${l%%:*}
         # The failure block ends at its `fi`: later prose (a comment about a
         # "~2 s teardown") is not the message.
-        if sed -n "$((n + 1)),$((n + 6))p" "$f" | sed '/^[[:space:]]*fi\b/,$d' \
-            | grep -qE "$LITERAL"; then
+        # Captured, then matched: `| grep -q` under pipefail fails ON a match.
+        if grep -qE "$LITERAL" <<< "$(sed -n "$((n + 1)),$((n + 6))p" "$f" \
+                                      | sed '/^[[:space:]]*fi\b/,$d')"; then
             echo "$(basename "$f"):$n"
         fi
     done < <(grep -nE "$BOOTCALL" "$f")

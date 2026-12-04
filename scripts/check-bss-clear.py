@@ -8,7 +8,7 @@ clear [_bss, _bss_end) before any C code runs.
 
 This is a firmware-INDEPENDENT guard: it disassembles the crt0 object and
 asserts `_start` references BOTH bounds (`_bss` and `_bss_end`), i.e. it loads
-the span it zeroes. A boot-time probe (test-bss-probe-qemu.sh) only proves the
+the span it zeroes. A boot-time probe (py/crt0/test_bss.py) only proves the
 *loader* zeroed .bss on one firmware — it can't catch a missing crt0 clear when
 the test firmware happens to hand back zeroed pages. This check can.
 

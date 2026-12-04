@@ -15,7 +15,7 @@
 - **On-screen strings are ASCII only** (UEFI text console + `make check-ascii`). No `→`/`✓`/`—`; use `->`, `[ok]`, `--`.
 - **No filesystem writes** — the devkit FAT is read-only. Persistence is NVRAM (`axl_nvstore_*`) only; reads of `drivers\<arch>\` are fine.
 - **`SetVariable` is best-effort** — if NVRAM write fails, warn on-screen and continue; never block the probe.
-- **Every tool routes through `AXL_TOOL_MAIN`** (gives `--version`/`-h`/`-b` + the version stamp; `test-tool-version-qemu.sh` will check it).
+- **Every tool routes through `AXL_TOOL_MAIN`** (gives `--version`/`-h`/`-b` + the version stamp; `py/tools/test_tool_version.py` checks it).
 - **Test-first, batched** per `CLAUDE.md`: extend `test/integration/test-netload-qemu.sh`, confirm RED, implement, confirm GREEN. Real driver-load/link/DHCP is **HW-validated by the user**, documented as such — never claimed QEMU-tested.
 - **DRY** — reuse `axl_net_*` accessors (the same ones `netinfo` uses); do not re-enumerate SNP by hand.
 - Arch subdir is compile-time: `#if defined(__aarch64__)` → `"aa64"`, `#elif defined(__x86_64__)` → `"x64"`.
@@ -897,7 +897,7 @@ make ARCH=x64 tools -j"$(nproc)" && make ARCH=aa64 tools -j"$(nproc)"
 ./test/integration/test-netload-qemu.sh --arch X64
 ./test/integration/test-netload-qemu.sh --arch AARCH64
 make check-ascii && make check-dogfood && make check-docs
-./test/integration/test-tool-version-qemu.sh --arch X64   # netload joins the stamp check
+(cd test/integration/py && pytest tools/test_tool_version.py)   # netload joins the stamp check
 ```
 Expected: all PASS; `netload` appears in the version-stamp test's "all N tools" line.
 

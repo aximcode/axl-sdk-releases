@@ -82,7 +82,7 @@
 //     non-contiguous -- a break that moves BACKWARDS is not a break. newlib's
 //     allocator sizes its top as `brk + size - old_end`, which then goes
 //     negative and wraps; mallinfo reported 46,645,422,825,533,952 free bytes.
-//   - the "multi-chunk assertion in test-libc-alloc-qemu.sh" did not exist.
+//   - the "multi-chunk assertion in py/cxxrt/test_libc.py" did not exist.
 //     The largest allocation any fixture made was realloc(16 -> 4096), so the
 //     path was never executed, let alone asserted.
 //

@@ -2888,7 +2888,7 @@ test_slice_log() {
 # there is a leak, full stop.
 #
 # Until this gate existed nothing read those lines. Two leaked streams sat in
-# test/unit/axl-test-io.c until a human happened to read the code, and the
+# test/stream/axl-test-io.c until a human happened to read the code, and the
 # measurement that produced this function found five more the same way.
 #
 # The two anchors below are load-bearing and are pinned on the guest side:
@@ -2898,7 +2898,7 @@ test_slice_log() {
 #                         allocations): ..." instead — live blocks are not
 #                         leaked blocks, and a diagnostic dump must not fail a
 #                         run. That infix is asserted exactly by test_leak_dump
-#                         (test/unit/axl-test-mem.c), so collapsing the two
+#                         (test/mem/axl-test-mem.c), so collapsing the two
 #                         spellings back together breaks a unit test rather
 #                         than silently unarming this grep.
 #

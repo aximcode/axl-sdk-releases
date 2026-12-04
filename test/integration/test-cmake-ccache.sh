@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=none needs=cmake,ninja,ccache est=89 cpu=5 local-only=0
+# test-meta: arch=none needs=cmake,ninja,ccache est=45 cpu=8 local-only=0
 # test-cmake-ccache.sh -- the CMake build compiles through ccache, and a cached
 # build is the SAME build.
 #
@@ -55,7 +55,7 @@ fi
 
 # The developer's own launcher and ccache switches would decide the result.
 unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER CCACHE_DISABLE CCACHE_RECACHE
-WORK="$(mktemp -d -t axl-cclaunch.XXXXXXXX)"; axl_trap_exit 'rm -rf "$WORK"'
+WORK="$(mktemp -d -t axl-cclaunch.XXXXXXXX)"; axl_trap_exit 'wait; rm -rf "$WORK"'
 export CCACHE_DIR="$WORK/cache"
 B="$WORK/on"
 # The launcher is matched by its RESOLVED PATH, never the bare word: build.ninja
@@ -117,91 +117,66 @@ else
     diff "$WORK/cold.sums" "$WORK/warm.sums" | head -5 | sed 's/^/      /'
 fi
 
-# The control: the same check over a tree with the launcher OFF must see none.
-if cmake --preset x64-debug -B "$WORK/off" -DAXL_CCACHE=OFF >"$WORK/off.log" 2>&1 \
-   && ! grep -qF "$CCACHE_BIN" "$WORK/off/build.ninja"; then
-    test_host_pass "OFF puts no launcher in build.ninja"
-else
-    test_host_fail "OFF puts no launcher in build.ninja"
-fi
-
-# CMake (3.17+) seeds CMAKE_<LANG>_COMPILER_LAUNCHER from the environment
-# variable of the same name, so OFF must clear it rather than merely not set it.
-if CMAKE_C_COMPILER_LAUNCHER="$CCACHE_BIN" CMAKE_CXX_COMPILER_LAUNCHER="$CCACHE_BIN" \
-        cmake --preset x64-debug -B "$WORK/off-env" -DAXL_CCACHE=OFF >"$WORK/offenv.log" 2>&1 \
-   && ! grep -qF "$CCACHE_BIN" "$WORK/off-env/build.ninja"; then
-    test_host_pass "OFF wins over a launcher exported in the environment"
-else
-    test_host_fail "OFF wins over a launcher exported in the environment"
-fi
-
-# A launcher the user chose is theirs: AUTO leaves it in place, and ON, which
-# cannot have both, refuses to configure.
+# The configure-only checks, each a tree of its own, so they run side by side
+# (six of them are full configures of ~4 s). cfg leaves <name>.log and <name>.rc.
+cfg() {   # <name> <cmake -D arguments>...
+    local n="$1"; shift
+    cmake --preset x64-debug -B "$WORK/$n" "$@" >"$WORK/$n.log" 2>&1
+    echo $? >"$WORK/$n.rc"
+}
+cfg_ok() { [[ "$(cat "$WORK/$1.rc" 2>/dev/null)" == 0 ]]; }
 # A path no build line names otherwise; configure does not run it.
 OTHER=/nonexistent/axl-test-launcher/sccache
-if cmake --preset x64-debug -B "$WORK/user" -DAXL_CCACHE=AUTO \
-        -DCMAKE_C_COMPILER_LAUNCHER="$OTHER" -DCMAKE_CXX_COMPILER_LAUNCHER="$OTHER" \
-        >"$WORK/user.log" 2>&1 \
-   && grep -qF "$OTHER" "$WORK/user/build.ninja" \
-   && ! grep -qF "$CCACHE_BIN" "$WORK/user/build.ninja"; then
-    test_host_pass "AUTO keeps a launcher the user set"
-else
-    test_host_fail "AUTO keeps a launcher the user set"
-fi
-if cmake --preset x64-debug -B "$WORK/user-on" -DAXL_CCACHE=ON \
-        -DCMAKE_C_COMPILER_LAUNCHER="$OTHER" >"$WORK/useron.log" 2>&1; then
-    test_host_fail "ON with another launcher set fails the configure"
-elif grep -q 'CMAKE_C_COMPILER_LAUNCHER' "$WORK/useron.log"; then
-    test_host_pass "ON with another launcher set fails the configure, naming it"
-else
-    test_host_fail "ON with another launcher set fails the configure, naming it"
-    tail -5 "$WORK/useron.log" | sed 's/^/      /'
-fi
+cfg off -DAXL_CCACHE=OFF &
+CMAKE_C_COMPILER_LAUNCHER="$CCACHE_BIN" CMAKE_CXX_COMPILER_LAUNCHER="$CCACHE_BIN" \
+    cfg off-env -DAXL_CCACHE=OFF &
+cfg user -DAXL_CCACHE=AUTO -DCMAKE_C_COMPILER_LAUNCHER="$OTHER" -DCMAKE_CXX_COMPILER_LAUNCHER="$OTHER" &
+cfg user-on -DAXL_CCACHE=ON -DCMAKE_C_COMPILER_LAUNCHER="$OTHER" &
+cfg user-cc -DAXL_CCACHE=ON -DAXL_CCACHE_PROGRAM=/nonexistent/ccache \
+    -DCMAKE_C_COMPILER_LAUNCHER="$CCACHE_BIN" -DCMAKE_CXX_COMPILER_LAUNCHER="$CCACHE_BIN" &
+cfg stale -DAXL_CCACHE=AUTO -DAXL_CCACHE_PROGRAM=/nonexistent/ccache -D_AXL_CCACHE_FOUND=/nonexistent/ccache &
+cfg on-missing -DAXL_CCACHE=ON -DAXL_CCACHE_PROGRAM=/nonexistent/ccache &
+cfg auto-missing -DAXL_CCACHE=AUTO -DAXL_CCACHE_PROGRAM=/nonexistent/ccache &
+wait
 
+# names/without/keeps: it configured, and build.ninja's launcher is as wanted.
+# refused: the configure FAILED (an .rc that is not 0, never a missing one),
+# its log naming the text.
+judge() {   # <label> <log name> <command>...
+    local label="$1" log="$2"; shift 2
+    if "$@"; then
+        test_host_pass "$label"
+    else
+        test_host_fail "$label"
+        tail -5 "$WORK/$log.log" | sed 's/^/      /'
+    fi
+}
+names()   { cfg_ok "$1" && grep -qF "$2" "$WORK/$1/build.ninja"; }
+without() { cfg_ok "$1" && [[ -s "$WORK/$1/build.ninja" ]] && ! grep -qF "$CCACHE_BIN" "$WORK/$1/build.ninja"; }
+keeps()   { names "$1" "$2" && without "$1"; }
+refused() { [[ "$(cat "$WORK/$1.rc" 2>/dev/null)" =~ ^[1-9][0-9]*$ ]] && grep -q "$2" "$WORK/$1.log"; }
+
+# The control: the same check over a tree with the launcher OFF must see none.
+judge "OFF puts no launcher in build.ninja" off without off
+# CMake (3.17+) seeds CMAKE_<LANG>_COMPILER_LAUNCHER from the environment
+# variable of the same name, so OFF must clear it rather than merely not set it.
+judge "OFF wins over a launcher exported in the environment" off-env without off-env
+# A launcher the user chose is theirs: AUTO leaves it in place, and ON, which
+# cannot have both, refuses to configure.
+judge "AUTO keeps a launcher the user set" user keeps user "$OTHER"
+judge "ON with another launcher set fails the configure, naming it" user-on refused user-on CMAKE_C_COMPILER_LAUNCHER
 # A ccache the user named as the launcher IS the ccache, even where the
 # search would not find one: ON accepts it.
-if cmake --preset x64-debug -B "$WORK/user-cc" -DAXL_CCACHE=ON \
-        -DAXL_CCACHE_PROGRAM=/nonexistent/ccache \
-        -DCMAKE_C_COMPILER_LAUNCHER="$CCACHE_BIN" -DCMAKE_CXX_COMPILER_LAUNCHER="$CCACHE_BIN" \
-        >"$WORK/usercc.log" 2>&1 \
-   && grep -qF "$CCACHE_BIN" "$WORK/user-cc/build.ninja"; then
-    test_host_pass "ON accepts a ccache named as the launcher"
-else
-    test_host_fail "ON accepts a ccache named as the launcher"
-fi
-
+judge "ON accepts a ccache named as the launcher" user-cc names user-cc "$CCACHE_BIN"
 # A path find_program cached that has since gone (ccache moved or upgraded to
 # another prefix) is searched for again, not reported as "none found". The
 # internal record of what the search found stands in for the earlier configure.
-if cmake --preset x64-debug -B "$WORK/stale" -DAXL_CCACHE=AUTO \
-        -DAXL_CCACHE_PROGRAM=/nonexistent/ccache -D_AXL_CCACHE_FOUND=/nonexistent/ccache \
-        >"$WORK/stale.log" 2>&1 \
-   && grep -qF "$CCACHE_BIN" "$WORK/stale/build.ninja"; then
-    test_host_pass "a cached ccache path that has gone is searched for again"
-else
-    test_host_fail "a cached ccache path that has gone is searched for again"
-fi
-
+judge "a cached ccache path that has gone is searched for again" stale names stale "$CCACHE_BIN"
 # Asked for and not found. A program path that does not exist stands in for a
 # host without ccache: the tool itself lives beside python3 and the compilers
 # in /usr/bin, so hiding the directory would hide them too.
-if cmake --preset x64-debug -B "$WORK/on-missing" -DAXL_CCACHE=ON \
-        -DAXL_CCACHE_PROGRAM=/nonexistent/ccache >"$WORK/miss.log" 2>&1; then
-    test_host_fail "ON with no ccache fails the configure"
-elif grep -q 'AXL_CCACHE=ON' "$WORK/miss.log"; then
-    test_host_pass "ON with no ccache fails the configure, naming AXL_CCACHE=ON"
-else
-    test_host_fail "ON with no ccache fails the configure, naming AXL_CCACHE=ON"
-    tail -5 "$WORK/miss.log" | sed 's/^/      /'
-fi
-
-if cmake --preset x64-debug -B "$WORK/auto-missing" -DAXL_CCACHE=AUTO \
-        -DAXL_CCACHE_PROGRAM=/nonexistent/ccache >"$WORK/amiss.log" 2>&1 \
-   && ! grep -qF "$CCACHE_BIN" "$WORK/auto-missing/build.ninja"; then
-    test_host_pass "AUTO with no ccache configures without it"
-else
-    test_host_fail "AUTO with no ccache configures without it"
-fi
+judge "ON with no ccache fails the configure, naming AXL_CCACHE=ON" on-missing refused on-missing 'AXL_CCACHE=ON'
+judge "AUTO with no ccache configures without it" auto-missing without auto-missing
 
 echo ""
 test_host_summary "cmake-ccache"

@@ -7,7 +7,7 @@
  * EFI_ABORTED (0x15); with it, the UEFI shell's %lasterror% must reflect the
  * verbatim value (e.g. `err 34` -> 0x34, a non-error-class code).
  *
- * Driven by test/integration/test-exit-status-qemu.sh, which echoes
+ * Driven by test/runtime/test_exit_status.py, which echoes
  * %lasterror% from a custom startup.nsh and asserts it.
  *
  * Build with: make exit-status-selftest

@@ -5,7 +5,7 @@
 # (%lasterror%), ERROR/failure paths (missing file, bad args), on the
 # legacy EFI 1.x shell (Shell106), where behavior can diverge from the
 # modern EDK2 shell's. The modern-shell battery is
-# test/integration/py/tools/test_tools.py (pytest, on leased guests); this
+# test/tools/test_tools.py (pytest, on leased guests); this
 # script keeps only what needs Shell106. X64 only: Shell106 is an x86 image.
 # guest=none: both boots run Shell106 (--shell), which run-qemu.sh refuses on
 # a leased guest -- a lease would be held and every run boot anyway.

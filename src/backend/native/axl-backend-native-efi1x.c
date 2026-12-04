@@ -23,6 +23,8 @@
 
 #include "axl-backend-native-efi1x.h"
 #include <axl/axl-log.h>
+#include <axl/axl-mem.h>   /* axl_malloc, axl_free: the alias value's buffer */
+#include <axl/axl-str.h>   /* axl_memcmp, axl_memset, axl_ucs2_to_utf8 */
 
 AXL_LOG_DOMAIN("backend");
 
@@ -37,6 +39,10 @@ AXL_LOG_DOMAIN("backend");
 
 /* Longest volume name we resolve (`fs0`, `SCRATCH`, ...), NUL included. */
 #define AXL_EFI1X_NAME_MAX  64u
+
+/* The alias walk's first name buffer, in bytes -- the shell's own
+   SEnvInitVariables size. It grows for a longer name (axl_efi1x_alias). */
+#define AXL_EFI1X_VAR_NAME_BYTES  1024u
 
 // ===================================================================
 // SHELL_ENVIRONMENT
@@ -715,4 +721,90 @@ axl_efi1x_map_is(
     }
     void *dp = map_device_path_of(name);
     return dp != NULL && axl_backend_dp_equal(dp, device_path);
+}
+
+// ===================================================================
+// Aliases
+// ===================================================================
+
+int
+axl_efi1x_alias(
+    const unsigned short  *name,
+    char                 **value
+    )
+{
+    *value = NULL;
+    if (name == NULL || gRT == NULL || gRT->GetNextVariableName == NULL
+        || gRT->GetVariable == NULL) {
+        return AXL_OK;
+    }
+    EFI_GUID alias_guid = gEfiShellAliasIdGuid;
+
+    /* var.c SEnvGetAlias compares names without case (SEnvIGetStr), so
+       walk every variable under the alias GUID rather than GetVariable the
+       caller's spelling. GetNextVariableName must be handed back the name it
+       last returned, so a longer next name grows the buffer, keeping it. */
+    UINTN    cap = AXL_EFI1X_VAR_NAME_BYTES;
+    CHAR16  *var = axl_malloc(cap);
+    EFI_GUID guid;
+    if (var == NULL) {
+        return AXL_NO_RESOURCES;
+    }
+    var[0] = 0;
+    bool found = false;
+    for (;;) {
+        UINTN      size = cap;
+        EFI_STATUS st = gRT->GetNextVariableName(&size, var, &guid);
+        if (st == EFI_BUFFER_TOO_SMALL && size > cap) {
+            CHAR16 *grown = axl_realloc(var, size);
+            if (grown == NULL) {
+                axl_free(var);
+                return AXL_NO_RESOURCES;
+            }
+            var = grown;
+            cap = size;
+            continue;
+        }
+        if (EFI_ERROR(st)) {
+            /* EFI_NOT_FOUND: walked them all. Anything else (a TOO_SMALL
+               asking for no more room is non-conforming) ends it too. */
+            if (st != EFI_NOT_FOUND) {
+                axl_debug("efi1x: alias walk stopped (status=0x%llx)",
+                          (unsigned long long)st);
+            }
+            break;
+        }
+        if (axl_memcmp(&guid, &alias_guid, sizeof(guid)) != 0) {
+            continue;
+        }
+        size_t i = 0;
+        while (var[i] != 0 && name[i] != 0
+               && w_lower(var[i]) == w_lower((CHAR16)name[i])) {
+            i++;
+        }
+        if (var[i] == 0 && name[i] == 0) {
+            found = true;
+            break;
+        }
+    }
+
+    int rc = AXL_OK;
+    UINTN bytes = 0;
+    if (found
+        && gRT->GetVariable(var, &alias_guid, NULL, &bytes, NULL) == EFI_BUFFER_TOO_SMALL) {
+        /* Room for a NUL the stored value may lack. */
+        CHAR16 *buf = axl_malloc(bytes + sizeof(CHAR16) * 2);
+        if (buf == NULL) {
+            rc = AXL_NO_RESOURCES;
+        } else {
+            axl_memset(buf, 0, bytes + sizeof(CHAR16) * 2);
+            if (!EFI_ERROR(gRT->GetVariable(var, &alias_guid, NULL, &bytes, buf))) {
+                *value = axl_ucs2_to_utf8((const unsigned short *)buf);
+                rc = *value != NULL ? AXL_OK : AXL_NO_RESOURCES;
+            }
+            axl_free(buf);
+        }
+    }
+    axl_free(var);
+    return rc;
 }

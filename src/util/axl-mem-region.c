@@ -33,14 +33,19 @@
 #include <axl/axl-sort.h>
 #include <axl/axl-atexit.h>
 #include <axl/axl-log.h>
+#include <axl/axl-sys.h>       /* axl_protocol_find_guid */
 
 #include "axl-mem-region-internal.h"
 
 AXL_LOG_DOMAIN("mem-region");
 
+/* The page size the BIOS-window probe asks about (EFI_PAGE_SIZE). */
+#define MEM_REGION_PAGE  0x1000ULL
+
 /* The x86 legacy BIOS window [0xE0000, 0x100000) is always decoded by the
    chipset (shadow ROM), and $RCI, $SCB, the SMBIOS 2.x anchor and the ACPI
-   RSDP live there -- but firmware need not say so: a PowerEdge R6725's maps
+   RSDP live there (the specs that fix the range are cited at
+   AXL_MEM_BIOS_WINDOW_LO) -- but firmware need not say so: a PowerEdge R6725's maps
    leave it UNMAPPED (absent, or GCD NonExistent), which made every gated
    read skip a $RCI that was present. On x64 the merge reports it RESERVED
    wherever it would otherwise be UNMAPPED. No such window exists on AArch64. */
@@ -427,6 +432,74 @@ _axl_mem_region_merge(
     return AXL_OK;
 }
 
+bool
+_axl_mem_bios_window_usable(
+    AxlMemPagePresentFn  present,
+    void                *ctx)
+{
+    if (present == NULL) {
+        return true;   /* no page-table view: nothing says it would fault */
+    }
+    for (uint64_t page = AXL_MEM_BIOS_WINDOW_LO; page < AXL_MEM_BIOS_WINDOW_HI;
+         page += MEM_REGION_PAGE) {
+        if (!present(page, ctx)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// EDK2's x86 CpuDxe answers a not-present page with EFI_MEMORY_RP and a page
+// with no page-table entry with EFI_UNSUPPORTED; asked one page at a time, the
+// mixed-attribute EFI_NO_MAPPING cannot arise.
+bool
+_axl_mem_page_present_by_attributes(
+    uint64_t  page,
+    void     *ma)
+{
+    EFI_MEMORY_ATTRIBUTE_PROTOCOL *p = ma;
+    UINT64 attr = 0;
+    EFI_STATUS st = axl_efi_call(p->GetMemoryAttributes, 4, p,
+                                 (EFI_PHYSICAL_ADDRESS)page,
+                                 (UINT64)MEM_REGION_PAGE, &attr);
+    if (st == EFI_SUCCESS && (attr & EFI_MEMORY_RP) == 0) {
+        return true;
+    }
+    /* log-level: which page and why is said only here */
+    axl_debug("memory attributes: page 0x%llx not present (status 0x%llx, "
+              "attributes 0x%llx)", (unsigned long long)page,
+              (unsigned long long)st, (unsigned long long)attr);
+    return false;
+}
+
+void *
+_axl_mem_attribute_protocol(void)
+{
+    void *ma = NULL;
+    if (axl_protocol_find_guid((const AxlGuid *)&EFI_MEMORY_ATTRIBUTE_PROTOCOL_GUID, &ma)
+        != AXL_OK) {
+        return NULL;
+    }
+    return ma;
+}
+
+bool
+_axl_mem_bios_window_usable_here(void)
+{
+    void *ma = _axl_mem_attribute_protocol();
+    if (ma == NULL) {
+        return _axl_mem_bios_window_usable(NULL, NULL);
+    }
+    if (_axl_mem_bios_window_usable(_axl_mem_page_present_by_attributes, ma)) {
+        return true;
+    }
+    /* log-level: the region map's only sign that the rule is off is a
+       classification; the page and status are on the line before */
+    axl_debug("bios window: a page is not present, so the rule is off and the "
+              "firmware maps alone classify [0xE0000, 0x100000)");
+    return false;
+}
+
 static int
 build_regions(void)
 {
@@ -439,8 +512,11 @@ build_regions(void)
 
     AxlMemRegion *out = NULL;
     size_t        tn  = 0;
-    int rc = _axl_mem_region_merge(efi, ne, gcd, ng, MEM_REGION_BIOS_WINDOW_RULE,
-                                   &out, &tn);
+    /* The rule only where the page tables let a read through (see
+       _axl_mem_bios_window_usable): RESERVED over a not-present window would
+       turn a refused read into a #PF. */
+    bool bios_window = MEM_REGION_BIOS_WINDOW_RULE && _axl_mem_bios_window_usable_here();
+    int rc = _axl_mem_region_merge(efi, ne, gcd, ng, bios_window, &out, &tn);
     axl_free(efi);
     axl_free(gcd);
     if (rc != AXL_OK) {

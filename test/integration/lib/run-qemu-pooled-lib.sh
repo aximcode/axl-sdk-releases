@@ -440,9 +440,13 @@ rq() {
 }
 # timing NAME: the run's timing lines, seconds as S -- and a booted run's boot
 # reading as B, read or not (the stub's banner races its exit; a booted run's
-# reading is test-timing-lines.sh's subject, not this test's).
+# reading is test-timing-lines.sh's subject, not this test's). Less
+# axl-build.sh's note that it waited for another build in the same tree: a
+# run that builds (an --arch AARCH64 one) writes it there whenever the
+# suite's aa64 tree is busy, and it is no part of the run's timing.
 timing() {
-    sed -E -e 's/[0-9]+\.[0-9]{3}/S/g' -e '/mode=fg /s/ boot=(S|-) / boot=B /' "$WORK/$1.timing" 2>/dev/null
+    sed -E -e '/^axl-build\.sh: waited [0-9.]+ s for another build in /d' \
+        -e 's/[0-9]+\.[0-9]{3}/S/g' -e '/mode=fg /s/ boot=(S|-) / boot=B /' "$WORK/$1.timing" 2>/dev/null
 }
 # out NAME: the run's captured output less the Shell-extraction notes a
 # booted run prints when it finds the firmware's Shell (no part of this mode).

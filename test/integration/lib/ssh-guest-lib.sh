@@ -2,19 +2,11 @@
 # ssh-guest-lib.sh -- guest-log checks every AxlSsh suite that boots
 # ssh-server-selftest makes. Sourced after common-test.sh -- and CALLED only
 # once the suite has defined its own check(), which it uses -- by
-# test-ssh-auth-qemu.sh,
 # test-ssh-policy-qemu.sh, test-ssh-transport-qemu.sh and
-# lib/ssh-hostile-lib.sh (which carries it into the hostile, hostile-hooks,
+# lib/ssh-hostile-lib.sh (which carries it into the
 # admission, live-flood and send-teardown suites). Never run on its own.
 #
 # NOT A TEST. lib/discover.sh schedules test/integration/test-*.sh only.
-
-# ssh(1)'s whole line for AxlSsh's cap DISCONNECT -- the password cap and the
-# 20-request cap send sshd's one text for both (auth.c:343) with RFC 4253's
-# code 14. Only the port varies; a CR is allowed at the end (`ssh -vvv`
-# transcripts carry one). ONE copy, here: the auth, policy, hostile and
-# disconnect suites all read it.
-CAP_DISC_RE='^Received disconnect from 127\.0\.0\.1 port [0-9]+:14: Too many authentication failures'$'\r''?$'
 
 # ssh_check_no_reentry LABEL
 #

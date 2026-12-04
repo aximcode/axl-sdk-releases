@@ -248,7 +248,14 @@ SSHD_TARGET=204800
 #              (527e74d8): packed sshd.efi 281,088 -> 281,600 B, raw
 #              sshd.efi 733,184 -> 735,744 B, RELEASE sshd-dxe.efi
 #              545,280 -> 546,304 B.
-SSHD_LIMIT=281600
+#   282,112 B  The EFI 1.x shell's aliases read for the alias check and
+#              axl_shell_which (+512): sshd links no new code -- every
+#              loaded section of its RELEASE sshd.so is the same size --
+#              but the backend objects it links changed, and the packed
+#              image's LZMA stream crossed one 512 B step. Measured on
+#              2026-12-03 over the 281,600 B tree above (93136600):
+#              packed sshd.efi 281,600 -> 282,112 B.
+SSHD_LIMIT=282112
 # Every assertion below is counted once per arch, run or skipped.
 TOTAL=38
 SKIPPED=0

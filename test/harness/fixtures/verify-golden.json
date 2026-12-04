@@ -1,0 +1,2804 @@
+{
+ "C |  -- --print-ctest": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest-test: gate.docs",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest-test: gate.check-nx",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest-test: gate.check-nx",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest-test: gate.docs",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest-test: gate.check-nx",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest-test: gate.check-nx",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --no-docs": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest-test: gate.check-nx",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest-test: gate.check-nx",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --no-docs": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest-test: gate.check-nx",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest-test: gate.check-nx",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=x64": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=x64": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=aa64": {
+  "status": 0,
+  "stdout": [
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=aa64": {
+  "status": 0,
+  "stdout": [
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=lint": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=lint": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=gates": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=gates": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=imggates": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.check-nx",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: gate.check-nx",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=imggates": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.check-nx",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: gate.check-nx",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=qloop": {
+  "status": 0,
+  "stdout": [
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=qloop": {
+  "status": 0,
+  "stdout": [
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=docs": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.docs",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=docs": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.docs",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=x64,aa64,lint,gates,imggates,qloop,docs": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest-test: gate.docs",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest-test: gate.check-nx",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest-test: gate.check-nx",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=x64,aa64,lint,gates,imggates,qloop,docs": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest-test: gate.docs",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest-test: gate.check-nx",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest-test: gate.check-nx",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=aa64,gates": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=aa64,gates": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=x64,imggates": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest-test: gate.check-nx",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: gate.check-nx",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=x64,imggates": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest-test: gate.check-nx",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-test: gate.check-nx",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "LANG=C |  -- --print-ctest --only=x64,aa64,qloop": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "ENV-I |  -- --print-ctest --only=x64,aa64,qloop": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=x64 --apps=AxlTestAlpha": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=x64 --apps=AxlTestAlpha": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=x64,aa64 --apps=AxlTestAlpha,AxlTestBeta": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit.AxlTestBeta",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: unit.AxlTestAlpha",
+   "aa64-ctest-test: unit.AxlTestBeta",
+   "aa64-ctest-test: unit.inventory",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=x64,aa64 --apps=AxlTestAlpha,AxlTestBeta": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit.AxlTestBeta",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: unit.AxlTestAlpha",
+   "aa64-ctest-test: unit.AxlTestBeta",
+   "aa64-ctest-test: unit.inventory",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=aa64 --apps=AxlTestBeta": {
+  "status": 0,
+  "stdout": [
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: unit.AxlTestBeta",
+   "aa64-ctest-test: unit.inventory",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=aa64 --apps=AxlTestBeta": {
+  "status": 0,
+  "stdout": [
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: unit.AxlTestBeta",
+   "aa64-ctest-test: unit.inventory",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=x64,gates --apps=AxlTestAlpha": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=x64,gates --apps=AxlTestAlpha": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=x64 --apps=AxlTestAlpha,AxlTestAlpha": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=x64 --apps=AxlTestAlpha,AxlTestAlpha": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=x64 --apps=AxlTestAlpha --apps=AxlTestBeta": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps given twice; name every binary in one.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=x64 --apps=AxlTestAlpha --apps=AxlTestBeta": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps given twice; name every binary in one.",
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=x64 --apps=AxlTestGamma": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps names AxlTestGamma, not registered in {W}/repo/build/x64-debug (a binary added since the tree was configured? reconfigure: cmake --preset x64-debug)",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=x64 --apps=AxlTestGamma": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps names AxlTestGamma, not registered in {W}/repo/build/x64-debug (a binary added since the tree was configured? reconfigure: cmake --preset x64-debug)",
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=aa64 --apps=AxlTestGamma,AxlTestAlpha": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps names AxlTestGamma, not registered in {W}/repo/build/aa64-debug (a binary added since the tree was configured? reconfigure: cmake --preset aa64-debug)",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=aa64 --apps=AxlTestGamma,AxlTestAlpha": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps names AxlTestGamma, not registered in {W}/repo/build/aa64-debug (a binary added since the tree was configured? reconfigure: cmake --preset aa64-debug)",
+   ""
+  ]
+ },
+ "C |  -- --only=x64 --apps=AxlTestNope": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps names unknown unit binary 'AxlTestNope'.",
+   "           known: AxlTestAlpha AxlTestBeta AxlTestGamma",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --only=x64 --apps=AxlTestNope": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps names unknown unit binary 'AxlTestNope'.",
+   "           known: AxlTestAlpha AxlTestBeta AxlTestGamma",
+   ""
+  ]
+ },
+ "C |  -- --only=x64 --apps=AxlTestOmitted": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps names 'AxlTestOmitted', which the suite deliberately does NOT run (TEST_APPS_SKIP in test-axl.sh records why). It is excluded, not unknown; run its own test instead.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --only=x64 --apps=AxlTestOmitted": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps names 'AxlTestOmitted', which the suite deliberately does NOT run (TEST_APPS_SKIP in test-axl.sh records why). It is excluded, not unknown; run its own test instead.",
+   ""
+  ]
+ },
+ "C |  -- --only=lint --apps=AxlTestAlpha": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps=AxlTestAlpha names unit binaries, but neither the x64 nor the aa64 job is selected -- it would narrow nothing. Add x64 and/or aa64 to --only, or drop --apps.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --only=lint --apps=AxlTestAlpha": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps=AxlTestAlpha names unit binaries, but neither the x64 nor the aa64 job is selected -- it would narrow nothing. Add x64 and/or aa64 to --only, or drop --apps.",
+   ""
+  ]
+ },
+ "C |  -- --apps=": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps= was given an EMPTY value. That is a typo (or an unset variable), not a request to run everything.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --apps=": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --apps= was given an EMPTY value. That is a typo (or an unset variable), not a request to run everything.",
+   ""
+  ]
+ },
+ "C | ctl:listapps.rc=5 -- --only=x64 --apps=AxlTestAlpha": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: refusing to run -- 'test-axl.sh --list-apps' FAILED (exit 5). --apps was never validated against anything; this is not 'the list is empty'.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:listapps.rc=5 -- --only=x64 --apps=AxlTestAlpha": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: refusing to run -- 'test-axl.sh --list-apps' FAILED (exit 5). --apps was never validated against anything; this is not 'the list is empty'.",
+   ""
+  ]
+ },
+ "C | ctl:skipped.rc=1 -- --only=x64 --apps=AxlTestAlpha": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: refusing to run -- 'test-axl.sh --list-apps-skipped' FAILED; --apps cannot tell an excluded binary from an unknown one.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:skipped.rc=1 -- --only=x64 --apps=AxlTestAlpha": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: refusing to run -- 'test-axl.sh --list-apps-skipped' FAILED; --apps cannot tell an excluded binary from an unknown one.",
+   ""
+  ]
+ },
+ "C | ctl:listapps.empty= -- --only=x64 --apps=AxlTestAlpha": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: refusing to run -- 'test-axl.sh --list-apps' succeeded but named NO binaries, so --apps cannot be validated.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:listapps.empty= -- --only=x64 --apps=AxlTestAlpha": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: refusing to run -- 'test-axl.sh --list-apps' succeeded but named NO binaries, so --apps cannot be validated.",
+   ""
+  ]
+ },
+ "C |  -- --only=": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --only= was given an EMPTY value. That is a typo (or an unset variable), not a request to run every job.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --only=": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --only= was given an EMPTY value. That is a typo (or an unset variable), not a request to run every job.",
+   ""
+  ]
+ },
+ "C |  -- --only=make": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: the 'make' job is 'gates' since 5.0.0 (the Makefile is gone)",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --only=make": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: the 'make' job is 'gates' since 5.0.0 (the Makefile is gone)",
+   ""
+  ]
+ },
+ "C |  -- --only=makeimg": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: the 'makeimg' job is 'imggates' since 5.0.0 (the Makefile is gone)",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --only=makeimg": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: the 'makeimg' job is 'imggates' since 5.0.0 (the Makefile is gone)",
+   ""
+  ]
+ },
+ "C |  -- --only=x64,,aa64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --only names unknown job '' (known: x64 aa64 lint gates imggates qloop docs tests)",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --only=x64,,aa64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --only names unknown job '' (known: x64 aa64 lint gates imggates qloop docs tests)",
+   ""
+  ]
+ },
+ "C |  -- --only=x64,bogus": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --only names unknown job 'bogus' (known: x64 aa64 lint gates imggates qloop docs tests)",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --only=x64,bogus": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --only names unknown job 'bogus' (known: x64 aa64 lint gates imggates qloop docs tests)",
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --only=x64 --only=aa64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --only given twice; name every job in one.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --only=x64 --only=aa64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --only given twice; name every job in one.",
+   ""
+  ]
+ },
+ "C |  -- --print-ctest --no-docs --only=docs": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --no-docs and --only both choose the jobs; leave docs out of --only instead.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --print-ctest --no-docs --only=docs": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --no-docs and --only both choose the jobs; leave docs out of --only instead.",
+   ""
+  ]
+ },
+ "C |  -- --only=tests": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: the tests job is the integration and pytest tests --affected selects; give --affected",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --only=tests": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: the tests job is the integration and pytest tests --affected selects; give --affected",
+   ""
+  ]
+ },
+ "C |  -- --bogus": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: unknown option --bogus",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --bogus": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: unknown option --bogus",
+   ""
+  ]
+ },
+ "C |  -- --lint-files=src/a.c": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --lint-files is gone. The lint job is incremental: it re-checks exactly the TUs a change can reach, headers included, which a file list never did.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --lint-files=src/a.c": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --lint-files is gone. The lint job is incremental: it re-checks exactly the TUs a change can reach, headers included, which a file list never did.",
+   ""
+  ]
+ },
+ "C |  -- --help": {
+  "status": 0,
+  "stdout": [
+   "verify.sh \u2014 the pre-commit gate set.",
+   "Shim to `axltest verify`; see docs/AXL-Test-Runner-Port-Design.md \u00a77.",
+   "Full docs: CLAUDE.md \"Build gates\"; axltest verify --help",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "LANG=C |  -- --help": {
+  "status": 0,
+  "stdout": [
+   "verify.sh \u2014 the pre-commit gate set.",
+   "Shim to `axltest verify`; see docs/AXL-Test-Runner-Port-Design.md \u00a77.",
+   "Full docs: CLAUDE.md \"Build gates\"; axltest verify --help",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C |  -- --bogus --help": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: unknown option --bogus",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --bogus --help": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: unknown option --bogus",
+   ""
+  ]
+ },
+ "C |  -- --help --bogus": {
+  "status": 0,
+  "stdout": [
+   "verify.sh \u2014 the pre-commit gate set.",
+   "Shim to `axltest verify`; see docs/AXL-Test-Runner-Port-Design.md \u00a77.",
+   "Full docs: CLAUDE.md \"Build gates\"; axltest verify --help",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --help --bogus": {
+  "status": 0,
+  "stdout": [
+   "verify.sh \u2014 the pre-commit gate set.",
+   "Shim to `axltest verify`; see docs/AXL-Test-Runner-Port-Design.md \u00a77.",
+   "Full docs: CLAUDE.md \"Build gates\"; axltest verify --help",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C |  -- --only=nosuchjob --help": {
+  "status": 0,
+  "stdout": [
+   "verify.sh \u2014 the pre-commit gate set.",
+   "Shim to `axltest verify`; see docs/AXL-Test-Runner-Port-Design.md \u00a77.",
+   "Full docs: CLAUDE.md \"Build gates\"; axltest verify --help",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --only=nosuchjob --help": {
+  "status": 0,
+  "stdout": [
+   "verify.sh \u2014 the pre-commit gate set.",
+   "Shim to `axltest verify`; see docs/AXL-Test-Runner-Port-Design.md \u00a77.",
+   "Full docs: CLAUDE.md \"Build gates\"; axltest verify --help",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:list-fail-x64-debug= -- --print-ctest --only=x64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: cannot list {W}/repo/build/x64-debug's tests (ctest --show-only)",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:list-fail-x64-debug= -- --print-ctest --only=x64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: cannot list {W}/repo/build/x64-debug's tests (ctest --show-only)",
+   ""
+  ]
+ },
+ "C | ctl:list-fail-x64-debug= -- --print-ctest --only=qloop": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: cannot list {W}/repo/build/x64-debug's tests (ctest --show-only)",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:list-fail-x64-debug= -- --print-ctest --only=qloop": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: cannot list {W}/repo/build/x64-debug's tests (ctest --show-only)",
+   ""
+  ]
+ },
+ "C | put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[{\"name\":\"gate.lint\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:lint\"]}]}]} -- --print-ctest --only=x64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify.sh: the x64 tree registers none of the selected tests -- an empty selection is not a pass",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[{\"name\":\"gate.lint\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:lint\"]}]}]} -- --print-ctest --only=x64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify.sh: the x64 tree registers none of the selected tests -- an empty selection is not a pass",
+   ""
+  ]
+ },
+ "C | AXL_VERIFY_POOL=0 -- --print-ctest --only=x64,qloop": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=0",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=0",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=0))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | AXL_VERIFY_POOL=0 -- --print-ctest --only=x64,qloop": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=0",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=0",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=0))",
+   ""
+  ]
+ },
+ "C | AXL_VERIFY_POOL={W}/pool.sock -- --print-ctest --only=x64,aa64,qloop": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL={W}/pool.sock",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL={W}/pool.sock",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL={W}/pool.sock",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL={W}/pool.sock))",
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL={W}/pool.sock))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | AXL_VERIFY_POOL={W}/pool.sock -- --print-ctest --only=x64,aa64,qloop": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL={W}/pool.sock",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL={W}/pool.sock",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL={W}/pool.sock",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL={W}/pool.sock))",
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL={W}/pool.sock))",
+   ""
+  ]
+ },
+ "C | AXL_VERIFY_POOL_AGENT=stub-agent:4000 -- --print-ctest --only=x64,qloop": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL_AGENT=stub-agent:4000",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-env: AXL_IT_POOL_AGENT=stub-agent:4000",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | AXL_VERIFY_POOL_AGENT=stub-agent:4000 -- --print-ctest --only=x64,qloop": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL_AGENT=stub-agent:4000",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-env: AXL_IT_POOL_AGENT=stub-agent:4000",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C | AXL_VERIFY_UNIT_BUDGET=300 -- --print-ctest --only=x64,lint": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: TEST_MAX_DURATION=300",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: unit budget declared by the caller: 300 s (AXL_VERIFY_UNIT_BUDGET)",
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | AXL_VERIFY_UNIT_BUDGET=300 -- --print-ctest --only=x64,lint": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: TEST_MAX_DURATION=300",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: unit budget declared by the caller: 300 s (AXL_VERIFY_UNIT_BUDGET)",
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C | AXL_VERIFY_UNIT_BUDGET=12s -- --print-ctest --only=x64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: AXL_VERIFY_UNIT_BUDGET='12s' -- whole seconds expected",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | AXL_VERIFY_UNIT_BUDGET=12s -- --print-ctest --only=x64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: AXL_VERIFY_UNIT_BUDGET='12s' -- whole seconds expected",
+   ""
+  ]
+ },
+ "C | AXL_IT_Z=1 AXL_IT_A=1 AXL_PREP_X=1 AXL_ONE_Q=1 AXL_UNIT_B=1 AXL_UNIT_A=1 AXL_TEST_CACHE= TEST_MAX_DURATION=9 TEST_SKIP_RATCHET=1 TEST_APPS_ONLY=x TEST_TIMEOUT_SCALE=3 -- --print-ctest --only=qloop": {
+  "status": 0,
+  "stdout": [
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_IT_A",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_IT_Z",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_PREP_X",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_ONE_Q",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_UNIT_A",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_UNIT_B",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_TEST_CACHE",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: TEST_APPS_ONLY",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: TEST_SKIP_RATCHET",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: TEST_MAX_DURATION",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | AXL_IT_Z=1 AXL_IT_A=1 AXL_PREP_X=1 AXL_ONE_Q=1 AXL_UNIT_B=1 AXL_UNIT_A=1 AXL_TEST_CACHE= TEST_MAX_DURATION=9 TEST_SKIP_RATCHET=1 TEST_APPS_ONLY=x TEST_TIMEOUT_SCALE=3 -- --print-ctest --only=qloop": {
+  "status": 0,
+  "stdout": [
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_IT_A",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_IT_Z",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_PREP_X",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_ONE_Q",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_UNIT_A",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_UNIT_B",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: AXL_TEST_CACHE",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: TEST_APPS_ONLY",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: TEST_SKIP_RATCHET",
+   "qloop-ctest-env: -u",
+   "qloop-ctest-env: TEST_MAX_DURATION",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:nproc=fail -- --print-ctest --only=x64": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 2 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:nproc=fail -- --print-ctest --only=x64": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 2 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C | ctl:nproc=1 -- --print-ctest --only=x64,aa64": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:nproc=1 -- --print-ctest --only=x64,aa64": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-test: unit.one-boot",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C | ctl:nproc=16 -- --print-ctest --only=x64,qloop": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 16 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:nproc=16 -- --print-ctest --only=x64,qloop": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 16 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C | put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[\\n{\"name\":\"unit.one-boot\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"unit\"]}]},\\n{\"name\":\"unit.AxlTestAlpha\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"ENVIRONMENT\",\"value\":[\"TEST_TIMEOUT_SCALE=2\",\"AXL_ONE_POOL_SOCK=/nonexistent/stub-one.sock\"]}]},\\n{\"name\":\"unit.AxlTestBeta\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"ENVIRONMENT\",\"value\":[\"AXL_ONE_POOL_SOCK=/nonexistent/stub-two.sock\"]}]},\\n{\"name\":\"unit.inventory\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]}]}]} -- --print-ctest --only=x64,qloop": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: pooled, one leased guest per binary (AXL_IT_POOL=auto)",
+   "verify.sh: the x64 tree does not register gate.qloop -- the qloop job cannot run there",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[\\n{\"name\":\"unit.one-boot\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"unit\"]}]},\\n{\"name\":\"unit.AxlTestAlpha\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"ENVIRONMENT\",\"value\":[\"TEST_TIMEOUT_SCALE=2\",\"AXL_ONE_POOL_SOCK=/nonexistent/stub-one.sock\"]}]},\\n{\"name\":\"unit.AxlTestBeta\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"ENVIRONMENT\",\"value\":[\"AXL_ONE_POOL_SOCK=/nonexistent/stub-two.sock\"]}]},\\n{\"name\":\"unit.inventory\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]}]}]} -- --print-ctest --only=x64,qloop": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: pooled, one leased guest per binary (AXL_IT_POOL=auto)",
+   "verify.sh: the x64 tree does not register gate.qloop -- the qloop job cannot run there",
+   ""
+  ]
+ },
+ "C | put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[{\"name\":\"unit.one-boot\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]}]},{\"name\":\"integration.pool\",\"command\":[\"/usr/bin/bash\",\"-c\",\"echo\\s\\qthe\\spool\\sis\\soff:\\sAXL_IT_POOL=0\\q\"]}]} -- --print-ctest --only=x64": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (the pool is off: AXL_IT_POOL=0)",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[{\"name\":\"unit.one-boot\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]}]},{\"name\":\"integration.pool\",\"command\":[\"/usr/bin/bash\",\"-c\",\"echo\\s\\qthe\\spool\\sis\\soff:\\sAXL_IT_POOL=0\\q\"]}]} -- --print-ctest --only=x64": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (the pool is off: AXL_IT_POOL=0)",
+   ""
+  ]
+ },
+ "C | TMPDIR={W}/t\\sm\\q\u00e9$p -- --print-ctest --only=x64": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/t m'\u00e9$p/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file $'{W}/t m\\'\\303\\251$p/axl-verify.XXXXXX/x64-selected.txt' -j 8 --no-tests=error --output-on-failure --output-junit $'{W}/t m\\'\\303\\251$p/axl-verify.XXXXXX/x64.xml' --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | TMPDIR={W}/t\\sm\\q\u00e9$p -- --print-ctest --only=x64": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/t m'\u00e9$p/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/t\\ m\\'\u00e9\\$p/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/t\\ m\\'\u00e9\\$p/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C | put:stage-stale/include/axl-sdk/axl/axl.h=/*\\solder\\s*/ AXL_SDK_PREFIX={S}/stage-stale put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[\\n{\"name\":\"unit.AxlTestAlpha\",\"properties\":[{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]},\\n{\"name\":\"unit.inventory\",\"properties\":[{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]},\\n{\"name\":\"unit.one-boot\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]},\\n{\"name\":\"gate.lint\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:lint\"]}]}]} -- --print-ctest --only=x64,lint": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "",
+   "*** STAGED SDK IS STALE \u2014 run: ./scripts/install.sh --arch all --cpp",
+   "    include/axl and the staged copy differ, so any test that",
+   "    exercises the staged SDK would report on the PREVIOUS build.",
+   "      Files {W}/repo/include/axl/axl.h and {W}/repo/stage-stale/include/axl-sdk/axl/axl.h differ",
+   "",
+   "verify.sh: refusing to run -- x64 needs the integration.prep fixture, which refuses a stale stage; restage as above, or run only what does not need it: --only=lint",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | put:stage-stale/include/axl-sdk/axl/axl.h=/*\\solder\\s*/ AXL_SDK_PREFIX={S}/stage-stale put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[\\n{\"name\":\"unit.AxlTestAlpha\",\"properties\":[{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]},\\n{\"name\":\"unit.inventory\",\"properties\":[{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]},\\n{\"name\":\"unit.one-boot\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]},\\n{\"name\":\"gate.lint\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:lint\"]}]}]} -- --print-ctest --only=x64,lint": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "",
+   "*** STAGED SDK IS STALE \u2014 run: ./scripts/install.sh --arch all --cpp",
+   "    include/axl and the staged copy differ, so any test that",
+   "    exercises the staged SDK would report on the PREVIOUS build.",
+   "      Files {W}/repo/include/axl/axl.h and {W}/repo/stage-stale/include/axl-sdk/axl/axl.h differ",
+   "",
+   "verify.sh: refusing to run -- x64 needs the integration.prep fixture, which refuses a stale stage; restage as above, or run only what does not need it: --only=lint",
+   ""
+  ]
+ },
+ "C | put:stage-stale/include/axl-sdk/axl/axl.h=/*\\solder\\s*/ AXL_SDK_PREFIX={S}/stage-stale put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[{\"name\":\"unit.one-boot\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]}]} -- --print-ctest --only=x64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "",
+   "*** STAGED SDK IS STALE \u2014 run: ./scripts/install.sh --arch all --cpp",
+   "    include/axl and the staged copy differ, so any test that",
+   "    exercises the staged SDK would report on the PREVIOUS build.",
+   "      Files {W}/repo/include/axl/axl.h and {W}/repo/stage-stale/include/axl-sdk/axl/axl.h differ",
+   "",
+   "verify.sh: refusing to run -- x64 needs the integration.prep fixture, which refuses a stale stage; restage as above",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | put:stage-stale/include/axl-sdk/axl/axl.h=/*\\solder\\s*/ AXL_SDK_PREFIX={S}/stage-stale put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[{\"name\":\"unit.one-boot\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]}]} -- --print-ctest --only=x64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "",
+   "*** STAGED SDK IS STALE \u2014 run: ./scripts/install.sh --arch all --cpp",
+   "    include/axl and the staged copy differ, so any test that",
+   "    exercises the staged SDK would report on the PREVIOUS build.",
+   "      Files {W}/repo/include/axl/axl.h and {W}/repo/stage-stale/include/axl-sdk/axl/axl.h differ",
+   "",
+   "verify.sh: refusing to run -- x64 needs the integration.prep fixture, which refuses a stale stage; restage as above",
+   ""
+  ]
+ },
+ "C | put:stage-same/include/axl-sdk/axl/axl.h=/*\\sstub\\s*/\\n AXL_SDK_PREFIX={S}/stage-same put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[{\"name\":\"unit.one-boot\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]}]} -- --print-ctest --only=x64": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | put:stage-same/include/axl-sdk/axl/axl.h=/*\\sstub\\s*/\\n AXL_SDK_PREFIX={S}/stage-same put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[{\"name\":\"unit.one-boot\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]}]} -- --print-ctest --only=x64": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: unit.one-boot",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   ""
+  ]
+ },
+ "C | put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[\\n{\"name\":\"unit.one-boot\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]},\\n{\"name\":\"weird.thing\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]}]} -- --print-ctest --only=x64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify.sh: cannot tell which of x64's selected tests need integration.prep: jq: error (at {W}/tmp/axl-verify.XXXXXX/x64-listing.json:3): weird.thing needs integration.prep but belongs to no verify job",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | put:build/x64-debug/stub-listing.json={\"kind\":\"ctestInfo\",\"tests\":[\\n{\"name\":\"unit.one-boot\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]},\\n{\"name\":\"weird.thing\",\"properties\":[{\"name\":\"LABELS\",\"value\":[\"verify:x64\"]},{\"name\":\"FIXTURES_REQUIRED\",\"value\":[\"integration.prep\"]}]}]} -- --print-ctest --only=x64": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))",
+   "verify.sh: cannot tell which of x64's selected tests need integration.prep: jq: error (at {W}/tmp/axl-verify.XXXXXX/x64-listing.json:3): weird.thing needs integration.prep but belongs to no verify job",
+   ""
+  ]
+ },
+ "C |  -- --affected --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --affected given twice; name one base.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --affected --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --affected given twice; name one base.",
+   ""
+  ]
+ },
+ "C |  -- --affected=": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --affected= was given an EMPTY base; drop the = for HEAD, or name one.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --affected=": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --affected= was given an EMPTY base; drop the = for HEAD, or name one.",
+   ""
+  ]
+ },
+ "C |  -- --affected --apps=AxlTestAlpha": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --affected and --apps each name the unit binaries; pick one.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --affected --apps=AxlTestAlpha": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --affected and --apps each name the unit binaries; pick one.",
+   ""
+  ]
+ },
+ "C |  -- --only=lint --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --affected chooses unit binaries and tests, but none of x64, aa64 and tests is selected -- it would narrow nothing.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --only=lint --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --affected chooses unit binaries and tests, but none of x64, aa64 and tests is selected -- it would narrow nothing.",
+   ""
+  ]
+ },
+ "C |  -- --only=tests --print-ctest": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: the tests job is the integration and pytest tests --affected selects; give --affected",
+   ""
+  ]
+ },
+ "en_US.UTF-8 |  -- --only=tests --print-ctest": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: the tests job is the integration and pytest tests --affected selects; give --affected",
+   ""
+  ]
+ },
+ "C | ctl:sel-X64.out=unit.AxlTestAlpha -- --print-ctest --only=x64 --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: AxlTestAlpha (the change since HEAD)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:sel-X64.out=unit.AxlTestAlpha -- --print-ctest --only=x64 --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: AxlTestAlpha (the change since HEAD)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:sel-X64.out=unit.AxlTestBeta\\nunit.AxlTestAlpha ctl:sel-AARCH64.out=unit.AxlTestAlpha -- --print-ctest --only=x64,aa64 --affected=v1.0": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: x64 AxlTestAlpha,AxlTestBeta; aa64 AxlTestAlpha (the change since v1.0)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit.AxlTestBeta",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: unit.AxlTestAlpha",
+   "aa64-ctest-test: unit.inventory",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:sel-X64.out=unit.AxlTestBeta\\nunit.AxlTestAlpha ctl:sel-AARCH64.out=unit.AxlTestAlpha -- --print-ctest --only=x64,aa64 --affected=v1.0": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: x64 AxlTestAlpha,AxlTestBeta; aa64 AxlTestAlpha (the change since v1.0)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit.AxlTestBeta",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: unit.AxlTestAlpha",
+   "aa64-ctest-test: unit.inventory",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:sel-X64.out= -- --print-ctest --only=x64,lint --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no unit binary changed (base HEAD ?)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:sel-X64.out= -- --print-ctest --only=x64,lint --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no unit binary changed (base HEAD ?)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:sel-X64.out=unit.AxlTestOmitted -- --print-ctest --only=x64 --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: AxlTestOmitted is not run by the suite (test-axl.sh's skip list) -- dropped",
+   "verify: --affected: no unit binary the suite runs changed (base HEAD ?)",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:sel-X64.out=unit.AxlTestOmitted -- --print-ctest --only=x64 --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: AxlTestOmitted is not run by the suite (test-axl.sh's skip list) -- dropped",
+   "verify: --affected: no unit binary the suite runs changed (base HEAD ?)",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:sel-X64.out=unit.AxlTestOmitted\\nunit.AxlTestAlpha -- --print-ctest --only=x64 --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: AxlTestOmitted is not run by the suite (test-axl.sh's skip list) -- dropped",
+   "verify: --affected: AxlTestAlpha (the change since HEAD)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:sel-X64.out=unit.AxlTestOmitted\\nunit.AxlTestAlpha -- --print-ctest --only=x64 --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: AxlTestOmitted is not run by the suite (test-axl.sh's skip list) -- dropped",
+   "verify: --affected: AxlTestAlpha (the change since HEAD)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:sel-X64.out=unit.AxlTestAlpha\\nintegration.test-foo\\nintegration.test-bar\\npytest.tools/test_tools.py ctl:sel-AARCH64.out=unit.AxlTestBeta\\nunit-mp.AxlTestBeta\\nintegration.test-foo AXL_VERIFY_UNIT_BUDGET=300 -- --print-ctest --only=x64,tests,qloop --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: AxlTestAlpha (the change since HEAD)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS={W}/repo/test/integration/test-foo.sh {W}/repo/test/integration/test-bar.sh",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: TEST_MAX_DURATION=300",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest-test: integration.test-foo",
+   "x64-ctest-test: integration.test-bar",
+   "x64-ctest-test: pytest.tools/test_tools.py",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS={W}/repo/test/integration/test-foo.sh",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: TEST_MAX_DURATION=300",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: integration.test-foo",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: unit budget declared by the caller: 300 s (AXL_VERIFY_UNIT_BUDGET)",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:sel-X64.out=unit.AxlTestAlpha\\nintegration.test-foo\\nintegration.test-bar\\npytest.tools/test_tools.py ctl:sel-AARCH64.out=unit.AxlTestBeta\\nunit-mp.AxlTestBeta\\nintegration.test-foo AXL_VERIFY_UNIT_BUDGET=300 -- --print-ctest --only=x64,tests,qloop --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: AxlTestAlpha (the change since HEAD)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS={W}/repo/test/integration/test-foo.sh {W}/repo/test/integration/test-bar.sh",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: TEST_MAX_DURATION=300",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest-test: integration.test-foo",
+   "x64-ctest-test: integration.test-bar",
+   "x64-ctest-test: pytest.tools/test_tools.py",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS={W}/repo/test/integration/test-foo.sh",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: TEST_MAX_DURATION=300",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: integration.test-foo",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   "verify: unit budget declared by the caller: 300 s (AXL_VERIFY_UNIT_BUDGET)",
+   ""
+  ]
+ },
+ "C | ctl:sel-X64.out=integration.test-foo -- --print-ctest --only=tests --affected": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS={W}/repo/test/integration/test-foo.sh",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: integration.test-foo",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:sel-X64.out=integration.test-foo -- --print-ctest --only=tests --affected": {
+  "status": 0,
+  "stdout": [
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS={W}/repo/test/integration/test-foo.sh",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1",
+   "x64-ctest-test: integration.test-foo",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:sel-X64.out= -- --print-ctest --only=x64,tests --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no unit binary changed (base HEAD ?)",
+   "verify: --affected: no integration or pytest test reached (base HEAD ?)",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:sel-X64.out= -- --print-ctest --only=x64,tests --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no unit binary changed (base HEAD ?)",
+   "verify: --affected: no integration or pytest test reached (base HEAD ?)",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:sel.rc=3 -- --print-ctest --only=x64 --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: --affected: the selector could not judge (exit 3) -- refusing rather than running nothing or everything",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:sel.rc=3 -- --print-ctest --only=x64 --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: --affected: the selector could not judge (exit 3) -- refusing rather than running nothing or everything",
+   ""
+  ]
+ },
+ "C | ctl:sel-X64.out=bogus.line -- --print-ctest --only=x64 --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: --affected: the selector printed a line it does not speak: bogus.line",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:sel-X64.out=bogus.line -- --print-ctest --only=x64 --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: --affected: the selector printed a line it does not speak: bogus.line",
+   ""
+  ]
+ },
+ "C | ctl:sel-X64.out=integration.test-nope -- --print-ctest --only=x64,tests --affected": {
+  "status": 2,
+  "stdout": [
+   "verify: --affected: no unit binary changed (base HEAD ?)",
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --affected: the selector named integration.test-nope, which the x64 tree does not register",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:sel-X64.out=integration.test-nope -- --print-ctest --only=x64,tests --affected": {
+  "status": 2,
+  "stdout": [
+   "verify: --affected: no unit binary changed (base HEAD ?)",
+   ""
+  ],
+  "stderr": [
+   "verify.sh: --affected: the selector named integration.test-nope, which the x64 tree does not register",
+   ""
+  ]
+ },
+ "C | ctl:skipped.rc=1 ctl:sel-X64.out=unit.AxlTestAlpha -- --print-ctest --only=x64 --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: refusing to run -- 'test-axl.sh --list-apps-skipped' FAILED; --affected cannot tell a skipped binary from a unit test.",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:skipped.rc=1 ctl:sel-X64.out=unit.AxlTestAlpha -- --print-ctest --only=x64 --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify.sh: refusing to run -- 'test-axl.sh --list-apps-skipped' FAILED; --affected cannot tell a skipped binary from a unit test.",
+   ""
+  ]
+ },
+ "C | ctl:wg.jobs=lint,docs ctl:sel-X64.out=unit.AxlTestAlpha\\nintegration.test-foo ctl:sel-AARCH64.out=integration.test-foo -- --print-ctest --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no aa64 unit binary changed (base HEAD ?)",
+   "verify: --affected: AxlTestAlpha (the change since HEAD)",
+   "verify: --affected: runs x64 lint docs tests (which-gates: jobs=lint,docs; the selector: 1 unit binary, 1 x64 test, 1 aa64 test)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS={W}/repo/test/integration/test-foo.sh",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest-test: gate.docs",
+   "x64-ctest-test: integration.test-foo",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS={W}/repo/test/integration/test-foo.sh",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: integration.test-foo",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:wg.jobs=lint,docs ctl:sel-X64.out=unit.AxlTestAlpha\\nintegration.test-foo ctl:sel-AARCH64.out=integration.test-foo -- --print-ctest --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no aa64 unit binary changed (base HEAD ?)",
+   "verify: --affected: AxlTestAlpha (the change since HEAD)",
+   "verify: --affected: runs x64 lint docs tests (which-gates: jobs=lint,docs; the selector: 1 unit binary, 1 x64 test, 1 aa64 test)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS={W}/repo/test/integration/test-foo.sh",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest-test: gate.docs",
+   "x64-ctest-test: integration.test-foo",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS={W}/repo/test/integration/test-foo.sh",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: integration.test-foo",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:wg.jobs=lint,docs,qloop -- --print-ctest --affected --no-docs": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: --no-docs: the docs job which-gates routed is not run",
+   "verify: --affected: no unit binary changed (base HEAD ?)",
+   "verify: --affected: runs lint qloop (which-gates: jobs=lint,docs,qloop; the selector: 0 unit binaries, 0 x64 tests, 0 aa64 tests)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:wg.jobs=lint,docs,qloop -- --print-ctest --affected --no-docs": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: --no-docs: the docs job which-gates routed is not run",
+   "verify: --affected: no unit binary changed (base HEAD ?)",
+   "verify: --affected: runs lint qloop (which-gates: jobs=lint,docs,qloop; the selector: 0 unit binaries, 0 x64 tests, 0 aa64 tests)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "qloop-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/qloop",
+   "qloop-ctest-env: AXL_PREP_TESTS=",
+   "qloop-ctest-env: AXL_IT_POOL=auto",
+   "qloop-ctest-test: gate.qloop",
+   "qloop-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/qloop-selected.txt -j 1 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/qloop.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:wg.jobs= -- --print-ctest --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no unit binary changed (base HEAD ?)",
+   "verify: --affected: the change reaches nothing verify runs (which-gates: jobs=)",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:wg.jobs= -- --print-ctest --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no unit binary changed (base HEAD ?)",
+   "verify: --affected: the change reaches nothing verify runs (which-gates: jobs=)",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:wg.jobs=docs -- --print-ctest --affected=v2.0": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no unit binary changed (base v2.0 ?)",
+   "verify: --affected: runs docs (which-gates: jobs=docs; the selector: 0 unit binaries, 0 x64 tests, 0 aa64 tests)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.docs",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:wg.jobs=docs -- --print-ctest --affected=v2.0": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no unit binary changed (base v2.0 ?)",
+   "verify: --affected: runs docs (which-gates: jobs=docs; the selector: 0 unit binaries, 0 x64 tests, 0 aa64 tests)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-test: gate.docs",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | ctl:wg.jobs=x64,gates,,imggates ctl:sel-AARCH64.out=unit.AxlTestBeta -- --print-ctest --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no x64 unit binary changed (base HEAD ?)",
+   "verify: --affected: AxlTestBeta (the change since HEAD)",
+   "verify: --affected: runs aa64 gates  imggates (which-gates: jobs=x64,gates,,imggates; the selector: 1 unit binary, 0 x64 tests, 0 aa64 tests)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest-test: gate.check-nx",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: unit.AxlTestBeta",
+   "aa64-ctest-test: unit.inventory",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest-test: gate.check-nx",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "en_US.UTF-8 | ctl:wg.jobs=x64,gates,,imggates ctl:sel-AARCH64.out=unit.AxlTestBeta -- --print-ctest --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no x64 unit binary changed (base HEAD ?)",
+   "verify: --affected: AxlTestBeta (the change since HEAD)",
+   "verify: --affected: runs aa64 gates  imggates (which-gates: jobs=x64,gates,,imggates; the selector: 1 unit binary, 0 x64 tests, 0 aa64 tests)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: gate.check-ascii",
+   "x64-ctest-test: gate.check-nx",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   "aa64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/aa64",
+   "aa64-ctest-env: AXL_PREP_TESTS=",
+   "aa64-ctest-env: AXL_IT_POOL=auto",
+   "aa64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "aa64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "aa64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "aa64-ctest-test: unit.AxlTestBeta",
+   "aa64-ctest-test: unit.inventory",
+   "aa64-ctest-test: gate.check-ascii",
+   "aa64-ctest-test: gate.check-nx",
+   "aa64-ctest: ctest --test-dir {W}/repo/build/aa64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/aa64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/aa64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "LANG=C | ctl:wg.jobs=lint ctl:sel-X64.out=unit.AxlTestAlpha -- --print-ctest --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no aa64 unit binary changed (base HEAD ?)",
+   "verify: --affected: AxlTestAlpha (the change since HEAD)",
+   "verify: --affected: runs x64 lint (which-gates: jobs=lint; the selector: 1 unit binary, 0 x64 tests, 0 aa64 tests)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "ENV-I | ctl:wg.jobs=lint ctl:sel-X64.out=unit.AxlTestAlpha -- --print-ctest --affected": {
+  "status": 0,
+  "stdout": [
+   "verify: --affected: no aa64 unit binary changed (base HEAD ?)",
+   "verify: --affected: AxlTestAlpha (the change since HEAD)",
+   "verify: --affected: runs x64 lint (which-gates: jobs=lint; the selector: 1 unit binary, 0 x64 tests, 0 aa64 tests)",
+   "x64-ctest-env: AXL_IT_LOGDIR={W}/tmp/axl-verify.XXXXXX/x64",
+   "x64-ctest-env: AXL_PREP_TESTS=",
+   "x64-ctest-env: AXL_IT_POOL=auto",
+   "x64-ctest-env: AXL_UNIT_TIMEOUT_SCALE=2",
+   "x64-ctest-env: AXL_UNIT_BUDGET_SCALE=1.40",
+   "x64-ctest-env: AXL_UNIT_NO_WRITE=1",
+   "x64-ctest-test: unit.AxlTestAlpha",
+   "x64-ctest-test: unit-mp.AxlTestAlpha",
+   "x64-ctest-test: unit.inventory",
+   "x64-ctest-test: gate.lint",
+   "x64-ctest: ctest --test-dir {W}/repo/build/x64-debug --tests-from-file {W}/tmp/axl-verify.XXXXXX/x64-selected.txt -j 8 --no-tests=error --output-on-failure --output-junit {W}/tmp/axl-verify.XXXXXX/x64.xml --test-output-size-passed 8388608 --test-output-size-failed 8388608",
+   ""
+  ],
+  "stderr": [
+   ""
+  ]
+ },
+ "C | AXL_WHICH_GATES={W}/wg-fail.sh -- --print-ctest --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "which-gates: boom",
+   "verify: --affected: which-gates could not judge the change (exit 3) -- refusing rather than running nothing or everything",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-fail.sh -- --print-ctest --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "which-gates: boom",
+   "verify: --affected: which-gates could not judge the change (exit 3) -- refusing rather than running nothing or everything",
+   ""
+  ]
+ },
+ "C | AXL_WHICH_GATES={W}/wg-nojobs.sh -- --print-ctest --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: --affected: which-gates could not judge the change (exit 0) -- refusing rather than running nothing or everything",
+   ""
+  ]
+ },
+ "en_US.UTF-8 | AXL_WHICH_GATES={W}/wg-nojobs.sh -- --print-ctest --affected": {
+  "status": 2,
+  "stdout": [
+   ""
+  ],
+  "stderr": [
+   "verify: --affected: which-gates could not judge the change (exit 0) -- refusing rather than running nothing or everything",
+   ""
+  ]
+ }
+}

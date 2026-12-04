@@ -88,6 +88,14 @@ CRITICAL_C_FLAGS = [
 # an image that links one way and not the other. (--fatal-warnings is
 # in-tree only, deliberately: a consumer's link must not fail on a warning
 # its own objects cause.)
+#
+# `-Map=<image>.so.map` is intentionally NOT in this list and NOT in
+# AXL_LDFLAGS_EFI: it is a debug-only tool flag (ld's direct -Map=, not
+# -Wl,-Map=) added in a generator expression ($<$<CONFIG:Debug>:...>) inside
+# axl_efi_image's add_custom_command in AxlImages.cmake, so
+# cmake_set("AXL_LDFLAGS_EFI") never captures it and the comparison below
+# cannot see it. axl-cc and the CMake package produce no maps; the difference
+# is intentional (P8 of the runner port).
 CRITICAL_LD_FLAGS = [
     "-nostdlib",          # no host crt or libc in an image
     "-shared",            # a relocatable image the crt0 self-relocates

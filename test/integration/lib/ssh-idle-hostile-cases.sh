@@ -5,7 +5,7 @@
 # against HOSTILE byte-level peers (ssh-peer.py): above all the peer that
 # output backpressure has paused and that then half-closes, which held its
 # slot for as long as it did not read until the idle rules bounded it.
-# lib/ssh-idle-cases.sh proves the same rules against a real ssh(1).
+# test/net/ssh/test_ssh_idle.py proves the same rules against a real ssh(1).
 #
 # THREE TESTS, ONE BODY. This was test-ssh-idle-hostile-qemu.sh, one boot
 # running all five scenarios; one boot is the unit the runner's pool
@@ -59,8 +59,8 @@
 # waits are loose sanity limits. The bound already spends a whole tick per
 # probe interval; what it cannot contain is a tick the loop DISPATCHES late,
 # and C's check allows 1 s for that across its three deciding ticks, as
-# lib/ssh-idle-cases.sh does: the window holds fifteen connected holders,
-# and a loaded host delays a dispatch whatever they are doing.
+# test/net/ssh/test_ssh_idle.py does: the window holds fifteen connected
+# holders, and a loaded host delays a dispatch whatever they are doing.
 #
 # THE ONE-FREE-SLOT SERVER. C and D are each filled with fifteen real
 # `ssh -N` holders before their scenario (hostile_fill_slots): an

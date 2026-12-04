@@ -530,7 +530,7 @@ copy-then-unlink fallback), documented under "Write path" above.
 
 ## Validation
 
-- **Codec** — `test/unit/axl-test-9p.c` (`AxlTest9p`): message framing,
+- **Codec** — `test/9p/axl-test-9p.c` (`AxlTest9p`): message framing,
   strings, cursors, and the pure wire-arithmetic bounds helpers
   (`s9p_write_grow_ok`, `s9p_readdir_resume`, …), both arches.
 - **Client + mount** — `test/integration/test-9p-qemu.sh`: a UEFI guest

@@ -3,9 +3,10 @@
 # --affected` run behind test-affected-frontends.sh's --print-ctest cases: a
 # selection the run partly excludes runs the rest, and the closing banner
 # says what it left out.
-# selftest-schedule: tree -- it RUNS ctest on build/x64-debug, which one run
-# at a time may hold. Inside the suite that run is the suite's own, so this
-# case was refused there (exit 2) and lives here, outside discovery.
+# It RUNS ctest on its tree, which one run at a time may hold: inside the
+# suite that run is the suite's own, so this case was refused there (exit 2)
+# and lives here, outside discovery -- in its OWN configured tree
+# (lib/private-tree.sh: private_reexec), so it runs beside the other self-tests.
 #
 # The selector is a stub like test-affected-frontends.sh's (through the
 # AXL_AFFECTED_TESTS seam), speaking CTest names (--format=ctest): one
@@ -15,6 +16,8 @@
 # Usage: ./test/integration/test-affected-frontends-selftest.sh
 
 source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+source "$(dirname "${BASH_SOURCE[0]}")/lib/private-tree.sh"
+private_reexec "$0" "$@"   # its own configured tree: runs beside the other self-tests
 
 set -uo pipefail
 
@@ -49,7 +52,7 @@ export AXL_AFFECTED_TESTS="$STUB"
 
 echo "=== run-integration.sh --affected, a real run ==="
 rc=0
-out=$(STUB_X64='integration.test-unit-ratchet\nintegration.test-console-device-fbcon-qemu' \
+out=$(STUB_X64='integration.test-unit-ratchet\nintegration.test-sendkey-render-qemu' \
       ./test/integration/run-integration.sh --ci --no-build --affected 2>&1) || rc=$?
 check "a partly-excluded selection runs the rest, and the closing banner says what it left out" \
     "$rc $(grep -c '^integration: PARTIAL -- --affected: ran the 1 test(s) the change since HEAD reaches, not the suite; not in this run: 1 more it reaches (named above)\.$' <<< "$out")" "0 1"

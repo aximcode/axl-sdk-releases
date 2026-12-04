@@ -184,7 +184,7 @@ chaining on success still stops, and not 1.
 The suite is the tree's CTest registration, not a file glob: every
 `test/integration/test-*.sh` (including the patched-QEMU / real-pointer
 `local-only` tests, which your dev box CAN run) and every pytest file under
-`test/integration/py/` as one bundle each (`ctest -L integration` lists
+`test/` as one bundle each (`ctest -L integration` lists
 them). Each test leases a pool guest where the registration says it can, and
 boots its own QEMU otherwise. `run-integration.sh` -- now a shim over
 `scripts/axltest test` -- is the everyday front end to the same registration;
@@ -586,7 +586,7 @@ a comment explaining its trigger).
      a style opinion, not a defect signal). Everything else `-Wextra` brings
      is enforced.
   2. clang-tidy over `src/` — the full `.clang-tidy` config.
-  3. clang-tidy over `test/unit/`, `tools/` **and `test/integration/`** —
+  3. clang-tidy over the unit tests under `test/`, `tools/` **and `test/integration/`** —
      **`bugprone-*` only** (`--checks='-clang-analyzer-*'`, which subtracts
      the analyzer from the shared config so the disabled-check list stays
      single-sourced).
@@ -600,7 +600,7 @@ a comment explaining its trigger).
 
   | Scope | `bugprone-*` | full config | what the difference is |
   |---|---|---|---|
-  | `test/unit/` | 0 | ~40 | the analyzer objecting to what unit tests do deliberately — casting `99` to an enum to pin the bad-enum error path, indexing a buffer the test has already asserted non-NULL |
+  | unit tests (`test/<module>/`) | 0 | ~40 | the analyzer objecting to what unit tests do deliberately — casting `99` to an enum to pin the bad-enum error path, indexing a buffer the test has already asserted non-NULL |
   | `tools/` | 0 | 10 | 4 × `security.PointerSub` on ordinary buffer arithmetic, 2 × garbage-value in `mkfixture.c`/`sysinfo.c`, and a `core.DivideZero` in `crashtest.c` — a tool whose entire purpose is to divide by zero |
   | `test/integration/` (`*.c`) | 0 (was 5) | 10 (was 15) | 4 × `security.PointerSub`, every one of them on `AXL_EMBED_SIZE`, which subtracts two linker symbols *by construction*; 2 × `core.CallAndMessage` on a vtable the fixture has already asserted non-NULL; 3 × `unix.StdCLibraryFunctions` and 1 × `insecureAPI.strcpy` on what the two libc fixtures *exist to do* — one of them is the deliberate `open(NULL, O_RDONLY)` assertion |
 
@@ -610,7 +610,7 @@ a comment explaining its trigger).
   `test/integration/` was measured at **5** `bugprone-*` findings the first
   time anything linted it — all `bugprone-assignment-in-if-condition`, all in
   `ssh-server-selftest.c`, all `(v = f()) != NULL` inside an `if`. They were
-  **fixed, not waived**: `src/`, `tools/` and `test/unit/` contain not one
+  **fixed, not waived**: `src/`, `tools/` and the unit tests contain not one
   instance of that idiom, because this pass has forbidden it everywhere it
   could see for as long as it has run, and a fixture is not where the house
   style gets an exemption.

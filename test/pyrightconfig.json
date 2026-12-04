@@ -1,0 +1,7 @@
+{
+  "include": ["."],
+  "exclude": ["integration", "fuzz", "pool", "fixtures", "**/__pycache__", "**/.*"],
+  "extraPaths": ["pool", "integration/lib"],
+  "typeCheckingMode": "strict",
+  "pythonVersion": "3.12"
+}

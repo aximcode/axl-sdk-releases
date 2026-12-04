@@ -44,10 +44,10 @@ cp "$PROJECT_DIR/scripts/release-suite.sh" "$PROJECT_DIR/scripts/ci-plan.sh" \
    "$PROJECT_DIR/scripts/ctest-report.py" "$REPO/scripts/"
 # ctest-report.py is a shim over axltest.runner.report, which it finds beside
 # itself in the repo: the package's init, the runner's and the module.
-mkdir -p "$REPO/test/integration/py/axltest/runner"
-cp "$PROJECT_DIR/test/integration/py/axltest/__init__.py" "$REPO/test/integration/py/axltest/"
-cp "$PROJECT_DIR/test/integration/py/axltest/runner/__init__.py" \
-   "$PROJECT_DIR/test/integration/py/axltest/runner/report.py" "$REPO/test/integration/py/axltest/runner/"
+mkdir -p "$REPO/test/axltest/runner"
+cp "$PROJECT_DIR/test/axltest/__init__.py" "$REPO/test/axltest/"
+cp "$PROJECT_DIR/test/axltest/runner/__init__.py" \
+   "$PROJECT_DIR/test/axltest/runner/report.py" "$REPO/test/axltest/runner/"
 # A DEBUG OVMF for every run below but the refusal's: empty stand-ins, as
 # find_debug_ovmf only checks that they are there and readable.
 mkdir -p "$TMP/dbgfv"; : > "$TMP/dbgfv/OVMF_CODE.fd"; : > "$TMP/dbgfv/OVMF_VARS.fd"
@@ -510,7 +510,7 @@ echo "=== run-integration.sh no longer certifies a release ==="
 # Its body is axltest.runner.test since the runner port (P4): the shim and the
 # module it runs, read together.
 RI="$PROJECT_DIR/test/integration/run-integration.sh"
-RI_PY="$PROJECT_DIR/test/integration/py/axltest/runner/test.py"
+RI_PY="$PROJECT_DIR/test/axltest/runner/test.py"
 check "run-integration.sh writes no release stamp" \
     "$(sed 's/#.*//' "$RI" "$RI_PY" | grep -c 'release_gate_write')" "0"
 check "...and says what does, where it used to stamp" \

@@ -71,7 +71,7 @@ typedef void (*AxlMemPreemptHook)(AxlMemPreemptPoint point);
  * Install (or clear, with NULL) the test preemption hook (debug builds
  * only).
  *
- * The seam test/unit/axl-test-mem.c uses to land an event notify in the
+ * The seam test/mem/axl-test-mem.c uses to land an event notify in the
  * exact middle of a list update -- the spot a timer interrupt can land on
  * real hardware, but only by chance. The hook runs inside AxlMem's
  * critical section, so it may only do what is legal at TPL_HIGH_LEVEL

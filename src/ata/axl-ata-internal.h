@@ -6,7 +6,7 @@
 
     Not shipped to SDK consumers. The module files in src/ata/ share these
     definitions; everything else goes through the public header <axl/axl-ata.h>.
-    The unit test (test/unit/axl-test-ata.c) also includes this to drive
+    The unit test (test/ata/axl-test-ata.c) also includes this to drive
     _axl_ata_exec against a fake EFI_ATA_PASS_THRU_PROTOCOL — the only way to
     pin the IoAlign-bounce contract without real ATA hardware.
 **/

@@ -44,6 +44,6 @@ the same Identify path for hardware-fixture capture.
 Internals: `axl-nvme.c` (enumeration + admin pass-thru over the EFI
 protocol; bounces transfer buffers through an `IoAlign`-satisfying
 allocation) and `axl-nvme-decode.c` (the pure, UEFI-free decoders).
-Unit tests in `test/unit/axl-test-nvme.c` exercise the decoders against
+Unit tests in `test/nvme/axl-test-nvme.c` exercise the decoders against
 spec-faithful buffers; `test/integration/test-nvme-qemu.sh` exercises
 the device path against an emulated `-device nvme`.

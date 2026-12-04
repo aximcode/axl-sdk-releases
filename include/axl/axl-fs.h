@@ -363,7 +363,8 @@ axl_fs_entry_is_read_only(const AxlFsEntry *e)
  * reports a file's current name. The rest of the fields hold the
  * file's stat data.
  *
- * @return AXL_OK on success, AXL_ERR on error.
+ * @return AXL_OK on success; AXL_NO_RESOURCES when memory ran out; AXL_ERR
+ *     on any other error (no such file among them).
  */
 int
 axl_file_info(

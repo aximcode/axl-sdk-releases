@@ -2,7 +2,7 @@
 """affected-tests.py -- the unit binaries and integration tests a change reaches.
 
 The command only: the selector is axltest.runner.select.affected
-(test/integration/py; docs/AXL-Test-Runner-Port-Design.md §4), and its
+(test/axltest; docs/AXL-Test-Runner-Port-Design.md §4), and its
 docstring is the contract -- the CLI, the output and the exit codes.
 
 runs_on is re-exported for the callers that load THIS file by path and ask
@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 # First on the path, so this checkout's axltest wins over any other one.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "test" / "integration" / "py"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "test"))
 
 from axltest.runner.select.affected import main, runs_on  # noqa: E402
 

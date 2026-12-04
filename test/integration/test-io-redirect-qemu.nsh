@@ -16,7 +16,7 @@ echo TYPE_ERR_END
 # multi-byte glyphs (each 2 raw bytes fused into one CJK-ish code
 # point). hexdump shows wire truth instead: dump both files and
 # look at the ASCII column for the raw marker (see PROBE 1 in
-# test-shell-pipe.sh for the same "hexdump shows wire truth"
+# py/tools/test_text_tools.py for the same "hexdump shows wire truth"
 # precedent with axl_stdin).
 echo HEX_OUT_BEGIN
 hexdump.efi out.txt
@@ -71,4 +71,14 @@ echo RAWCON_END
 echo RAWSPLIT_BEGIN
 io-streams.efi split
 echo RAWSPLIT_END
+# Text in three flushed writes, a CRLF and an e-acute each cut between two:
+# the file holds one CR (not CR CR LF) and the whole character.
+echo CRLF_BEGIN
+io-streams.efi crlf > crlf.txt
+hexdump.efi crlf.txt
+echo CRLF_END
+echo CRLFERR_BEGIN
+io-streams.efi crlferr 2> crlferr.txt
+hexdump.efi crlferr.txt
+echo CRLFERR_END
 echo R_DONE

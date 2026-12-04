@@ -6,7 +6,7 @@
 
     Not shipped to SDK consumers. src/hii/axl-hii.c shares these
     definitions; everything else goes through the public header
-    <axl/axl-hii.h>. The unit test (test/unit/axl-test-hii.c) also
+    <axl/axl-hii.h>. The unit test (test/hii/axl-test-hii.c) also
     includes this to drive `_axl_hii_parse_form_package` against
     synthetic IFR byte streams — the only way to pin the malformed-opcode
     bounds contract, since live OVMF/AAVMF emit only well-formed IFR.

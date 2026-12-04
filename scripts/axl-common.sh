@@ -56,6 +56,13 @@ if ! source "$(dirname "${BASH_SOURCE[0]}")/axl-trap.sh"; then
     return 1 2>/dev/null || exit 1
 fi
 
+# The directory this file was sourced from, resolved ONCE, now: the helpers
+# shipped beside it (axl-firmware-select.py, extract-fv-shell.py, and in a
+# source tree build-prefix.sh and axl-build.sh) are found from here. Read at
+# call time, a relative BASH_SOURCE names somewhere else after the caller's
+# cd. In a source tree this is scripts/; in an install, libexec/axl.
+_AXL_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
 # The checkout this file is in: the pool helpers below run ITS pool client,
 # whatever AXL_DIR a consumer points at.
 _AXL_COMMON_TREE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -213,7 +220,7 @@ axl_version_string() {
     fi
 
     # A staged/installed prefix: share/axl/version sits above this file.
-    d="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    d="$_AXL_COMMON_DIR"
     while [[ "$d" != "/" ]]; do
         if [[ -r "$d/share/axl/version" ]]; then
             cat "$d/share/axl/version"
@@ -961,7 +968,7 @@ AXL_FIRMWARE_REQUIRED_DRIVERS=(
 axl_firmware_lacks() {
     local sel req root
     local -a reqs=() cache=()
-    sel="$(dirname "${BASH_SOURCE[0]}")/axl-firmware-select.py"
+    sel="$_AXL_COMMON_DIR/axl-firmware-select.py"
     [[ -f "$sel" ]] && command -v python3 >/dev/null 2>&1 || return 1
     for req in "${AXL_FIRMWARE_REQUIRED_DRIVERS[@]}"; do reqs+=(--require "$req"); done
     root=$(axl_cache_root) && cache=(--cache "$root/axl/firmware-drivers")
@@ -1108,7 +1115,7 @@ _find_firmware_descriptors() {
     # the host's install, which a pinned run takes nothing from.
     local sel req why=""
     local -a reqs=()
-    sel="$(dirname "${BASH_SOURCE[0]}")/axl-firmware-select.py"
+    sel="$_AXL_COMMON_DIR/axl-firmware-select.py"
     if ! command -v python3 >/dev/null 2>&1; then
         why="no python3 to read QEMU's firmware descriptors"
     elif [[ ! -f "$sel" ]]; then
@@ -1398,7 +1405,7 @@ _find_debug_ovmf_release() {
         why+=("$root: no release")
         return 1
     fi
-    sel="$(dirname "${BASH_SOURCE[0]}")/axl-firmware-select.py"
+    sel="$_AXL_COMMON_DIR/axl-firmware-select.py"
     for rel in "${rels[@]}"; do
         if ! command -v python3 >/dev/null 2>&1; then
             why+=("$root/$rel: not read (no python3)")
@@ -1486,14 +1493,15 @@ _shell_cache_key() {
 # a firmware's own Shell is always found before another image is looked at.
 _shell_extract() {
     local fw="$1" out="$2" tmpdir="$3" fwtool_host="$4"
-    local project_root extractor
-    project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    local extractor
     if [[ -n "$fwtool_host" ]] \
             && "$fwtool_host" extract "$fw" "$_SHELL_GUID" -o "$out" >/dev/null 2>&1 \
             && head -c2 "$out" | grep -q "MZ"; then
         return 0
     fi
-    extractor="$project_root/scripts/extract-fv-shell.py"
+    # BESIDE this file, never <root>/scripts/: an install puts both in
+    # libexec/axl, where <root>/scripts/ does not exist.
+    extractor="$_AXL_COMMON_DIR/extract-fv-shell.py"
     if [[ -f "$extractor" ]] && command -v python3 >/dev/null 2>&1 \
             && python3 "$extractor" "$fw" -o "$out" 2>/dev/null \
             && head -c2 "$out" | grep -q "MZ"; then
@@ -1557,7 +1565,7 @@ find_shell_efi() {
     # the user cache -- so a firmware rebuilt in place, or a second image in
     # the same directory, never gets another's Shell.
     local sel shipped="" c
-    sel="$(dirname "${BASH_SOURCE[0]}")/axl-firmware-select.py"
+    sel="$_AXL_COMMON_DIR/axl-firmware-select.py"
     if [[ -f "$sel" ]] && command -v python3 >/dev/null 2>&1; then
         local why_not rc=0
         shipped=$(python3 -I "$sel" --shipped-shell "$FW_CODE" 2>/dev/null) || rc=$?
@@ -1586,16 +1594,19 @@ find_shell_efi() {
     #    over a distro/system package (tier 4) because the extracted Shell is
     #    guaranteed to match the firmware in use — a mismatched package Shell
     #    starts but hangs before its banner.
-    local tmpdir pe_body fwtool_host
+    local tmpdir pe_body fwtool_host="" here="$_AXL_COMMON_DIR"
     tmpdir=$(mktemp -d)
     pe_body="$tmpdir/Shell.efi"
     # The native fwtool (the C build of the AXL firmware parser), built once
-    # here if it is not yet; "" when it cannot be: the other extractors run.
-    fwtool_host="$("$(dirname "${BASH_SOURCE[0]}")/build-prefix.sh" --abs x64)/build/fwtool-host"
-    if [[ ! -x "$fwtool_host" ]]; then
-        "$(dirname "${BASH_SOURCE[0]}")/axl-build.sh" ARCH=x64 fwtool-host >/dev/null 2>&1 || true
+    # here if it is not yet -- in a source tree only: an install ships neither
+    # build-prefix.sh nor axl-build.sh, and there the Python extractor runs.
+    if [[ -x "$here/build-prefix.sh" ]]; then
+        fwtool_host="$("$here/build-prefix.sh" --abs x64)/build/fwtool-host"
+        if [[ ! -x "$fwtool_host" ]]; then
+            "$here/axl-build.sh" ARCH=x64 fwtool-host >/dev/null 2>&1 || true
+        fi
+        [[ -x "$fwtool_host" ]] || fwtool_host=""
     fi
-    [[ -x "$fwtool_host" ]] || fwtool_host=""
     if _shell_extract "$FW_CODE" "$pe_body" "$tmpdir" "$fwtool_host"; then
         # Beside the firmware when that directory is writable.
         if _shell_cache_put "$pe_body" "$cached"; then
@@ -1708,7 +1719,7 @@ find_shell_efi() {
 # --------------------------------------------------------------------------
 find_shell_launcher() {
     local arch="$1" build="${2:-build}"
-    local scripts_dir project_root native_arch launcher
+    local here="$_AXL_COMMON_DIR" native_arch launcher
     if [[ -n "${AXL_SHELL_LAUNCHER_BIN:-}" ]]; then
         if [[ -f "$AXL_SHELL_LAUNCHER_BIN" ]] &&
            head -c2 "$AXL_SHELL_LAUNCHER_BIN" | grep -q "MZ"; then
@@ -1717,10 +1728,11 @@ find_shell_launcher() {
         fi
         return 1
     fi
-    scripts_dir="$(dirname "${BASH_SOURCE[0]}")"
-    project_root="$(cd "$scripts_dir/.." && pwd)"
+    # A source tree's own build only: an install ships no launcher, nor the
+    # build-prefix.sh and axl-build.sh that would find or build one.
+    [[ -x "$here/build-prefix.sh" ]] || return 1
     native_arch="$(arch_dir "$arch")"
-    launcher="$("$project_root/scripts/build-prefix.sh" --abs "$native_arch")/axl-shell-launcher.efi"
+    launcher="$("$here/build-prefix.sh" --abs "$native_arch")/axl-shell-launcher.efi"
     # Always invoke the build (not just when the .efi is absent): the launcher
     # depends on its source and libaxl.a, so a PRESENT-BUT-STALE binary — built
     # against an older library — must be rebuilt, not reused. ninja's
@@ -1728,7 +1740,7 @@ find_shell_launcher() {
     # stale launcher was the cause of a hang mistaken for the launcher being
     # broken.)
     if [[ "$build" == "build" ]]; then
-        "$project_root/scripts/axl-build.sh" ARCH="$native_arch" shell-launcher >/dev/null 2>&1 || true
+        "$here/axl-build.sh" ARCH="$native_arch" shell-launcher >/dev/null 2>&1 || true
     fi
     if [[ -f "$launcher" ]] && head -c2 "$launcher" | grep -q "MZ"; then
         echo "$launcher"
@@ -2335,11 +2347,49 @@ cpu_policy_init() {
 # that process does -- for a guest that outlives the run being measured (a
 # leased pool guest: run-qemu.sh's pooled mode passes a sentinel it kills when
 # the run ends).
+#
+# With CPU_RUNDELAY=1 (opt-in: test-cpu-spike-qemu.sh sets it; nothing else
+# pays for it), OUT.rundelay: "<longest_unstarved_ms> <window_ms>" -- the
+# witness that tells "the guest did not spin" from "the guest was not let
+# run", judged per reading as the detector judges cores. Each 0.2 s reading
+# takes the QEMU thread that most WANTED the CPU (schedstat field 1, time
+# running, plus field 2, time runnable but waiting) -- the vCPU, when the
+# guest spins -- and calls the reading starved when that thread waited more
+# than 1 - CPU_THRESHOLD of it: it could not have held the threshold. The
+# longest run of unstarved readings is reported; a detector that missed a
+# spike with a stretch of CPU_SUSTAIN unstarved behind it has no excuse. A
+# thread is counted from its second reading (no history before). Absent when
+# nothing was measured: not measured, never 0.
 cpu_sampler() {
     local qpid="$1" out="$2" until="${3:-$1}"
     local hz; hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
     awk -v pid="$qpid" -v until_pid="$until" -v hz="$hz" -v interval=0.2 \
-        -v warmup="$CPU_WARMUP" -v thr="$CPU_THRESHOLD" '
+        -v warmup="$CPU_WARMUP" -v thr="$CPU_THRESHOLD" \
+        -v rdfile="$([[ "${CPU_RUNDELAY:-}" == 1 ]] && printf '%s' "$out.rundelay")" '
+    # One reading of every thread of p: run[tid] (ns on a CPU) and
+    # wait[tid] (ns runnable, waiting for one). Returns how many were read.
+    function sched(p, run, wait,    cmd, tid, f, line, s, n) {
+        delete run; delete wait; n = 0
+        cmd = "ls /proc/" p "/task 2>/dev/null"
+        while ((cmd | getline tid) > 0) {
+            f = "/proc/" p "/task/" tid "/schedstat"
+            if ((getline line < f) > 0) {
+                split(line, s, " ")
+                if (s[1] ~ /^[0-9]+$/ && s[2] ~ /^[0-9]+$/) {
+                    run[tid] = s[1]; wait[tid] = s[2]; n++
+                }
+            }
+            close(f)
+        }
+        close(cmd)
+        return n
+    }
+    function uptime_ms(    line, u) {
+        if ((getline line < "/proc/uptime") <= 0) { close("/proc/uptime"); return -1 }
+        close("/proc/uptime")
+        split(line, u, " ")
+        return int(u[1] * 1000)
+    }
     function read_total(p,    line, n, after, f) {
         if ((getline line < ("/proc/" p "/stat")) <= 0) {
             close("/proc/" p "/stat"); return -1
@@ -2367,11 +2417,38 @@ cpu_sampler() {
         }
         prev = read_total(pid)
         if (prev < 0) { print "0.00 0.00 0.000"; exit 0 }
+        if (rdfile != "") { have = sched(pid, pr, pw); pt = uptime_ms(); t0 = pt }
+        ustreak = 0; ustreak_max = 0; nmeas = 0
         peak = 0; streak = 0; streak_max = 0; sum = 0; n = 0
         while (running()) {
             system("sleep " interval)
             cur = read_total(pid)
             if (cur < 0) break
+            # The witness reading (the window ends at the last reading QEMU
+            # was alive for; its /proc is gone after).
+            if (rdfile != "" && sched(pid, cr, cw) > 0) {
+                ct = uptime_ms(); best = -1; bw = 0
+                if (have > 0 && ct > pt) {
+                    for (k in cr) {
+                        if (!(k in pr) || cr[k] + 0 < pr[k] + 0 || cw[k] + 0 < pw[k] + 0) continue
+                        want = (cr[k] - pr[k]) + (cw[k] - pw[k])
+                        if (want > best) { best = want; bw = cw[k] - pw[k] }
+                    }
+                    if (best >= 0) {
+                        nmeas++; t1 = ct
+                        # starved: waited more than (1 - thr) of the reading
+                        if (bw > (1 - thr) * (ct - pt) * 1000000) {
+                            ustreak = 0
+                        } else {
+                            ustreak += ct - pt
+                            if (ustreak > ustreak_max) ustreak_max = ustreak
+                        }
+                    }
+                }
+                delete pr; delete pw
+                for (k in cr) { pr[k] = cr[k]; pw[k] = cw[k] }
+                have = 1; pt = ct
+            }
             d = cur - prev; prev = cur
             cores = d / (hz * interval)
             sum += cores; n++
@@ -2385,6 +2462,8 @@ cpu_sampler() {
         }
         # peak (max 0.2s reading) sustain_max (longest >=thr streak, s) mean (avg cores)
         printf "%.2f %.2f %.3f\n", peak, streak_max, (n > 0 ? sum / n : 0)
+        if (rdfile != "" && nmeas > 0 && t1 > t0)
+            printf "%d %d\n", ustreak_max, t1 - t0 > rdfile
     }' > "$out"
 }
 

@@ -1386,7 +1386,10 @@ Ranked by what the measurements say, not by what looked obvious first:
    split, and the split is sized rather than guessed: the local-only set is
    ~733 s of work over 6 workers, a 122 s floor, so the longest piece only has
    to get under that. **Four is the first split that reaches it** (largest
-   piece ~107 s); a fifth would buy nothing.
+   piece ~107 s); a fifth would buy nothing. (Superseded 2026-12-01: the
+   scenarios moved to the pool, `py/util/test_console_device.py` -- one lease,
+   a console hand-over and a restore per scenario, ~105 s for fifteen of
+   them; only fbcon's exit-to-boot-manager row still boots.)
 
    | | before | after |
    |---|--:|--:|
@@ -2084,7 +2087,7 @@ implemented:
 ## 15. REVISION 2026-11-07 — the suite is scheduled by CPU, not by load
 
 **What changed.** The integration suite's `ctest` call (`release-suite.sh`
-and `run-integration.sh`; not verify, below) dropped `--test-load` and
+and `run-integration.sh`; verify since 2026-12-02, §15.5) dropped `--test-load` and
 treats `-j` as a CPU budget: each test holds the slots its test-meta `cpu=`
 names (CTest's `PROCESSORS`, default 1), and the default budget is
 `suite_cpu_slots`, `nproc + 4` (`test/integration/lib/discover.sh`; `nproc*2`
@@ -2116,7 +2119,7 @@ the test's tree. `cpu = ceil(ratio - 0.25)`: a quarter of a CPU is noise.
 
 | test | CPU/wall | cpu= |
 |---|---|---|
-| test-cmake-ccache | 4.77-4.90 (3.37 solo by `/usr/bin/time`, 2026-11-13: the wrong direction for a solo run, so one method is off -- unresolved, cpu= unchanged) | 5 |
+| test-cmake-ccache | 7.6 solo by `/usr/bin/time` (2026-12-02, its configure-only checks now side by side: 28 s from 50; before that 4.77-4.90 in a suite run, and solo 3.37 on 2026-11-13, 4.2 on 2026-12-02) | 8 |
 | test-standard-guest | 3.28 | 4 |
 | test-host-deps-minimal | 1.88 (containers) | 2 |
 | test-http-rebind-storm-qemu | 1.86 | 2 |
@@ -2224,14 +2227,50 @@ orders by est= as before, and says so. Local `run-integration.sh` runs
 (cache on) still order by the tree's drifting file; ordering only, never a
 verdict.
 
-### 15.5 verify keeps its gate
+### 15.5 verify dropped its gate too (2026-12-02; it kept it until then)
 
-`verify.sh` runs two ctest processes at once, one per tree, and a
-`PROCESSORS` budget is per process: neither could see the other's. What they
-run are the unit guests and the gates, whose lint and docs jobs fan out to
-every CPU themselves, not tests with a measured `cpu=`. The load average is
-the one signal both share; verify's trees take about two minutes and its
-173 s was measured with the gate on.
+**Decision (Mike, on the measurements below).** `verify.sh` kept
+`-j (nproc+4)/2 --test-load nproc-2` per tree because it ran only the unit
+guests and the gates, about two minutes of it, and its two ctest processes
+cannot share one `PROCESSORS` budget. Both premises went when `--affected`
+began running the whole integration set (S12): a full run is 590 tests, and
+the gate held the x64 tree at 8 running tests, falling to 1-3 for minutes at
+a time while the box was 10-40% busy. Each tree's `-j` is now `nproc` -- together
+the suite's own `nproc*2` -- with no load gate.
+
+Full verifies on this 12-CPU host, the pool serving, the same tests (the
+gated run had no docs or qloop job; every other did):
+
+| per tree | x64 wall | aa64 wall | test work | first-attempt failures / UNJUDGED |
+|---|---|---|---|---|
+| 8, load gate 10 | 1386 s | 713 s | 12,053 s | 0 / 1 (`test-server-reject-stall`) |
+| 12, no gate | 991 s, 1016 s | 567 s, 585 s | 15,574 s, 15,987 s | first run 2 (`test-ssh-admission`, aa64; `test-ctest-pool-resource`, a shared-spec race since fixed) / 2; second run 1 (`test-net-latency`) / 0 unresolved, green |
+| 15 x64 + 9 aa64, no gate | 930 s | 716 s | 17,148 s | 3 / 2, and no verdict on one |
+
+12 was kept: -28% and -27% on x64, -20% and -18% on aa64, and the second
+run green with docs and qloop in it. 15/9 (x64 has 5/8 of the work) gained 6-8% on x64, lost 22-26% on
+aa64, held the host at 100% busy, and cost verdicts: three timing-judged
+tests failed an attempt and `test-server-reject-stall` was never judged.
+The cost at 12: of three full runs one ended with `test-server-reject-stall`
+UNJUDGED on x64 (exit 3; judged PASS re-run alone, as its message says) -- the
+load gate had kept that from happening. So verify now does as
+release-suite.sh: once the trees and qloop have ended, each tree's UNJUDGED
+tests run again alone (`ctest -j 1`, `<tree>-quiet`), and the report reads that
+verdict in their place, naming them; still UNJUDGED alone is still exit 3.
+ctest hands a freed slot to a one-slot test, so the tests with `cpu=2` or more
+wait for the tail, ~120 s of the 987. **Tried and dropped (2026-12-02):** nine
+of them measure about one CPU alone (container-lib 0.3, consumer-install,
+packages, sshd-rtk and standard-guest 0.5-0.6, host-deps-minimal,
+install-lifecycle, toolchain-variant and net-latency-starved 1.0-1.1), so they
+were declared 1 and started by cost (§15.2's table is the 2026-11-07 measurement,
+higher for most of them). One cold full verify each way (it also had
+test-cmake-ccache's parallel configures): x64 987 -> 970 s, aa64 552 -> 589 s,
+test work 15,375 -> 16,144 s. The tail went (the last one-slot test ended at
+926 s, the run at 969 s), but the work it held moved into minutes already at 12 running
+tests, some far slower (toolchain-variant 59 -> 127 s). Four tests took a second
+attempt in each run; the second also left `test-server-reject-stall` UNJUDGED
+(PASS alone). x64's 17 s is inside the spread of the runs without it (987, 991, 1016),
+aa64's 37 s is not a gain. Their `cpu=` stays.
 
 ### 15.6 Risks
 

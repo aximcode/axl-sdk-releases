@@ -42,9 +42,6 @@ check() {   # check NAME GOT WANT
 vr() {   # vr ARGS... -> verify mode's output, then "rc=N"
     python3 "$R" verify --logs /logs/here --known-apps 2 "$@" 2>&1; echo "rc=$?"
 }
-tb() {   # tb FILE RC -- a traceback's first and last line, and the exit status
-    echo "$(head -n 1 "$1") | $(tail -n 1 "$1") rc=$2"
-}
 
 echo "=== runner: a failed CLEANUP fixture alone exits 0 ==="
 # stubs.xml with its two failing tests dropped (all green), and its cleanup
@@ -118,21 +115,34 @@ check "control: the same jobs over runs that hold them are green" "$(tail -n 2 <
 "ALL GREEN (partial run -- NOT RUN: x64 aa64 imggates)
 rc=0"
 
-echo "=== exit 1 with a traceback: an input file it cannot read (§6 S7) ==="
-# §6 S7: current behaviour; P6 fixes it. --expect, --expect-x64/-aa64 and
-# --qloop-verdict are read with no try/except: an unreadable one is an
-# uncaught OSError -- exit 1 and a traceback, outside the documented 0/1/2/3
-# (exit 1 reads as "a test failed").
+echo "=== exit 2, said: an input file it cannot read (§6 S7) ==="
+# §6 S7 (fixed): --expect, --expect-x64/-aa64 and --qloop-verdict were read
+# with no try/except: an unreadable one was an uncaught OSError -- exit 1
+# (which reads as "a test failed") and a traceback. Now exit 2, "the report
+# could not be made", said as an unreadable --junit is.
 mkdir -p "$WORK/adir"
 python3 "$R" runner --junit "$FX/stubs.xml" --arch X64 --expect "$WORK/adir" > "$WORK/s7a.txt" 2>&1; rc=$?
-check "S7: runner --expect naming a directory: exit 1, a traceback" "$(tb "$WORK/s7a.txt" "$rc")" \
-    "Traceback (most recent call last): | IsADirectoryError: [Errno 21] Is a directory: '$WORK/adir' rc=1"
+check "S7: runner --expect naming a directory: exit 2, said" "$(cat "$WORK/s7a.txt") rc=$rc" \
+    "ctest-report: cannot read $WORK/adir: Is a directory rc=2"
 python3 "$R" verify --jobs tests --x64 "$FX/stubs.xml" --expect-x64 "$WORK/adir" > "$WORK/s7b.txt" 2>&1; rc=$?
-check "S7: verify --expect-x64 naming a directory: exit 1, a traceback" "$(tb "$WORK/s7b.txt" "$rc")" \
-    "Traceback (most recent call last): | IsADirectoryError: [Errno 21] Is a directory: '$WORK/adir' rc=1"
+check "S7: verify --expect-x64 naming a directory: exit 2, said" "$(cat "$WORK/s7b.txt") rc=$rc" \
+    "ctest-report: cannot read $WORK/adir: Is a directory rc=2"
 python3 "$R" verify --jobs tests --aa64 "$FX/stubs.xml" --expect-aa64 "$WORK/adir" > "$WORK/s7c.txt" 2>&1; rc=$?
-check "S7: verify --expect-aa64 naming a directory: exit 1, a traceback" "$(tb "$WORK/s7c.txt" "$rc")" \
-    "Traceback (most recent call last): | IsADirectoryError: [Errno 21] Is a directory: '$WORK/adir' rc=1"
+check "S7: verify --expect-aa64 naming a directory: exit 2, said" "$(cat "$WORK/s7c.txt") rc=$rc" \
+    "ctest-report: cannot read $WORK/adir: Is a directory rc=2"
+python3 "$R" units --junit "$FX/stubs.xml" --arch X64 --expect "$WORK/adir" > "$WORK/s7e.txt" 2>&1; rc=$?
+check "S7: units --expect naming a directory: exit 2, said" "$(cat "$WORK/s7e.txt") rc=$rc" \
+    "ctest-report: cannot read $WORK/adir: Is a directory rc=2"
+# ...and one that is not UTF-8 text (the review's M4): a UnicodeDecodeError
+# was a traceback too.
+printf 'integration.test-a\n\377\376\n' > "$WORK/notutf8.txt"
+python3 "$R" runner --junit "$FX/stubs.xml" --arch X64 --expect "$WORK/notutf8.txt" > "$WORK/s7f.txt" 2>&1; rc=$?
+check "S7: runner --expect that is not UTF-8: exit 2, said" "$(cat "$WORK/s7f.txt") rc=$rc" \
+    "ctest-report: cannot read $WORK/notutf8.txt: not UTF-8 text rc=2"
+# A --junit that cannot be read: the reason, not the path again.
+python3 "$R" runner --junit "$WORK/no-such.xml" --arch X64 > "$WORK/s7g.txt" 2>&1; rc=$?
+check "an unreadable --junit: exit 2, its reason once" "$(cat "$WORK/s7g.txt") rc=$rc" \
+    "ctest-report: cannot read $WORK/no-such.xml: No such file or directory rc=2"
 # --qloop-verdict is is_file()-guarded: a directory is "no verdict", and
 # only a file that exists and cannot be read raises.
 out=$(vr --jobs qloop --qloop "$FX/verify-qloop-judged.xml" --qloop-verdict "$WORK/adir")
@@ -145,8 +155,8 @@ if [[ -r "$WORK/noread.txt" ]]; then
 else
     python3 "$R" verify --jobs qloop --qloop "$FX/verify-qloop-judged.xml" \
         --qloop-verdict "$WORK/noread.txt" > "$WORK/s7d.txt" 2>&1; rc=$?
-    check "S7: an unreadable --qloop-verdict file: exit 1, a traceback" "$(tb "$WORK/s7d.txt" "$rc")" \
-        "Traceback (most recent call last): | PermissionError: [Errno 13] Permission denied: '$WORK/noread.txt' rc=1"
+    check "S7: an unreadable --qloop-verdict file: exit 2, said" "$(cat "$WORK/s7d.txt") rc=$rc" \
+        "ctest-report: cannot read $WORK/noread.txt: Permission denied rc=2"
 fi
 printf 'integration.test-cr-pass\n' > "$WORK/expect.txt"
 out=$(python3 "$R" runner --junit "$WORK/green.xml" --arch X64 --expect "$WORK/expect.txt" 2>&1); rc=$?

@@ -1750,8 +1750,9 @@ the box, so an unrelated build slowed CI. Now:
   it is set from measured CPU-seconds over wall for the tests that need more
   than one CPU;
 - `-j` is `suite_cpu_slots` (`lib/discover.sh`) in `release-suite.sh` and
-  `run-integration.sh`, with no `--test-load`. verify keeps its gate (its two
-  ctest processes cannot share a `PROCESSORS` budget; `scripts/verify.sh`);
+  `run-integration.sh`, with no `--test-load`. verify kept its gate until
+  2026-12-02 (its two ctest processes cannot share a `PROCESSORS` budget) and
+  now gives each tree `-j nproc` (`AXL-CI-Release-Speed-Design.md` §15.5);
 - `COST` is est= only for a test the tree's `CTestCostData.txt` has not
   measured: ctest ignores its own average for a test with a `COST` property
   (and folds the `COST` into the average it writes back), so the
@@ -1898,7 +1899,8 @@ What the runner's own review found and fixed:
 **Step 6, decision 1 -- verify (2026-11-06).** `scripts/verify.sh` is a front
 end: the same flags (`--only`, `--no-docs`, `--apps`, `--lint-files`'s
 refusal) and `--print-ctest`, one ctest call per tree -- x64 and aa64
-concurrently, each on half of nproc+4 under `--test-load` nproc-2 -- then
+concurrently, each on half of nproc+4 under `--test-load` nproc-2 (since
+2026-12-02 `-j nproc`, no gate) -- then
 qloop alone at `-j 1`, and the table rendered by `ctest-report.py verify`.
 
 - **The per-binary sub-decision was measured and reversed.** A per-binary
@@ -2633,10 +2635,16 @@ itself.
 
 **What it is.** AxlTestLoop's driver idle-budget cases time a resident
 driver's loop (a tick finishes within its budget, an idle loop does not spin).
-Those bounds need a vCPU that keeps running while it is measured, so under a
-concurrent run's load they void and SKIP: the x64 and aa64 unit runs never
-judge them. qloop is where they are judged: AxlTestLoop alone, on x64 (KVM),
-after everything else has finished.
+Those bounds need a vCPU that keeps running while it is measured, so the x64
+and aa64 unit runs never judge them: AxlTestLoop judges them only when run
+with `--judge-timing`, which only qloop passes (`TEST_LOOP_JUDGE_TIMING=1`
+through `test-axl.sh`); unasked they are a counted skip with one fixed reason,
+and its functional checks still run. Until 2026-11-30 the binary's own
+host-noise probe was the only gate, and load that slows a vCPU without
+preempting it passed the probe: a concurrent x64 unit job at load ~8 judged a
+bound and failed it (`test-loop-judge-timing-qemu.sh` pins the rule). qloop
+is where they are judged: AxlTestLoop alone, on x64 (KVM), after everything
+else has finished.
 
 **Where it runs.**
 
@@ -2942,7 +2950,7 @@ format). The script, `cmake/AxlPackTar.cmake`, packs the ONE versioned root
 with the line the release used before CPack:
 
     tar --sort=name --format=gnu --owner=0 --group=0 --numeric-owner
-        --mtime=@$SOURCE_DATE_EPOCH -cf - <root> | gzip -n -9
+        --mtime=@$SOURCE_DATE_EPOCH -cf - <root> | gzip -n -6
 
 So cpack stays the one packaging entry point and fakeroot is gone again
 (release.yml, ci.yml, README). Entries carry no owner names at all now

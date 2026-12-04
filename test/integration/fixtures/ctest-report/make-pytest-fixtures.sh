@@ -3,7 +3,7 @@
 # test-ctest-report.sh renders pytest tests' result lines from.
 #
 # A REAL ctest run of REAL pytest sessions with the axltest plugin loaded
-# (test/integration/py/axltest/plugin.py prints each CTest test's result
+# (test/axltest/plugin.py prints each CTest test's result
 # line), registered the way cmake/AxlPytest.cmake registers them: one test
 # per node (labels pytest;case) and one bundled file (labels
 # integration;pytest;bundle, --axl-bundle), SKIP_RETURN_CODE 77,
@@ -48,7 +48,7 @@ def test_b(): pytest.skip("not here")
 EOF
 
 py=$(command -v python3)
-pp="$TREE/test/integration/py:$TREE/test/pool:$TREE/test/integration/lib"
+pp="$TREE/test:$TREE/test/pool:$TREE/test/integration/lib"
 n=0
 # t NAME LABELS ARGS... -- one CTest test running pytest ARGS in a fresh copy.
 t() {

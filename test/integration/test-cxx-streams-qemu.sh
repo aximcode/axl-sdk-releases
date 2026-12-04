@@ -3,7 +3,7 @@
 # test-cxx-streams-qemu.sh — axl::cout / axl::cin / axl::cerr and axl::string,
 # built FREESTANDING by the staged SDK's axl-c++ and run under QEMU.
 #
-# Why this is a separate script from test-cxx-hosted-qemu.sh: axl::cin needs
+# Why this is a separate script from py/cxxrt/test_cxx_hosted.py: axl::cin needs
 # REAL standard input, and the only way to give a UEFI image that is a shell
 # redirect (`< in.txt`) or a pipe. The hosted harness runs a bare .efi with no
 # shell script at all, so it has no way to feed one. This script drives the

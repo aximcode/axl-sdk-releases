@@ -35,6 +35,30 @@ PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; [[ -n "${2:-}" ]] && echo "    $2"; FAIL=$((FAIL + 1)); }
 
+# The sampler's run-delay witness (cpu_sampler, scripts/axl-common.sh) is
+# opt-in; this test is what it is for.
+CPU_RUNDELAY=1
+
+# spike_starved RUNDELAY -- whether a SPINNING guest was kept from its core
+# for the whole window: RUNDELAY is cpu_sampler's "<longest_unstarved_ms>
+# <window_ms>", where a reading is starved when the thread that most wanted
+# the CPU waited more than 1 - CPU_THRESHOLD of it. The detector needs a
+# CPU_SUSTAIN streak at the threshold, so with no unstarved stretch that long
+# a spike could not have been seen, and a miss is load, not the detector.
+# Sets STARVE_FIG for the report either way. Returns 1 (not starved) when
+# RUNDELAY is empty or malformed: not measured is never starved, so a miss
+# with no witness stays a FAIL.
+spike_starved() {
+    local rd="$1" ust win
+    read -r ust win <<<"$rd"
+    if [[ ! "$ust" =~ ^[0-9]+$ || ! "$win" =~ ^[0-9]+$ ]] || (( win == 0 )); then
+        STARVE_FIG="run delay unmeasured"
+        return 1
+    fi
+    STARVE_FIG="longest unstarved stretch ${ust} ms of a ${win} ms window (a spike needs ${CPU_SUSTAIN} s)"
+    awk -v u="$ust" -v s="$CPU_SUSTAIN" 'BEGIN { exit !(u < s * 1000) }'
+}
+
 CPU_WARMUP=15
 CPU_SUSTAIN=2
 CPU_THRESHOLD=0.5

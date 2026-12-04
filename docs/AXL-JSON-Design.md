@@ -347,7 +347,7 @@ a tally too weak. Four of the 35 `i_` cases are not UTF-8 JSON documents at all
 (three UTF-16 files, one UTF-8 BOM) and RFC 8259 §8.1 requires UTF-8, so they
 are refused; a fifth is the nesting case above. A bare tally cannot tell "we
 fixed one and broke another" from "nothing moved", so all five are listed by
-name in `test/unit/axl-test-json-conformance.c` with the reason at each.
+name in `test/data/axl-test-json-conformance.c` with the reason at each.
 
 **8. A signed `NaN` / `Infinity` needs TWO flags, and the sign stays in the
 token (P4).** The spec listed `ALLOW_NAN_INF` as covering
@@ -1320,7 +1320,7 @@ and `tools/` already named its dialect before the fold: JOSE `STRICT`, both
 HTTP body helpers `STRICT`, `rfbrowse` `STRICT`, `netload`'s self-check
 `STRICT`, and `axl-sidecar.c` `JSON5`. Zero library call sites changed
 behaviour, because the 77 sites relying on the liberal default were tests,
-docs and the SDK example (76 in `test/unit/axl-test-data.c`, 1 in
+docs and the SDK example (76 in `test/data/axl-test-data.c`, 1 in
 `sdk/examples/json.c`).
 
 **The figure was `~97` until a review re-measured it.** That came from the
@@ -1481,7 +1481,7 @@ In-tree consumers, verified by grepping the five removed constants
 
 | File | Uses |
 |---|---|
-| `test/unit/axl-test-data.c` | 39 |
+| `test/data/axl-test-data.c` | 39 |
 | `src/data/axl-sidecar.c` | 2 (the single shared sidecar loader) |
 | `src/data/axl-json-parse.c` | 2 |
 | `src/data/axl-json-build.c` | 2 |
@@ -1530,7 +1530,7 @@ gate. **That is wrong, and following it would have defeated the whole
 design.**
 
 jsmn is compiled without `JSMN_STRICT`, so today's "strict" mode is
-permissive. Characterized and pinned in `test/unit/axl-test-data.c`:
+permissive. Characterized and pinned in `test/data/axl-test-data.c`:
 
 | input | `AXL_JSON_PARSER_DEFAULT` today |
 |---|---|

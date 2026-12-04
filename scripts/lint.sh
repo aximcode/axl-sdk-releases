@@ -47,4 +47,4 @@ fi
 cmake "${fresh[@]}" --preset x64-lint >/dev/null
 cmake --build --preset x64-lint
 ctest --preset x64-lint -L lint --no-tests=error     # in parallel: the preset says so
-echo "lint: clean (clang-tidy over the x64-lint preset: src/, test/unit/, tools/, test/integration/, the host tools and the C++ TUs; clang -Wall -Wextra)"
+echo "lint: clean (clang-tidy over the x64-lint preset: src/, the unit tests under test/, tools/, test/integration/, the host tools and the C++ TUs; clang -Wall -Wextra)"

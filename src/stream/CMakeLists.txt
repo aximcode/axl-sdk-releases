@@ -5,4 +5,5 @@ target_sources(axl PRIVATE
     axl-stream-file.c
     axl-stream-text.c
     axl-console-decode.c
+    axl-console-transcode.c
     axl-compress-stream.c)

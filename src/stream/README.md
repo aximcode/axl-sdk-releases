@@ -564,6 +564,19 @@ next stage. Because axl_stdout now does this, `tool | other`,
 handle wrapper supplies the leading BOM and any `>a` / `|a` ASCII
 downconversion.
 
+The text sinks (`axl_stdout`, `axl_stderr`) carry state from one write to
+the next, so the output does not depend on where a writer's pieces end --
+a buffered flush, `axl_xml_reformat()`'s ~4 KiB drains, two `axl_write`
+calls. A UTF-8 character cut by a write's end is held and written whole
+when the rest arrives instead of being dropped. Into a `>` or `2>` file or
+a pipe, a `\r` that ends one write and a `\n` that starts the next are one
+CRLF, not CR CR LF (which a parser reading the file would take as two line
+breaks). On the screen the `\r` is NOT carried: other writers share it
+(the other stream, a readline echo, the Shell), so a bare `\n` could leave
+the cursor mid-line, while a doubled `\r` shows nothing. The state
+belongs to one stream: a new Shell handle, or a resident driver's next
+launcher on the same one, starts afresh.
+
 Don't use `axl_stdout_raw` for text; the firmware console only knows
 UCS-2, so writing raw 8-bit bytes to it (on the interactive path) would
 mangle the display, and it emits UTF-8 (not the shell's expected UCS-2)
@@ -635,7 +648,7 @@ wire carries code *units*, where an unpaired half is representable,
 so routing this path through the shared encoder would silently drop
 a code unit the wire can hold. Pinned by
 `encoding: reading it back restores the 3-byte shape` in
-`test/unit/axl-test-io.c`.
+`test/stream/axl-test-io.c`.
 
 ## Custom Backends
 

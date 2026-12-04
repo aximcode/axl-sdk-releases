@@ -214,14 +214,14 @@ fi
 # may no pool service SKIP the pytest guest tests; no other step may set it.
 # pytest_pins WORKFLOW INI REQS -> "<lint install> <hosted install> <host check> <host no-install>
 #   <minversion> <hosted signal> <signals anywhere> <versions pinned outside REQS> <REQS pins>"
-# The pytest framework's runtime dependency (test/integration/py/
+# The pytest framework's runtime dependency (test/
 # requirements.txt: pytest; qemu.qmp went with the Python pool at the P7
 # cutover -- nothing imports it) is installed FROM that file -- never typed
 # into a workflow -- in the lint container (after its checkout) and on a
 # hosted runner; a self-hosted runner only checks its version. A dependency
 # the host has and a container lacks once failed CI's discovery (qemu.qmp,
 # 2026-11-23).
-PY_REQS='test/integration/py/requirements.txt'
+PY_REQS='test/requirements.txt'
 pytest_pins() {
     local wf="$1" ini="$2" reqs="$3" hostblk hostedblk lintblk
     hostblk=$(sed -n "/^      - name: Check the runner's pytest (self-hosted)\$/,/^      - name: /p" "$wf")
@@ -238,7 +238,7 @@ pytest_pins() {
         "$(grep -cE 'pytest==|qemu\.qmp' "$wf")" \
         "$(grep -cxE 'pytest==9\.0\.2' "$reqs" 2>/dev/null) $(grep -c 'qemu\.qmp' "$reqs" 2>/dev/null)"
 }
-_pins=$(pytest_pins .github/workflows/ci.yml test/integration/py/pytest.ini "$PY_REQS")
+_pins=$(pytest_pins .github/workflows/ci.yml test/pytest.ini "$PY_REQS")
 if [[ "$_pins" == "1 2 2 0 1 1 1 0 1 0" ]]; then
     pass "pytest: the lint container (after checkout) and a hosted runner install $PY_REQS, a self-hosted one only checks pytest 9, pytest.ini needs 9.0, only the hosted step sets AXL_PYTEST_HOSTED_RUNNER, the version lives in $PY_REQS alone, and nothing asks for qemu.qmp"
 else
@@ -250,7 +250,7 @@ fi
 cp .github/workflows/ci.yml "$TMP/ci-pin.yml"
 sed -i "s/^          echo \"pytest \$v\"\$/          pip3 install --user pytest==9.0.2\n          echo AXL_PYTEST_HOSTED_RUNNER=1 >> \$GITHUB_ENV/" "$TMP/ci-pin.yml"
 grep -v '^pytest==' "$PY_REQS" > "$TMP/reqs-pin.txt"
-_ctl=$(pytest_pins "$TMP/ci-pin.yml" test/integration/py/pytest.ini "$TMP/reqs-pin.txt")
+_ctl=$(pytest_pins "$TMP/ci-pin.yml" test/pytest.ini "$TMP/reqs-pin.txt")
 if [[ "$_ctl" == "1 2 2 1 1 1 2 1 0 0" ]]; then
     pass "pytest pins (control): a host install, a version in the workflow, the hosted signal set on the host and a lost pytest pin are seen"
 else
@@ -261,7 +261,7 @@ fi
 cp .github/workflows/ci.yml "$TMP/ci-qmp.yml"
 sed -i "s/^          echo \"pytest \$v\"\$/          python3 -c 'import qemu.qmp' 2>\/dev\/null\n          echo \"pytest \$v\"/" "$TMP/ci-qmp.yml"
 { cat "$PY_REQS"; echo 'qemu.qmp==0.0.6'; } > "$TMP/reqs-qmp.txt"
-_qmp=$(pytest_pins "$TMP/ci-qmp.yml" test/integration/py/pytest.ini "$TMP/reqs-qmp.txt")
+_qmp=$(pytest_pins "$TMP/ci-qmp.yml" test/pytest.ini "$TMP/reqs-qmp.txt")
 if [[ "$_qmp" == "1 2 2 0 1 1 1 1 1 1" ]]; then
     pass "pytest pins (control): a qemu.qmp import back in the workflow and a qemu.qmp pin back in $PY_REQS are seen"
 else

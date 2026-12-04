@@ -207,7 +207,7 @@ PS="$WORK/py"; mkdir -p "$PS"
 printf '[pytest]\nstrict = true\n' > "$PS/pytest.ini"
 cat > "$PS/conftest.py" <<PY
 import sys
-sys.path[:0] = ["$PROJECT_DIR/test/integration/py", "$PROJECT_DIR/test/pool", "$PROJECT_DIR/test/integration/lib"]
+sys.path[:0] = ["$PROJECT_DIR/test", "$PROJECT_DIR/test/pool", "$PROJECT_DIR/test/integration/lib"]
 pytest_plugins = ("axltest.plugin",)
 PY
 pystub() {   # pystub EST [local_only]

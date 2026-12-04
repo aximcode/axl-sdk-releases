@@ -1,9 +1,13 @@
 # shellcheck shell=bash
-# ssh-idle-lib.sh -- the helpers shared by the AxlSsh idle suites:
-# lib/ssh-idle-cases.sh (a real ssh(1)) and lib/ssh-idle-hostile-cases.sh
-# (hostile byte-level peers), the bodies of the test-ssh-idle-*-qemu.sh parts. Sourced AFTER lib/ssh-hostile-lib.sh's
-# hostile_boot and lib/ssh-channel-lib.sh, whose mark/since/since_re/
-# wait_since, PEER, check and DUMP_LOGS these read. Never run on its own.
+# ssh-idle-lib.sh -- the helpers of the AxlSsh hostile idle suites:
+# lib/ssh-idle-hostile-cases.sh (hostile byte-level peers), the body of the
+# test-ssh-idle-hostile-*-qemu.sh parts. Sourced AFTER
+# lib/ssh-hostile-lib.sh's hostile_boot and lib/ssh-channel-lib.sh, whose
+# mark/since/since_re/wait_since, PEER, check and DUMP_LOGS these read.
+# Never run on its own. The suite against a real ssh(1) is
+# test/net/ssh/test_ssh_idle.py now. axltest/ssh_idle.py holds Python
+# copies of these readers; the hostile-idle port will use them and delete
+# this file.
 #
 # EVERY DROP TIMING IS READ OFF THE SERVER'S OWN CLOCK: at each idle drop
 # the server writes, at DEBUG, how long the silence or the unused stretch

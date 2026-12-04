@@ -94,7 +94,7 @@ s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(1); time.sleep(4)
 PY
 squatter=$!
 for _ in $(seq 1 40); do
-    ss -Hltn "sport = :$squat" | grep -q LISTEN && break
+    grep -q LISTEN <<< "$(ss -Hltn "sport = :$squat")" && break   # not `| grep -q`: SIGPIPE
     sleep 0.1
 done
 rc=0

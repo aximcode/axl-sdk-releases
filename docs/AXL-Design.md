@@ -927,7 +927,7 @@ src/<family>/axl-<family>-<transport>.c  one file per transport
 src/<family>/axl-<family>-cmd.c          typed command wrappers
 src/<family>/axl-<family>-format.c       enum-to-string tables
 src/<family>/README.md                   module doc (pulled into Sphinx)
-test/unit/axl-test-<family>.c            unit tests via callback shim
+test/<module>/axl-test-<family>.c        unit tests via callback shim
 test/integration/test-<family>.sh        manual hardware runbook
 test/fuzz/<family>_fuzz.c                response-parser fuzz target
 tools/<consumer>.c                       dogfood tool

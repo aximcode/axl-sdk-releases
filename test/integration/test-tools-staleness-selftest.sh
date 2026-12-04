@@ -6,7 +6,7 @@
 # THE INCIDENT. A hand-built sshd-rtk.efi (the hardware test release's RTK
 # image, which embeds a driver this tree does not carry) sat in the shared
 # tools/ from the uefi-tools tarball script's --with-rtk (now make-release-assets.sh). test-tool-version and
-# test-tool-redirect-pipe test every .efi there, so they tested it -- stale,
+# test-tool-redirect-pipe tested every .efi there, so they tested it -- stale,
 # and unnoticed -- and failed on a missing name mapping nobody could connect to
 # a leftover. The release path now builds into its own directory, and
 # tools_dir_stale names any tool older than libaxl.a.
@@ -70,9 +70,10 @@ else
     bad "make-release-assets.sh uefi-tools --with-rtk still uses the shared tools/"
 fi
 
-# Both enumerating tests map the RTK names to the one service name and call the
-# guard.
-for t in test-tool-version-qemu.sh test-tool-redirect-pipe-qemu.sh; do
+# The enumerating test maps the RTK names to the one service name and calls the
+# guard. (py/tools/test_tool_version.py takes its tools from the `tools` goal,
+# not the directory, so a foreign .efi there is never under test.)
+for t in test-tool-redirect-pipe-qemu.sh; do
     if grep -q '\[sshd-rtk\]=sshd' "$PROJECT_DIR/test/integration/$t" \
         && grep -q 'tools_dir_stale' "$PROJECT_DIR/test/integration/$t"; then
         pass "$t maps sshd-rtk to sshd and checks for stale tools"

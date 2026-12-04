@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """check-test-registered.py — flag a unit test that is defined but never run.
 
-A `static void test_foo(void)` in `test/unit/*.c` that no call site invokes is
+A `static void test_foo(void)` in a unit test (`test/<module>/axl-test-*.c`) that no call site invokes is
 invisible to everything: it compiles (gcc's -Wunused-function does not reliably
 fire on it, and the tree's gcc build is warning-clean today), it prints nothing,
 and the pass-count ratchet cannot see a test that never ran -- the count simply
@@ -10,7 +10,7 @@ coverage in review and provides none.
 
 This gate cross-checks every `test_*` DEFINITION in a unit-test translation unit
 against the references to that name within the same TU (the .c plus the shared
-test/unit headers it can see). A definition with zero surviving references is an
+unit test headers it can see). A definition with zero surviving references is an
 orphan and fails the gate.
 
 What counts as "registered" is deliberately broader than a direct call, because
@@ -37,7 +37,17 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-UNIT_DIR = ROOT / "test" / "unit"
+TEST_DIR = ROOT / "test"
+# The unit tests live module first (docs/AXL-Test-Runner-Port-Design.md §17);
+# the bash tests' fixtures and the fuzz build are no unit test.
+NOT_UNIT = ("integration", "fuzz")
+
+
+def unit_files(pattern: str) -> list[Path]:
+    """The unit tests' files matching @pattern, outside NOT_UNIT and any
+    fixtures/ (data, not code under test)."""
+    return sorted(p for p in TEST_DIR.rglob(pattern)
+                  if p.relative_to(TEST_DIR).parts[0] not in NOT_UNIT and "fixtures" not in p.parts)
 
 # Function definitions in this tree put the name at column 0 on its own line,
 # under the return type (the multi-line-signature house style):
@@ -174,13 +184,17 @@ def classify_all(text: str) -> dict[str, tuple[int, int, int]]:
 def main() -> int:
     headers = "\n".join(
         strip_noise(p.read_text(encoding="utf-8", errors="replace"))
-        for p in sorted(UNIT_DIR.glob("*.h"))
+        for p in unit_files("*.h")
     )
 
     orphans: list[str] = []
     total = 0
 
-    for src in sorted(UNIT_DIR.glob("*.c")):
+    sources = unit_files("axl-test-*.c")
+    if not sources:
+        print(f"check-test-registered: CANNOT RUN -- no axl-test-*.c under {TEST_DIR}")
+        return 1
+    for src in sources:
         raw = src.read_text(encoding="utf-8", errors="replace")
         body = strip_noise(raw)
         # The TU as the compiler sees it: this .c plus the shared test headers.

@@ -63,7 +63,7 @@
  *
  * Nothing here throws, and that is a stronger requirement than it used to be.
  * Exceptions genuinely work under UEFI — `axl-c++ -fexceptions` gives real
- * `try`/`catch`, pinned by `test-cxx-exceptions-qemu.sh` — but they are a
+ * `try`/`catch`, pinned by `py/cxxrt/test_cxx_exceptions.py` — but they are a
  * per-translation-unit opt-in and `-fno-exceptions` is the default. A header
  * that threw would be unusable in the default mode, so #axl::result is what
  * works in both. It also matches the C library, where errors are QUERIED

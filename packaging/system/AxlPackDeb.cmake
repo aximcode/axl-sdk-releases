@@ -10,7 +10,7 @@
 # stages the components exactly as before, and this script builds the
 # package with the distribution's own tool:
 #
-#   dpkg-deb --root-owner-group -Zgzip --build <staging> <file>.deb
+#   dpkg-deb --root-owner-group -Zgzip -z6 --build <staging> <file>.deb
 #
 # dpkg-deb writes the data in NAME order; every staged mtime is set to
 # SOURCE_DATE_EPOCH first (make-release-assets.sh sets it from the commit);
@@ -90,7 +90,7 @@ endif()
 
 set(_out "${CPACK_TOPLEVEL_DIRECTORY}/${CPACK_DEBIAN_FILE_NAME}")
 execute_process(
-    COMMAND "${_axl_dpkg_deb}" --root-owner-group -Zgzip -z9 --build "${_stage}" "${_out}"
+    COMMAND "${_axl_dpkg_deb}" --root-owner-group -Zgzip -z6 --build "${_stage}" "${_out}"
     RESULT_VARIABLE _rc OUTPUT_VARIABLE _o ERROR_VARIABLE _e)
 if(NOT _rc STREQUAL "0")
     message(FATAL_ERROR "AxlPackDeb: dpkg-deb failed (${_rc}): ${_o}${_e}")

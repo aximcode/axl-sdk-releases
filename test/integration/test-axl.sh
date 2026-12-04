@@ -83,9 +83,9 @@ TEST_APPS_MP=(AxlTestTask AxlTestPlatform)
 # margin the budget has always had (95 over a 75 s baseline). A breach means
 # something got materially slower, not that the box was busy. Raise it
 # deliberately, in a commit that says why. AxlTestLoop's driver idle-budget
-# timing cases retry a failed attempt (about 8 s each, at most two retries),
-# so on a busy box they can spend part of this margin without anything
-# having got slower.
+# timing cases retry a voided attempt (about 8 s each, at most two retries),
+# and with --judge-timing (the quiet slot only) a missed one too, so on a busy
+# box they can spend part of this margin without anything having got slower.
 TEST_MAX_DURATION="${TEST_MAX_DURATION:-110}"
 # --budget: that number -- one copy.
 if [[ $LIST_APPS -eq 4 ]]; then
@@ -188,7 +188,7 @@ fi
 # TEST_SMP=N: the guest has N vCPUs (common-test.sh boots them, or holds the
 # lease's class to them), and every binary is TOLD so: `--cpus=N`. The
 # MP-sensitive binaries assert their processor-count-dependent results
-# against that number (test_expected_cpus, test/unit/axl-test.h), never
+# against that number (test_expected_cpus, test/axl-test.h), never
 # against what the library reports -- so a pass that lands on fewer vCPUs
 # than it asked for fails instead of passing on the no-AP fallback. Unset,
 # no argument: the binaries expect the unit class's one vCPU.
@@ -196,6 +196,16 @@ APP_ARGS=""
 if [[ -n "${TEST_SMP:-}" ]]; then
     APP_ARGS=" --cpus=$(_test_smp)" || exit 1
 fi
+# TEST_LOOP_JUDGE_TIMING=1: AxlTestLoop judges its driver idle-budget timing
+# bounds (--judge-timing). Only verify's quiet slot sets it
+# (scripts/qloop-verdict.sh); every other run skips those bounds, by
+# construction (test-loop-judge-timing-qemu.sh).
+# app_args <app> -- the arguments <app>'s command line gets.
+app_args() {
+    local a="$APP_ARGS"
+    [[ "$1" == AxlTestLoop && "${TEST_LOOP_JUDGE_TIMING:-}" == 1 ]] && a+=" --judge-timing"
+    printf '%s' "$a"
+}
 
 for app in "${TEST_APPS[@]}"; do
     test_add_efi "$NATIVE_DIR/$app.efi"
@@ -257,7 +267,7 @@ fi
 # entry that test_pci_class_db_singleton_overrides loads via the
 # explicit-override path — the production sidecar above stays clean
 # (zero overrides) so deployed lspci output isn't polluted.
-PCI_CLASS_TEST_FILE="$PROJECT_DIR/test/data/pci-class-test.json5"
+PCI_CLASS_TEST_FILE="$PROJECT_DIR/test/pci/fixtures/pci-class-test.json5"
 if [[ -f "$PCI_CLASS_TEST_FILE" ]]; then
     mkdir -p "$TEST_STAGING"
     cp "$PCI_CLASS_TEST_FILE" "$TEST_STAGING/pci-class-test.json5"
@@ -342,7 +352,7 @@ if _test_pooled; then
         # disk's only name). The binaries reach it as fs0: from here.
         printf 'map FS21 FS0:\nmap -d FS0:\nmap FS0 %s:\nmap -d FS20:\nmap -d %s:\n' "$_rd" "$_rd"
         for app in "${RUN_APPS[@]}"; do
-            printf 'fs0:\ncd \\\n%s.efi%s\n' "$app" "$APP_ARGS"
+            printf 'fs0:\ncd \\\n%s.efi%s\n' "$app" "$(app_args "$app")"
         done)
     # No way back to the share at the end: on AARCH64 the share IS fs0 before
     # the remap (it enumerates first), so its name now means the RAM disk and
@@ -380,7 +390,7 @@ else
         echo "netinfo.efi wait"
         echo ""
         for app in "${RUN_APPS[@]}"; do
-            echo "$app.efi$APP_ARGS"
+            echo "$app.efi$(app_args "$app")"
         done
         echo "reset -s"
     } | test_set_startup

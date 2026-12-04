@@ -1207,7 +1207,7 @@ leak_snapshot_locked(
  *               "leak report:" anchor from matching.
  *
  * One format string, one infix: the two spellings cannot drift apart.
- * test_leak_dump (test/unit/axl-test-mem.c) pins the live-allocations
+ * test_leak_dump (test/mem/axl-test-mem.c) pins the live-allocations
  * spelling exactly, so collapsing the split back into one report is a
  * unit-test failure rather than a gate that silently stops firing.
  */

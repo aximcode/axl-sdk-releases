@@ -90,7 +90,7 @@ that "CHOOSES and REFUSES" (`run-integration.sh:1-10`). Item by item:
 | `--apps`: validate against `test-axl.sh --list-apps`, run `unit.<App>` | `:323-386`, `:601-644` | **stays as a list** (`unit.<App>` names); validation against the listing. |
 | `--affected`: union of the selector's `unit` lines | `:254-320` | **selector** emits names; widened to the one command (§4.6). |
 | two trees at once, then qloop alone | `:746-758` | **stays.** Two ctest processes cannot coordinate, and qloop's quiet slot is the point (`:122-134`). |
-| `-j (nproc+4)/2` plus `--test-load` | `:581-594` | **stays** (its reasoning, `:567-580`, holds). |
+| `-j (nproc+4)/2` plus `--test-load` | `:581-594` | stayed until 2026-12-02; now `-j nproc` and no gate (`AXL-CI-Release-Speed-Design.md` §15.5). |
 | scales: `AXL_UNIT_TIMEOUT_SCALE`, `AXL_UNIT_BUDGET_SCALE`, `AXL_UNIT_NO_WRITE` | `:463-497` | **stays.** They depend on what else this run starts, which only the wrapper knows. |
 | stale-SDK refusal up front | `:646-705` | **stays.** The fixture would refuse too, but only after the other jobs' minutes. |
 | the table, the cross-arch comparison, the qloop verdict | `:767-795`, `ctest-report.py verify` | **stays.** |
@@ -404,7 +404,7 @@ Rulings (S8):
   read it back from `RESOURCE_GROUPS` (`:524-539`). Now it is stated.
 - `--apps` and `--affected` write lists of names. Validating against
   `test-axl.sh --list-apps` and its skip list stays (`verify.sh:323-386`).
-- Two trees concurrently, qloop alone after, `-j`/`--test-load`, the scales,
+- Two trees concurrently, qloop alone after, the `-j` per tree, the scales,
   the stale-SDK refusal and the table all stay (§2.3).
 
 Rulings (S12):
@@ -425,7 +425,8 @@ Rulings (S12):
   wide as the longest job name) is the integration and pytest tests
   `--affected` selects, run in their own tree's ctest call and judged as the
   runner judges them (`ctest-report.py`'s `judge()`, now shared): a failure
-  names each (an aa64 one as such); an UNJUDGED one makes the verdict exit 3;
+  names each (an aa64 one as such); an UNJUDGED one is run again alone once the
+  trees and qloop have ended (2026-12-02), and still UNJUDGED makes it exit 3;
   green counts them. It exists only under `--affected` (`--only=tests`
   without it is refused) and is never "not run" in a full run's banner.
 - **`--affected` runs on the pool** (`AXL_IT_POOL`, as a full run): its tests
@@ -939,7 +940,7 @@ Rulings (S13):
 - The sweep: CLAUDE.md's Build gates opens with the one-command rule (§4.6)
   as the default and a full suite as the stated exception, its table's
   pytest and source rows folded into one "anything" row, and the job list
-  names `tests` and `--affected`; `test/integration/py/README.md` says
+  names `tests` and `--affected`; `test/README.md` says
   verify.sh runs them and describes the skip cache; the selection design's
   §4.4 front ends describe the one command and that the legacy format has no
   reader; the framework design's §10 rows for the skip cache, the code pin

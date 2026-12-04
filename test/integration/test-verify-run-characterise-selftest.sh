@@ -11,9 +11,14 @@
 # header): docs/AXL-Test-Runner-Inventory-verify.md §8's unpinned items,
 # pinned EXACTLY as verify.sh behaves today, so the Python port is held to
 # them. Each item is headed with its inventory number (§8 #N).
+# Since the port (P5) they hold the shim -- `scripts/axltest verify` -- to the
+# same checks, with ONE deliberate change in four of them: the session is
+# ctest's own (P4's model, docs/AXL-Test-Runner-Port-Design.md §12, §13), so a
+# ctest is held by its pid, not searched for by name under a setsid waiter
+# (the `green` session check and the `discover` section).
 #
 # TIMING. A few cases are about time itself -- the two trees overlapping, the
-# quiet slot starting a second after both, the 5 s search for a ctest, the 10 s
+# quiet slot starting a second after both, aa64 starting with x64, the 10 s
 # kill grace -- and assert ORDER or a floor with slack, never a tight figure.
 #
 # (No selftest-schedule line: it runs in parallel with the other self-tests.
@@ -97,6 +102,21 @@ wait_rec() {   # wait_rec FILE KEY SECONDS
     return 1
 }
 fge() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a >= b) }'; }   # float a >= b
+sig_case() {   # sig_case SIG -> starts verify --only=x64, waits, signals it
+    vs_spawn "$R" "$T" "$O" --only=x64
+    track "$VPID"
+    if ! wait_rec "$R/ctl/x64.rec" pid 20; then
+        bad "$1: the stub ctest never started"; kill -KILL "$VPID" 2>/dev/null; return 1
+    fi
+    if [[ -f "$R/ctl/x64.guest" ]]; then
+        for ((i = 0; i < 100; i++)); do [[ -s "$R/ctl/x64.guestpid" ]] && break; sleep 0.05; done
+    fi
+    sleep 0.2   # past the start: the run is held
+    CT=$(recf x64 pid); track "$CT"
+    GP=""; [[ -f "$R/ctl/x64.guestpid" ]] && { GP=$(cat "$R/ctl/x64.guestpid"); track "$GP"; }
+    kill -"$1" "$VPID"
+    wait "$VPID"; VRC=$?
+}
 
 echo "=== verify.sh characterisation: the run phase ==="
 
@@ -141,11 +161,13 @@ check "green: x64 ctest's run settings" "$(recf x64 axlenv)" \
       "AXL_IT_LOGDIR AXL_IT_POOL AXL_PREP_TESTS AXL_UNIT_BUDGET_SCALE AXL_UNIT_TIMEOUT_SCALE TEST_TIMEOUT_SCALE"
 check "green: qloop ctest's run settings" "$(recf qloop axlenv)" \
       "AXL_IT_LOGDIR AXL_IT_POOL AXL_PREP_TESTS TEST_TIMEOUT_SCALE"
-# §8 #10: each ctest runs as `setsid --fork --wait` makes it -- a session
-# leader whose parent is setsid -- and is found by its name, ctest.
-check "green: ctest leads its own session under setsid" \
+# §8 #10: each ctest leads a session of its own. Since the port (P5, as P4
+# for run-integration.sh: docs/AXL-Test-Runner-Port-Design.md §12, §13) it
+# is the runner's own child, started as the leader (start_new_session) --
+# bash needed `setsid --fork --wait`, whose waiter was its parent.
+check "green: ctest leads its own session, the runner's own child" \
       "$(recf x64 sid)=$(recf x64 pid) $(recf x64 parent) $(recf x64 comm)" \
-      "$(recf x64 pid)=$(recf x64 pid) setsid ctest"
+      "$(recf x64 pid)=$(recf x64 pid) python3 ctest"
 check "green: no warning about finding a ctest" "$(err)" \
 "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))
 verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))"
@@ -263,14 +285,14 @@ fresh
 echo "qloop-verdict: stale" > "$R/ctl/x64.verdict"
 run --only=x64,qloop
 check "concurrency: an older verdict is not passed" "$VRC: $(argv | grep -c -- --qloop-verdict)" "0: 0"
-# No qloop selected: there is no .qloop-start, and `-nt` a missing file is
-# TRUE -- so any verdict file there is passed, though no quiet slot ran.
+# §6 V5 (fixed): no qloop selected, so no .qloop-start -- and `-nt` a
+# missing file is TRUE, so a verdict file left in the tree was passed though
+# no quiet slot ran. Passed only when this run's qloop wrote it.
 fresh
 echo "qloop-verdict: judged" > "$R/ctl/x64.verdict"
 run --only=x64
-check "concurrency: no qloop run, yet a verdict file is passed" "$(argv | tail -2)" \
-"--qloop-verdict
-@R@/build/x64-debug/qloop-logs/qloop-verdict.txt"
+check "§6 V5 no qloop run: a verdict file there is not passed" \
+    "$VRC: $(argv | grep -c -- --qloop-verdict)" "0: 0"
 fi
 
 # ---------------------------------------------------------------------------
@@ -284,10 +306,12 @@ printf '%s\n' integration.test-foo > "$R/ctl/sel-AARCH64.out"
 AXL_VERIFY_KEEP=1 run --only=x64,aa64,tests --affected
 OUTD="$(vs_out_dir "$T")"
 check "affected run: rc" "$VRC" 0
+# §6 V3: aa64's selector names no unit binary, so aa64 runs no unit job --
+# only its share of the tests job (x64's AxlTestAlpha is not run there).
 check "affected run: the report's argv" "$(argv)" \
 "verify
 --jobs
-x64,aa64,tests
+x64,tests
 --logs
 @O@
 --known-apps
@@ -313,8 +337,51 @@ check "affected run: aa64-expect.txt" "$(cat "$OUTD/aa64-expect.txt")" "integrat
 check "affected run: AXL_PREP_TESTS reaches ctest newline-joined" \
       "$(vs_norm "$R" "$T" <(recf x64 'env AXL_PREP_TESTS'))" \
       "\$'@R@/test/integration/test-foo.sh\\n@R@/test/integration/test-bar.sh'"
-check "affected run: the summary counts each tree's selection" "$(out | sed -n 2p)" \
-      "verify: running x64 aa64 (x64=5 aa64=3 tests)"
+check "affected run: the summary counts each tree's selection" "$(out | grep '^verify: running')" \
+      "verify: running x64 aa64 (x64=5 aa64=1 tests)"
+# §6 V3 / the review's I1: each arch's own unit binaries reach the report.
+# x64's selector names Alpha and Beta, aa64's Beta alone: the report is
+# handed each list (--apps-<arch>) beside the union, and the REAL report,
+# run with exactly those flags over runs of those binaries, is green -- given
+# the union alone, the aa64 row failed "not registered: AxlTestAlpha".
+fresh
+printf '%s\n' unit.AxlTestAlpha unit.AxlTestBeta > "$R/ctl/sel-X64.out"
+printf '%s\n' unit.AxlTestBeta > "$R/ctl/sel-AARCH64.out"
+AXL_VERIFY_KEEP=1 run --only=x64,aa64 --affected
+check "per-arch apps: rc" "$VRC" 0
+check "per-arch apps: the report is handed each arch's list" \
+    "$(argv | sed -n '/^--apps/{N;p}')" \
+"--apps
+AxlTestAlpha,AxlTestBeta
+--apps-x64
+AxlTestAlpha,AxlTestBeta
+--apps-aa64
+AxlTestBeta"
+junit() {   # junit FILE ARCH APP... -- a per-binary --apps run of APPs, 5 each
+    local f="$1" arch="$2" a counts="unit-counts:"; shift 2
+    { echo '<testsuite>'
+      for a in "$@"; do
+          printf '<testcase name="unit.%s" status="run"><properties><property name="cmake_labels" value="unit"/></properties><system-out>Results: 5 passed, 0 failed (%s) in 1s\n</system-out></testcase>\n' "$a" "$arch"
+          counts+=" $a=5"
+      done
+      printf '<testcase name="unit.ratchet" status="notrun"><skipped message="SKIP_RETURN_CODE=77"/><properties><property name="cmake_labels" value="unit"/></properties><system-out>PARTIAL: the ratchet judges only a whole run\n%s\n</system-out></testcase>\n' "$counts"
+      echo '</testsuite>'; } > "$f"
+}
+junit "$W/pa-x64.xml" X64 AxlTestAlpha AxlTestBeta
+junit "$W/pa-aa64.xml" AARCH64 AxlTestBeta
+mapfile -t rargs < "$R/ctl/report.argv"
+for i in "${!rargs[@]}"; do
+    case "${rargs[$i]}" in
+        */x64.xml) rargs[$i]="$W/pa-x64.xml" ;;
+        */aa64.xml) rargs[$i]="$W/pa-aa64.xml" ;;
+    esac
+done
+out=$(python3 "$REPO/scripts/ctest-report.py" "${rargs[@]}" 2>&1); rc=$?
+check "per-arch apps: the real report, with those flags, judges each row by its own list" \
+    "$(grep -E '^(x64 |aa64 |cross-arch)' <<< "$out") rc=$rc" \
+"x64      0        0s 2 of 2 --apps unit binaries passed (no per-binary floor judged them; the total ratchet and the wall-clock budget do not judge a subset)
+aa64     0        0s 1 of 1 --apps unit binaries passed (no per-binary floor judged them; the total ratchet and the wall-clock budget do not judge a subset)
+cross-arch: both 5  OK (--apps subset only: AxlTestBeta, which both arches ran -- NOT the full suite) rc=0"
 # --apps with a duplicate: passed to the report as given.
 fresh
 run --only=x64 --apps=AxlTestAlpha,AxlTestAlpha
@@ -332,21 +399,6 @@ if section signals; then
 # 130/143/129, saying so with the logs' path, logs kept. An OWNED run (the
 # owner record names its ctest) whose base was readable (tmp-setup's
 # command) has its escaped guest reaped, its base and its record removed.
-sig_case() {   # sig_case SIG -> starts verify --only=x64, waits, signals it
-    vs_spawn "$R" "$T" "$O" --only=x64
-    track "$VPID"
-    if ! wait_rec "$R/ctl/x64.rec" pid 20; then
-        bad "$1: the stub ctest never started"; kill -KILL "$VPID" 2>/dev/null; return 1
-    fi
-    if [[ -f "$R/ctl/x64.guest" ]]; then
-        for ((i = 0; i < 100; i++)); do [[ -s "$R/ctl/x64.guestpid" ]] && break; sleep 0.05; done
-    fi
-    sleep 0.2   # past cts_start's search for the ctest
-    CT=$(recf x64 pid); track "$CT"
-    GP=""; [[ -f "$R/ctl/x64.guestpid" ]] && { GP=$(cat "$R/ctl/x64.guestpid"); track "$GP"; }
-    kill -"$1" "$VPID"
-    wait "$VPID"; VRC=$?
-}
 for s in INT:130 TERM:143 HUP:129; do
     fresh
     echo 30 > "$R/ctl/x64.sleep"; : > "$R/ctl/x64.own"
@@ -441,22 +493,105 @@ fi
 fi
 
 # ---------------------------------------------------------------------------
+if section multisig; then
+# Signals AFTER the first, during the take-down (a ctest that ignores TERM
+# holds it for the 10 s grace). bash runs each signal's trap inside the one
+# running and exits from the innermost, so the line and the exit are the
+# LAST signal's; two sent at once (the verify process STOPPED while they
+# are sent, so it wakes with both pending) start in signal-number order, so
+# the higher-numbered one ends it. Either way the run is taken down whole:
+# the ctest gone, its temp base and the owner record removed. Pinned against
+# the bash body (P5), as test-run-integration-characterise-selftest.sh pins
+# run-integration's.
+multisig() {   # multisig WANT_SIG DELAY SIG... -- the SIGs DELAY s apart (0: at once)
+    local want="$1" delay="$2" label all s i rc=143
+    shift 2
+    all="$*"; label="SIG${all// /,SIG} (${delay}s apart)"
+    case "$want" in INT) rc=130 ;; HUP) rc=129 ;; esac
+    fresh
+    echo 60 > "$R/ctl/x64.sleep"; : > "$R/ctl/x64.own"; : > "$R/ctl/x64.noterm"
+    mkdir -p "$W/base$N"; echo "$W/base$N" > "$R/ctl/base-x64-debug"
+    vs_spawn "$R" "$T" "$O" --only=x64
+    track "$VPID"
+    if ! wait_rec "$R/ctl/x64.rec" pid 20; then
+        bad "$label: the stub ctest never started"; kill -KILL "$VPID" 2>/dev/null; return 1
+    fi
+    sleep 0.2
+    CT=$(recf x64 pid); track "$CT"
+    [[ "$delay" == 0 ]] && kill -STOP "$VPID" 2>/dev/null
+    for s in "$@"; do
+        kill -"$s" "$VPID" 2>/dev/null
+        [[ "$delay" == 0 ]] || sleep "$delay"
+    done
+    [[ "$delay" == 0 ]] && kill -CONT "$VPID" 2>/dev/null
+    for ((i = 0; i < 400; i++)); do kill -0 "$VPID" 2>/dev/null || break; sleep 0.1; done
+    kill -0 "$VPID" 2>/dev/null && { kill -KILL "$VPID"; bad "$label: verify did not exit within 40 s"; }
+    wait "$VPID"; VRC=$?
+    check "$label: SIG$want's line and exit ($rc)" "$VRC: $(err)" \
+"$rc: verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))
+verify.sh: interrupted (SIG$want) -- logs: @O@"
+    check "$label: the ctest, the base, the owner record" \
+          "$(alive "$CT") $([[ -d "$W/base$N" ]] && echo base || echo no-base) $([[ -f "$R/build/x64-debug/integration-logs/.run-owner" ]] && echo record || echo no-record)" \
+          "gone no-base no-record"
+}
+multisig INT 1 TERM INT
+multisig HUP 1 TERM INT HUP
+multisig INT 1 HUP TERM INT
+multisig TERM 0 TERM INT
+multisig TERM 0 INT TERM
+fi
+
+# ---------------------------------------------------------------------------
+if section deferred; then
+# A signal while verify waits for a FOREGROUND command of the run phase (the
+# report): bash runs the trap only once that command has ended. The report
+# is not killed -- it finishes and prints its table -- and THEN the interrupt
+# says so and exits 143, the logs kept (the run had started). Pinned against
+# the bash body (P5).
+fresh
+echo 2 > "$R/ctl/report.sleep"
+vs_spawn "$R" "$T" "$O" --only=x64
+track "$VPID"
+for ((i = 0; i < 200; i++)); do [[ -s "$R/ctl/report.pid" ]] && break; sleep 0.05; done
+if [[ -s "$R/ctl/report.pid" ]]; then
+    track "$(cat "$R/ctl/report.pid")"
+    sleep 0.2
+    kill -TERM "$VPID"; wait "$VPID"; VRC=$?
+    check "deferred: the report finished, then the interrupt" "$VRC: $(out | walls)" \
+"143: verify: running x64 (x64=1 tests)
+verify: x64 ctest exit 0, Ns wall
+stub report: the table"
+    check "deferred: said once, logs kept" "$(err | tail -1) $(tmp_left | wc -l)" \
+          "verify.sh: interrupted (SIGTERM) -- logs: @O@ 1"
+else
+    bad "deferred: the stub report never started"; kill -KILL "$VPID" 2>/dev/null
+fi
+fi
+
+# ---------------------------------------------------------------------------
 if section discover; then
-# §8 #10: a ctest not NAMED ctest is not found: after 100 polls 0.05 s
-# apart (5 s of sleeps; ~7 s with each poll's pgrep) cts_start warns and goes
-# on, with x64 still running -- so aa64 starts that long after x64.
+# §8 #10, as the port has it (P5; P4's session model, design §12, §13): a
+# ctest is HELD by its pid, never found by its name. The bash searched for a
+# process named ctest under its setsid waiter -- 100 polls 0.05 s apart --
+# and, when it found none, warned and started aa64 ~5 s late. Now a ctest
+# that runs under another name is held at once: no warning, aa64 starts
+# with x64, and an interrupt still takes the renamed one down.
 fresh
 echo 12 > "$R/ctl/x64.sleep"; : > "$R/ctl/x64.rename"
 run --only=x64,aa64
 check "discover: rc" "$VRC" 0
-check "discover: the warning" "$(err | sed -E 's/setsid pid [0-9]+\)/setsid pid N)/')" \
+check "discover: no search, so no warning" "$(err)" \
 "verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))
-verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))
-verify.sh: warning: could not find the ctest of run 'x64' (under setsid pid N); an interrupt resolves it then"
+verify: aa64 units: one boot (no pool service (AXL_IT_POOL=auto))"
 check "discover: the x64 ctest ran under another name" "$(recf x64 comm)" notctest
 gap=$(awk -v a="$(recf aa64 start)" -v b="$(recf x64 start)" 'BEGIN { printf "%.2f", a - b }')
-if fge "$gap" 4.5 && fge 11 "$gap"; then pass "discover: aa64 started ${gap} s after x64 (the search)"
-else bad "discover: aa64 started ${gap} s after x64, expected 5 s of polling and x64 still running"; fi
+if fge 2 "$gap"; then pass "discover: aa64 started ${gap} s after x64 (no search)"
+else bad "discover: aa64 started ${gap} s after x64, expected at once (the run is held by its pid)"; fi
+fresh
+echo 30 > "$R/ctl/x64.sleep"; : > "$R/ctl/x64.rename"
+if sig_case TERM; then
+    check "discover: a renamed ctest is still taken down" "$VRC $(alive "$CT")" "143 gone"
+fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -536,6 +671,200 @@ fresh
 rm "$R/build/x64-debug/CTestTestfile.cmake"
 run --print-ctest --only=x64
 check "--print-ctest does not configure" "$VRC $([[ -f "$R/ctl/cmake.calls" ]] && echo called || echo not-called)" "0 not-called"
+fi
+
+# ---------------------------------------------------------------------------
+if section multisession; then
+# Signals while MORE than one session is (or was) held, each pinned against
+# the bash body first. st TREE -> the ctest, base and owner record of a run.
+st() {   # st RUN TREE BASE-DIR
+    local ct; ct=$(recf "$1" pid)
+    printf '%s %s %s' "$(alive "$ct")" "$([[ -d "$3" ]] && echo base || echo no-base)" \
+        "$([[ -f "$R/build/$2/integration-logs/.run-owner" ]] && echo record || echo no-record)"
+}
+both() {   # both -> a stub where x64 and aa64 each own a base, a record and a ctest
+    fresh
+    : > "$R/ctl/x64.own"; : > "$R/ctl/aa64.own"
+    mkdir -p "$W/bx$N" "$W/ba$N"
+    echo "$W/bx$N" > "$R/ctl/base-x64-debug"; echo "$W/ba$N" > "$R/ctl/base-aa64-debug"
+}
+spawn_wait() {   # spawn_wait ARGS... -> verify in the background, both arch ctests up
+    vs_spawn "$R" "$T" "$O" "$@"
+    track "$VPID"
+}
+# 1. A signal while x64 and aa64 both run: both taken down, both bases and
+#    owner records removed.
+both
+echo 30 > "$R/ctl/x64.sleep"; echo 30 > "$R/ctl/aa64.sleep"
+spawn_wait --only=x64,aa64
+if wait_rec "$R/ctl/x64.rec" pid 20 && wait_rec "$R/ctl/aa64.rec" pid 20; then
+    sleep 0.3
+    track "$(recf x64 pid)"; track "$(recf aa64 pid)"
+    kill -TERM "$VPID"; wait "$VPID"; VRC=$?
+    check "two runs: rc, said" "$VRC: $(err | tail -1)" "143: verify.sh: interrupted (SIGTERM) -- logs: @O@"
+    check "two runs: x64 / aa64 taken down, their bases and records removed" \
+          "$(st x64 x64-debug "$W/bx$N") / $(st aa64 aa64-debug "$W/ba$N")" \
+          "gone no-base no-record / gone no-base no-record"
+else
+    bad "two runs: the stub ctests never started"; kill -KILL "$VPID" 2>/dev/null
+fi
+# 2. A signal after aa64 ended (and was collected) while x64 still runs: x64
+#    taken down and cleaned; aa64's tree, no longer held, is not touched.
+both
+echo 30 > "$R/ctl/x64.sleep"
+spawn_wait --only=x64,aa64
+if wait_rec "$R/ctl/x64.rec" pid 20 && wait_rec "$R/ctl/aa64.rec" end 20; then
+    sleep 0.5
+    track "$(recf x64 pid)"
+    kill -TERM "$VPID"; wait "$VPID"; VRC=$?
+    check "aa64 collected, x64 running: rc and stdout" "$VRC: $(out)" \
+          "143: verify: running x64 aa64 (x64=1 aa64=1 tests)"
+    check "aa64 collected, x64 running: x64 cleaned, aa64's tree untouched" \
+          "$(st x64 x64-debug "$W/bx$N") / $(st aa64 aa64-debug "$W/ba$N")" \
+          "gone no-base no-record / gone base record"
+else
+    bad "aa64 collected: the stub ctests never ran"; kill -KILL "$VPID" 2>/dev/null
+fi
+# 3. A signal during the quiet slot's run: qloop taken down and cleaned.
+fresh
+: > "$R/ctl/qloop.own"; echo 30 > "$R/ctl/qloop.sleep"
+mkdir -p "$W/bq$N"; echo "$W/bq$N" > "$R/ctl/base-x64-debug"
+spawn_wait --only=x64,qloop
+if wait_rec "$R/ctl/qloop.rec" pid 30; then
+    sleep 0.3
+    track "$(recf qloop pid)"
+    kill -TERM "$VPID"; wait "$VPID"; VRC=$?
+    check "during qloop: rc, stdout, said" "$VRC: $(out) / $(err | tail -1)" \
+          "143: verify: running x64 qloop (x64=1 qloop=1 tests) / verify.sh: interrupted (SIGTERM) -- logs: @O@"
+    check "during qloop: taken down, its base and record removed" "$(st qloop x64-debug "$W/bq$N")" \
+          "gone no-base no-record"
+else
+    bad "during qloop: the stub ctest never started"; kill -KILL "$VPID" 2>/dev/null
+fi
+# 4. A signal during the 1 s before the quiet slot (`sleep 1`, a foreground
+#    command): the trap waits for it, then the run ends -- qloop never starts.
+fresh
+spawn_wait --only=x64,qloop
+for ((i = 0; i < 200; i++)); do
+    OUTD="$(vs_out_dir "$T")"; [[ -n "$OUTD" && -e "$OUTD/.qloop-start" ]] && break; sleep 0.02
+done
+sleep 0.2   # inside the sleep, not between the touch and it
+t0=$(date +%s.%N)
+kill -TERM "$VPID"; wait "$VPID"; VRC=$?
+t1=$(date +%s.%N)
+check "during the 1 s sleep: rc, said, qloop never started" \
+      "$VRC: $(err | tail -1) $([[ -f "$R/ctl/qloop.rec" ]] && echo qloop-ran || echo no-qloop)" \
+      "143: verify.sh: interrupted (SIGTERM) -- logs: @O@ no-qloop"
+if fge "$(awk -v a="$t1" -v b="$t0" 'BEGIN { printf "%.3f", a - b }')" 0.5; then
+    pass "during the 1 s sleep: the trap waited for the sleep"
+else bad "during the 1 s sleep: verify exited $(awk -v a="$t1" -v b="$t0" 'BEGIN { printf "%.2f", a - b }') s after the signal: it did not wait"; fi
+fi
+
+# ---------------------------------------------------------------------------
+if section handover; then
+# The take-down asks ownership BEFORE its kills, which take up to 10 s each.
+# A run that ends meanwhile can have its tree claimed by ANOTHER run: its
+# owner record then names that run, and the base is that run's. Ownership is
+# asked again after the kills, so nothing of the other run's is touched.
+# (bash asked once, and removed them: a defect fixed by the port.)
+fresh
+: > "$R/ctl/x64.own"; : > "$R/ctl/aa64.own"; : > "$R/ctl/x64.noterm"; : > "$R/ctl/aa64.noterm"
+echo 30 > "$R/ctl/x64.sleep"; echo 2 > "$R/ctl/aa64.sleep"; : > "$R/ctl/aa64.handover"
+mkdir -p "$W/bx$N" "$W/ba$N"
+echo "$W/bx$N" > "$R/ctl/base-x64-debug"; echo "$W/ba$N" > "$R/ctl/base-aa64-debug"
+vs_spawn "$R" "$T" "$O" --only=x64,aa64
+track "$VPID"
+if wait_rec "$R/ctl/x64.rec" pid 20 && wait_rec "$R/ctl/aa64.rec" pid 20; then
+    sleep 0.3
+    track "$(recf x64 pid)"; track "$(recf aa64 pid)"
+    kill -TERM "$VPID"
+    for ((i = 0; i < 300; i++)); do kill -0 "$VPID" 2>/dev/null || break; sleep 0.1; done
+    wait "$VPID"; VRC=$?
+    HP=$(cat "$R/ctl/aa64.handoverpid" 2>/dev/null); [[ -n "$HP" ]] && track "$HP"
+    check "handover: rc" "$VRC" 143
+    check "handover: x64 cleaned; aa64's tree, now another run's, untouched" \
+          "$([[ -d "$W/bx$N" ]] && echo base || echo no-base) $([[ -d "$W/ba$N" ]] && echo base || echo no-base) $(cat "$R/build/aa64-debug/integration-logs/.run-owner" 2>/dev/null || echo none)" \
+          "no-base base ${HP:-?}"
+    [[ -n "$HP" ]] && kill "$HP" 2>/dev/null
+else
+    bad "handover: the stub ctests never started"; kill -KILL "$VPID" 2>/dev/null
+fi
+fi
+
+# ---------------------------------------------------------------------------
+if section cleanup-signal; then
+# A first signal while a GREEN run's logs are being removed (its last step):
+# the removal is a foreground command, so the trap waits for it; then the
+# interrupted line and 143 -- never a traceback, never a half-removed
+# directory. The report signals verify 0.3 s after it exits, while 200,000
+# files go.
+fresh
+echo 200000 > "$R/ctl/x64.files"; echo "TERM 0.3" > "$R/ctl/report.killparent"
+run --only=x64
+check "a signal during the logs' removal: rc, the line, no traceback" \
+      "$VRC: $(err | grep -c Traceback) $(err | tail -1)" \
+      "143: 0 verify.sh: interrupted (SIGTERM) -- logs: @O@"
+check "a signal during the logs' removal: the directory is gone, whole" "$(tmp_left)" ""
+fi
+
+# ---------------------------------------------------------------------------
+if section fgstatus; then
+# A foreground command killed by a signal has the shell's status, 128+N:
+# the report dying of SIGPIPE makes verify exit 141, its logs kept.
+fresh
+echo PIPE > "$R/ctl/report.selfkill"
+run --only=x64
+check "a report killed by SIGPIPE: rc 141, logs kept" "$VRC $(tmp_left | wc -l)" "141 1"
+fi
+
+# ---------------------------------------------------------------------------
+if section sigmask; then
+# Every foreground child starts with the mask verify STARTED with -- not
+# with the trapped signals blocked (a deferred command), nor with an empty
+# one: the tree's -N listing and the report, verify started with USR1
+# blocked: 0x200. (Each stub reads its own mask while it waits for that
+# read, and bash blocks SIGCHLD then: 0x10000 is the stub's, not verify's.)
+fresh
+mkdir -p "$W/bx$N"; echo "$W/bx$N" > "$R/ctl/base-x64-debug"
+mkdir -p "$T"
+PATH="$R/bin:$PATH" TMPDIR="$T" AXL_SDK_PREFIX=/nonexistent/axl-verify-stub-no-stage \
+    AXL_WHICH_GATES="$R/bin/which-gates" AXL_AFFECTED_TESTS="$R/bin/selector" \
+    GIT_DIR=/nonexistent/axl-verify-stub-no-git \
+    env --block-signal=USR1 "$R/scripts/verify.sh" --only=x64 > "$O.out" 2> "$O.err"
+check "the -N listing and the report start with the caller's mask (USR1)" \
+      "$?: $(cut -f2 "$R/ctl/sigblk-N-x64-debug") $(cut -f2 "$R/ctl/report.sigblk")" \
+      "0: 0000000000010200 0000000000010200"
+fi
+
+# ---------------------------------------------------------------------------
+if section oserror; then
+# A step of the run phase that cannot write (the log directory gone from
+# under it) is said, and the run goes on as the shell's did. bash's own
+# lines carry `line N:` (normalised away: the port names no line).
+nline() { sed -E 's#^[^ ]*(verify\.sh|ctest-session\.sh): line [0-9]+: #verify.sh: #'; }
+fresh
+: > "$R/ctl/x64.rmlogs"
+printf '%s\n' integration.test-foo > "$R/ctl/sel-X64.out"
+LC_ALL=C run --only=x64,tests --affected
+check "the expect file cannot be written: rc, stdout" "$VRC: $(out | walls)" \
+"0: verify: --affected: no unit binary changed (base HEAD ?)
+verify: running x64 (x64=1 tests)
+verify: x64 ctest exit 0, Ns wall
+stub report: the table"
+check "the expect file cannot be written: said, no traceback" "$(err | nline)" \
+      "verify.sh: @O@/x64-expect.txt: No such file or directory"
+fresh
+: > "$R/ctl/x64.rmlogs"
+LC_ALL=C run --only=x64,qloop
+check ".qloop-start cannot be touched: rc, stdout" "$VRC: $(out | walls)" \
+"0: verify: running x64 qloop (x64=1 qloop=1 tests)
+verify: x64 ctest exit 0, Ns wall
+verify: qloop ctest exit 1, Ns wall
+stub report: the table"
+check ".qloop-start cannot be touched: said, no traceback" "$(err | nline)" \
+"verify: x64 units: one boot (no pool service (AXL_IT_POOL=auto))
+touch: cannot touch '@O@/.qloop-start': No such file or directory
+verify.sh: @O@/qloop-ctest.txt: No such file or directory"
 fi
 
 # ---------------------------------------------------------------------------

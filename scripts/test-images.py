@@ -38,26 +38,47 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import pickle
 import re
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 from axl_test_inputs import (Scan, classify, expand, normalize, product_re, scan_file,
                              staged_sources)
 
-META_RE = re.compile(r"^#\s*test-meta:(.*)$", re.M)
+
+def _load_meta() -> ModuleType:
+    """THE test-meta parser (§6 S3 of docs/AXL-Test-Runner-Port-Design.md):
+    axltest.meta reads the header block as discovery does -- never a
+    heredoc's `# test-meta:` line further down -- and a missing arch= is x64.
+    This checkout's, loaded by its path (as affected-tests loads this file):
+    the one already imported when the selector loads this module, else its
+    own copy under the same name. Standard library only, so no package is
+    needed around it."""
+    mod = sys.modules.get("axltest.meta")
+    if mod is not None:
+        return mod
+    path = (Path(__file__).resolve().parent.parent / "test" / "axltest"
+            / "meta.py")
+    spec = importlib.util.spec_from_file_location("axltest.meta", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["axltest.meta"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+meta = _load_meta()
+
 # Any path ending in lib/<x>.sh or common-test.sh, whatever precedes it:
 # `"$SCRIPT_DIR/lib/x.sh"`, `"$(dirname "$0")/lib/x.sh"` (the commonest),
 # a bare `lib/x.sh`.
 SOURCE_RE = re.compile(r"""^\s*(?:source|\.)\s+[^\n]*?(?<![\w-])(lib/[\w.-]+\.sh|common-test\.sh)""",
                        re.M)
-GUEST_RE = re.compile(r"(?:^|\s)guest=(\S+)")
-# A guest=none test that leases pooled guests itself (lib/discover.sh) boots
-# the agent as surely as a guest= one does.
-LEASES_RE = re.compile(r"(?:^|\s)leases=\S+")
-ARCH_RE = re.compile(r"(?:^|\s)arch=(\S+)")
 AGENT = "tools/agent.efi"
 FUNC_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{", re.M)
 # Invocations, not mentions: a log line quoting "axl-cc could not compile" is
@@ -72,8 +93,8 @@ class ScanCache:
     the build tree; an unreadable cache is simply rebuilt."""
 
     # Bumped with any change to what scan_file returns: an entry from another
-    # resolver is not this one's answer.
-    VERSION = 1
+    # resolver is not this one's answer (2: each Line carries its tokens).
+    VERSION = 2
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -195,8 +216,7 @@ def lib_closure(it: Path, start: list[str], libs: dict[str, Lib],
 
 
 def builds_products(it: Path, tree: Path, arch: str, tests: list[Path]) -> dict[str, list[str]]:
-    with_builds = [t for t in tests if any("builds=" in m for m in META_RE.findall(
-        t.read_text(encoding="utf-8", errors="replace")))]
+    with_builds = [t for t in tests if meta.field(t, "builds")]
     if not with_builds:
         return {}
     r = subprocess.run(["bash", str(it / "lib" / "build-products.sh"), "--tree", str(tree), arch,
@@ -267,15 +287,16 @@ def map_tests(root: Path, tree: Path, arch: str, names: list[str],
     out: dict[str, set[str]] = {}
     for t in tests:
         raw = t.read_text(encoding="utf-8", errors="replace")
-        meta = " ".join(META_RE.findall(raw))
         text = strip_comments(raw)
         vals: set[str] = set(p for p in products.get(t.name, []) if p in regset)
         vals |= named_images(text, by_base)
         nsh = t.with_suffix(".nsh")
         if nsh.is_file():
             vals |= named_images(nsh.read_text(encoding="utf-8", errors="replace"), by_base)
-        g = GUEST_RE.search(meta)
-        if ((g and g.group(1) != "none") or LEASES_RE.search(meta)) and AGENT in regset:
+        # A guest=none test that leases pooled guests itself (lib/discover.sh)
+        # boots the agent as surely as a guest= one does.
+        guest = meta.field(t, "guest")
+        if ((guest and guest != "none") or meta.field(t, "leases")) and AGENT in regset:
             vals.add(AGENT)
         seen = observed(store, t, arch)
         if seen is not None:
@@ -317,8 +338,7 @@ def map_tests(root: Path, tree: Path, arch: str, names: list[str],
         if opaque:
             vals = {"*"}
         else:
-            a = ARCH_RE.search(meta)
-            if (seen is None or not seen[1]) and a is not None and a.group(1) != "none":
+            if (seen is None or not seen[1]) and meta.field(t, "arch") != "none":
                 vals.add("?")
         if sdk:
             vals.add("@sdk")

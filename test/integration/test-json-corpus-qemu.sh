@@ -16,7 +16,7 @@
 # That is the whole design goal: verify against public suites without merging
 # their data or their code into this repository.
 #
-# Complements test/unit/axl-test-json-conformance.c, which bakes 316 cases in
+# Complements test/data/axl-test-json-conformance.c, which bakes 316 cases in
 # as the always-runs floor. This is the deep pass: all 318 JSONTestSuite
 # parsing cases (the floor holds back 2 as oversize), plus 112 JSON5 cases the
 # unit suite has NO equivalent for, plus 18 large realistic documents.

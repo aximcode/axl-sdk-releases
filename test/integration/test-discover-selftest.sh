@@ -1,4 +1,8 @@
 #!/bin/bash
+# test-meta: arch=x64
+# (Stated, not defaulted: this file's fixture heredocs carry `# test-meta:`
+# lines of their own, and a whole-file reader would take the first of them
+# for this file's -- docs/AXL-Test-Runner-Port-Design.md §6 S3.)
 # test-discover-selftest.sh — host-only checks for lib/discover.sh (no QEMU).
 # Not a QEMU integration test; excluded from discovery by name.
 source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
@@ -105,6 +109,19 @@ for _a in x64 aa64 both none; do
     TEST_LINT_DIR="$lintdir_arch" bash lib/discover.sh --lint >/dev/null 2>&1 \
         || { echo "  FAIL: arch=$_a was rejected by the lint"; fail=1; }
 done
+# THE HEADER, NOT THE FILE, for the missing-header check too (§6 S3): a test
+# whose only `# test-meta:` line is a heredoc's -- a fixture it writes -- has
+# no header, and every field reads as its default. A whole-file grep passed it.
+printf '%s\n' '#!/bin/bash' 'echo hi' "cat > x <<'IN'" '# test-meta: arch=x64 est=1' 'IN' \
+    > "$lintdir_arch/test-badarch-qemu.sh"
+rc=0
+o=$(TEST_LINT_DIR="$lintdir_arch" bash lib/discover.sh --lint 2>&1) || rc=$?
+check "a test-meta line only in a heredoc is no header: the lint says so" \
+    "$rc: $(grep -c "^missing test-meta: $lintdir_arch/test-badarch-qemu.sh\$" <<<"$o")" "1: 1"
+printf '%s\n' '#!/bin/bash' '# test-meta: arch=x64 est=1' 'echo hi' > "$lintdir_arch/test-badarch-qemu.sh"
+rc=0
+o=$(TEST_LINT_DIR="$lintdir_arch" bash lib/discover.sh --lint 2>&1) || rc=$?
+check "control: a header test-meta line is a header" "$rc: $(grep -c 'missing test-meta' <<<"$o")" "0: 0"
 rm -rf "$lintdir_arch"
 # The value itself is still READ as written -- discovery does not silently
 # rewrite it to something it understands. What stops the typo is the lint
@@ -362,8 +379,9 @@ grep -q '^rc=1$' <<<"$dotted" && grep -qF 'test-probe-qemu.sh builds lib-fixture
     && echo "  PASS: ...and so must one built by a lib sourced with '.'" \
     || { echo "  FAIL: a '.'-sourced lib's build line was not attributed to the test: $dotted"; fail=1; }
 # ...and TRANSITIVELY: a lib that a sourced lib sources builds for the test
-# too (the split ssh idle suites are wrappers over lib/ssh-idle-cases.sh,
-# which reaches its fixture through lib/ssh-hostile-lib.sh). The outer lib
+# too (the split ssh idle-hostile suites are wrappers over
+# lib/ssh-idle-hostile-cases.sh, which reaches its fixture through
+# lib/ssh-hostile-lib.sh). The outer lib
 # also sources ITSELF, so a reader that followed sources without remembering
 # what it had read would never return -- bounded here, so that is a FAIL
 # rather than a hung self-test.

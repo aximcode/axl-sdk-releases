@@ -19,8 +19,8 @@
 #
 # Deterministic, hardware-independent output: every tool's `--version` prints
 # exactly "<tool> <VERSION>" (the AXL_TOOL_MAIN stamp), so this test asserts
-# the same string across every tool regardless of platform — the same trick
-# test-tool-version-qemu.sh uses to cover "all tools".
+# the same string across every tool regardless of platform — the stamp
+# py/tools/test_tool_version.py pins for every tool.
 #
 # Three parts:
 #   A. BYTES  — one representative tool (cat) through all four operators,
@@ -33,8 +33,8 @@
 #
 # Auxiliary single-binary test — opts out of the test-axl.sh ratchet.
 # x86 only for now: OVMF ships EDK2 ShellPkg with full `|`/`>a` support and is
-# validated here; AArch64 AAVMF is not yet validated for shell piping (matching
-# test-shell-pipe.sh's scope).
+# validated here. (Shell piping itself is checked on both arches by
+# py/tools/test_text_tools.py.)
 
 source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
@@ -67,7 +67,7 @@ elif [[ -n "$_stale" ]]; then
 fi
 
 # Non-versioned tools (dev/bench, or resident drivers loaded not run): no
-# "<tool> <VERSION>" line to assert. Same list test-tool-version-qemu.sh uses.
+# "<tool> <VERSION>" line to assert through a pipe.
 EXCLUDE="axbench crashtest kbtune-drv fbcon SftpServer"
 
 # The name a tool's --version line carries, where it is not the file's stem:

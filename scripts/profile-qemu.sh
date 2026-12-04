@@ -22,8 +22,9 @@
 #   --interval SECONDS     seconds between samples (default: 0.05)
 #   --out STEM             report path stem (default: /tmp/axl-profile)
 #   --port N               GDB stub TCP port (default: 1234)
-#   --build-dir DIR        axl build dir with the app's .so (default:
-#                          scripts/build-prefix.sh's tree)
+#   --build-dir DIR        axl build dir with the app's .so (default: a
+#                          source tree's build prefix; from an install, the
+#                          app's own directory, where axl-cc writes it)
 #   --ovmf-build-dir DIR   OVMF DEBUG build dir, to also symbolize firmware
 #                          frames (optional; unresolved firmware frames still
 #                          show as raw addresses, which distinguishes an
@@ -45,7 +46,6 @@ source "$SCRIPT_DIR/axl-common.sh"
 # Answered before anything else parses argv, so `--version` never has to
 # survive a positional-hungry option loop. See axl-common.sh.
 axl_handle_version "profile-qemu" "$@" && exit 0
-PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 RUN_QEMU="$SCRIPT_DIR/run-qemu.sh"
 GDB_SYMS="$SCRIPT_DIR/gdb-syms.py"
 GDB_SAMPLE="$SCRIPT_DIR/gdb-sample.py"
@@ -92,7 +92,18 @@ fi
 
 _arch_lc="$(echo "$ARCH" | tr 'A-Z' 'a-z')"
 [[ "$_arch_lc" == "aarch64" ]] && _arch_lc="aa64"
-[[ -z "$BUILD_DIR" ]] && BUILD_DIR="$("$PROJECT_DIR/scripts/build-prefix.sh" --abs "$_arch_lc")"
+# The app's symbols (<name>.so) by default: a source tree's build prefix,
+# where every in-tree image's .so is; from an install, which ships no
+# build-prefix.sh, the app's own directory -- axl-cc writes <out>.so beside
+# the image.
+if [[ -z "$BUILD_DIR" ]]; then
+    if [[ -x "$SCRIPT_DIR/build-prefix.sh" ]]; then
+        BUILD_DIR="$("$SCRIPT_DIR/build-prefix.sh" --abs "$_arch_lc")"
+    else
+        BUILD_DIR="$(cd "$(dirname "$APP")" && pwd)"
+    fi
+fi
+echo "[profile] app symbols: $BUILD_DIR" >&2
 # gdb-syms.py requires a --build-dir; when no OVMF dir is given, point it at
 # the axl build dir so the arg is satisfied and only app frames resolve.
 [[ -z "$OVMF_BUILD_DIR" ]] && OVMF_BUILD_DIR="$BUILD_DIR"

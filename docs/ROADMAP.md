@@ -1461,7 +1461,7 @@ order:**
       parse/fingerprint), `axl_ssh_server_set_host_key()`, sshd `HostKey` /
       `sshd hostkey`; every DISCONNECT on a healthy stream delivered, or reset
       at `AXL_SSH_DISCONNECT_LINGER_MS`. Survives a reboot on both arches
-      (test-sshd-hostkey-qemu.sh); test-ssh-disconnect-qemu.sh
+      (test-sshd-hostkey-qemu.sh); test_ssh_disconnect.py
 - [ ] **P6** *(softbmc repo)* bind channels to the console take-over, password
       callback over SoftBMC auth, the `console_ws` role gate, licence/config
       gates
@@ -2074,8 +2074,8 @@ CR pass through unchanged, every other control byte becomes a
 four-character octal escape, non-ASCII survives only under a UTF-8 locale, a
 banner with no final newline leaves its last line unterminated, and both
 `-q` and `LogLevel=ERROR` suppress the banner. Those are the two sentences in
-the docstring that were placeholders, and `test-ssh-policy-qemu.sh`
-re-measures them on every suite run rather than leaving them a claim made
+the docstring that were placeholders, and `test_ssh_policy.py` (then
+`test-ssh-policy-qemu.sh`) re-measures them on every suite run rather than leaving them a claim made
 once.
 
 **The first version of that last clause said "prints nothing at all", and
@@ -2493,7 +2493,8 @@ never by path.
     `TXQ_LOW`) and no test can see its removal. Kept, with a comment, as the explicit resume point.
 
 - [ ] **AxlSsh P4e follow-ups (2026-10-10).**
-  - **Session-suite headroom.** `test-ssh-session-qemu.sh` (est 210) and
+  - **Session-suite headroom.** `test-ssh-session-qemu.sh` (est 210; now
+    `test_ssh_session.py`, 28 s per arch alone, est 60) and
     `test-ssh-hostile-qemu.sh` (est 204) already exceed the 200 s ceiling
     applied to new suites; the idle suites declare 190 and 185 against
     measured 175 s and 172 s, so none of the four has room to grow.
@@ -2574,7 +2575,7 @@ never by path.
 - [ ] **DO NOT DISMISS — a timed wait at raised TPL returned EARLY, once
   (2026-09-18). Needs an owner.** During Task P's gate, one `verify.sh` run
   failed `console read_key: honored the timeout at TPL_CALLBACK (raised-TPL
-  WaitForEvent fallback waited, not instant-fail)` (`test/unit/axl-test-io.c`,
+  WaitForEvent fallback waited, not instant-fail)` (`test/stream/axl-test-io.c`,
   `test_console_read_key_raised_tpl`): a 40 ms `axl_console_read_key` at
   `TPL_CALLBACK` must take at least 20 ms, and it took less. It passed on the
   immediate re-run.

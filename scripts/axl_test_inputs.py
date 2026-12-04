@@ -54,6 +54,11 @@ class Line:
     no: int
     text: str
     marked: bool
+    # tokens(text), as scan_file found them (tokenized), kept with the Scan:
+    # staged_sources reads every line again, and a cached Scan (test-images.py's
+    # ScanCache) would otherwise pay the shell lexer twice per run.
+    toks: list[str] | None = None
+    tokenized: bool = False
 
 
 @dataclass
@@ -195,7 +200,8 @@ def scan_file(path: Path) -> tuple[Scan, list[int]]:
     s = Scan(lines=logical_lines(path.read_text(errors="replace")))
     unparsed: list[int] = []
     for ln in s.lines:
-        toks = tokens(ln.text)
+        toks = ln.toks = tokens(ln.text)
+        ln.tokenized = True
         if toks is None:
             unparsed.append(ln.no)
             continue
@@ -250,7 +256,7 @@ def staged_sources(scan: Scan, path: Path) -> list[Site]:
     """The words a staging write reads, and every --mount word."""
     out: list[Site] = []
     for ln in scan.lines:
-        toks = tokens(ln.text)
+        toks = ln.toks if ln.tokenized else tokens(ln.text)
         if toks is None:
             continue
         for pipe in commands(toks):

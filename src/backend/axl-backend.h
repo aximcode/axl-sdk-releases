@@ -1083,14 +1083,52 @@ axl_backend_shell_execute_status(
     );
 
 /**
- * @brief Look up a Shell alias.
+ * @brief Look up a Shell alias, on either shell.
  *
- * @return the alias's UCS-2 value (Shell-owned), or NULL when there is no such
- *     alias or no `EFI_SHELL_PROTOCOL`.
+ * EFI_SHELL_PROTOCOL.GetAlias on the UEFI Shell; on the EFI 1.x shell, which
+ * has none, its alias variables. Both compare the name without case.
+ *
+ * @return AXL_OK with @p value the alias's value as UTF-8 (axl_free it), or
+ *     NULL when there is no such alias or no shell; AXL_NO_RESOURCES
+ *     (@p value NULL) when the copy could not be made.
  */
-const unsigned short *
-axl_backend_shell_get_alias(
-    const unsigned short  *name   ///< UCS-2 alias name
+int
+axl_backend_shell_alias(
+    const unsigned short  *name,   ///< UCS-2 alias name
+    char                 **value   ///< [out] its value, or NULL
+    );
+
+/**
+ * @brief EFI_SHELL_PROTOCOL.GetHelpText for @p command, all sections.
+ *
+ * May LOAD (never start) a `<command>.efi` from the Shell's path to read its
+ * HII help -- the Shell's own ProcessManFile does, for a name that is not a
+ * registered command.
+ *
+ * @return AXL_OK with @p text the help as a UTF-8 copy (axl_free it), or
+ *     NULL when the Shell gave none -- an error, or success with no text
+ *     (EDK2 reports success after unloading an image that carried no help)
+ *     -- or there is no `EFI_SHELL_PROTOCOL`; AXL_NO_RESOURCES (@p text
+ *     NULL) when the Shell answered but the copy could not be made.
+ */
+int
+axl_backend_shell_help_text(
+    const unsigned short  *command,  ///< UCS-2 command name
+    char                 **text      ///< [out] the help, or NULL
+    );
+
+/**
+ * @brief Is a Shell dynamic command named @p name installed?
+ *
+ * Walks every EFI_SHELL_DYNAMIC_COMMAND_PROTOCOL and compares its
+ * CommandName with @p name, ASCII letters folded -- the Shell's own
+ * ShellCommandFindDynamicCommand, which compares with StriColl.
+ *
+ * @return true when one is installed.
+ */
+bool
+axl_backend_shell_dynamic_command_exists(
+    const unsigned short  *name   ///< UCS-2 command name
     );
 
 /**

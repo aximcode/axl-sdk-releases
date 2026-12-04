@@ -4,7 +4,7 @@
 AXL's unit tests run in QEMU with no filesystem, so the RFC 8259
 conformance corpus has to be compiled in rather than read from disk.
 This turns nst/JSONTestSuite's ``test_parsing/`` directory into
-``test/unit/axl-json-corpus.h``: one byte array per document plus an
+``test/data/axl-json-corpus.h``: one byte array per document plus an
 index table carrying the file name and its expected-outcome class.
 
 The class is the file-name prefix JSONTestSuite defines:
@@ -42,7 +42,7 @@ from pathlib import Path
 UPSTREAM = "https://github.com/nst/JSONTestSuite"
 
 DEFAULT_DEPS = Path("deps/jsontestsuite")
-DEFAULT_OUTPUT = Path("test/unit/axl-json-corpus.h")
+DEFAULT_OUTPUT = Path("test/data/axl-json-corpus.h")
 
 # Bytes above which a document is left out of the header and rebuilt at
 # runtime by the test. Every corpus file except the two recursion bombs

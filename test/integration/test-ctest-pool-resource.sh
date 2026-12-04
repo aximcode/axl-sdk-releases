@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=none needs=cmake,ctest,jq est=110 local-only=0 builds=build.ninja
+# test-meta: arch=none needs=cmake,ctest,jq est=130 local-only=0 builds=build.ninja
 # test-ctest-pool-resource.sh -- the registration's pool: guests as a CTest
 # resource, and the resource spec asked of the run's pool
 # (docs/AXL-Build-System-Design.md §10.7, docs/AXL-Test-Phase2-Design.md
@@ -21,6 +21,15 @@
 source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
 
 set -uo pipefail
+
+# The tree's resource spec is written by EVERY ctest listing of it, and this
+# test reads it back: in the shared build/x64-debug a concurrent listing
+# (the rest of the suite, and it is most of them) replaced it mid-check. So it
+# runs itself in a project of its own, as the harness self-tests do.
+# shellcheck source=lib/private-tree.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/private-tree.sh"
+PRIVATE_PRESETS=(x64-debug)   # it reads no aa64 tree
+private_reexec "$0" "$@"
 
 # The Python pool is what this tests, so its own client: never the caller's
 # AXL_POOL_CLI. A suite run with AXL_POOL_CLI=axlvmpool (the axlvmpool parity
@@ -385,7 +394,7 @@ pyc() {   # pyc NAME-REGEX [VAR=VALUE...] -> the test's AXL_POOL_CODE_ID entries
     local re="$1"; shift
     # "$@" first: env takes its -u options before any assignment.
     env "$@" FAKE_POOL=ok AXL_POOL_DEFAULT_SOCK="$xr_live/pool.sock" AXL_IT_DIR="$P" RUN_PROJECT_DIR="$sp" \
-        AXL_IT_CACHE=0 AXL_PYTEST_DIR="$PROJECT_DIR/test/integration/py" \
+        AXL_IT_CACHE=0 AXL_PYTEST_DIR="$PROJECT_DIR/test" \
         ctest --test-dir "$PROJECT_DIR/build/x64-debug" --show-only=json-v1 -R "$re" 2>/dev/null \
         | jq -r '.tests[] | .properties[] | select(.name == "ENVIRONMENT") | .value[]' \
         | grep '^AXL_POOL_CODE_ID=' | paste -sd'|'

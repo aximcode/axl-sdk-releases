@@ -80,7 +80,7 @@
  *
  * **This used to read "`-fno-exceptions` is not negotiable here", and that is
  * no longer true.** Exceptions work under UEFI: `axl-c++ -fexceptions` gives
- * real `try`/`catch`, pinned by `test-cxx-exceptions-qemu.sh` — which catches
+ * real `try`/`catch`, pinned by `py/cxxrt/test_cxx_exceptions.py` — which catches
  * a throw from a global constructor, before `main`.
  * `docs/AXL-Cxx-Unwinder-Design.md` records the decision that reversed the
  * invariant this sentence used to assert.

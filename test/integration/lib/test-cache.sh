@@ -42,9 +42,12 @@
 #                (FW_CODE/FW_VARS are recorded like any other input), the test
 #                script and every other test script it names, the harness
 #                (_tc_harness_files below: all of scripts/ and test/pool/, and
-#                every test/integration file that is not a test script, and
-#                the runner the scripts/ shims run: py/axltest/runner/ and
-#                py/axltest/__init__.py), and the arch. A toolchain change is covered TRANSITIVELY: it changes
+#                every test/integration file that is not a test script, its
+#                companion .nsh (keyed for its test: §6 S8) or a fixture
+#                source (.c, .cpp, .h: §6 S1), and
+#                the runner the scripts/ shims run: py/axltest/runner/,
+#                py/axltest/__init__.py and the py/axltest/meta.py it and
+#                scripts/test-images.py read), and the arch. A toolchain change is covered TRANSITIVELY: it changes
 #                the artifacts. AXL_TLS was here too, when it selected which
 #                sources compiled; mbedTLS is unconditional now, so keying on
 #                it would only let a stray variable cause pointless misses.
@@ -83,114 +86,32 @@
 # report as a full one (§12.8) or to satisfy the release gate. It is an
 # inner-loop tool. The pre-push run is `run-integration.sh` with no cache.
 
-# _tc_harness_files -- every file of the harness, relative to the repo (the
-# current directory), sorted: what a test can run without recording it as an
-# input. By GLOB, not by list: a hand-kept list missed scripts/axl-common.sh
-# (sourced by common-test.sh and run-qemu.sh, so by nearly every test), a
-# sourced .conf, the prefix scripts common-test.sh EXECUTES, the helpers the
-# ssh suites run -- each a false hit, a "green" test that never ran the change.
-# So: all of scripts/; all of test/pool/ (the pool's own tests run under a
-# BOOTED key, so its code is harness in every mode); and every test/integration
-# file except the test scripts (a test is keyed on its own script and the ones
-# it names, in cache_key). Dotfiles are not harness (.last-run-stamp changes
-# every run), nor is __pycache__.
-#
-# The cost is deliberate: any edit there misses every key once -- wrong in the
-# safe direction only. Returns 1 if a find fails: a list it could not read is
-# not a list of nothing.
-_tc_harness_files() {
-    ( set -o pipefail
-      { rc=0
-        find scripts test/pool test/integration/lib -type f ! -name '.*' \
-            ! -path '*/__pycache__/*' || rc=1
-        find test/integration -maxdepth 1 -type f ! -name '.*' \
-            ! -name 'test-*.sh' || rc=1
-        # data/ and fixtures/ may legitimately not exist; nothing else may.
-        for d in test/integration/data test/integration/fixtures; do
-            [[ -d "$d" ]] || continue
-            find "$d" -type f ! -name '.*' ! -path '*/__pycache__/*' || rc=1
-        done
-        # The runner (axltest.runner): a scripts/ shim runs it --
-        # scripts/ctest-report.py is axltest.runner.report -- and importing
-        # it imports the package's __init__.py, so both are the harness the
-        # shim was. The rest of py/ is the pytest framework, which selection
-        # and the pytest cache judge on their own. Absent in a fixture tree.
-        if [[ -f test/integration/py/axltest/__init__.py ]]; then
-            printf '%s\n' test/integration/py/axltest/__init__.py
-        fi
-        if [[ -d test/integration/py/axltest/runner ]]; then
-            find test/integration/py/axltest/runner -type f ! -name '.*' \
-                ! -path '*/__pycache__/*' || rc=1
-        fi
-        exit "$rc"
-      } | LC_ALL=C sort )
-}
+# The key's readers -- the harness files, the other tests a test names, the
+# tree files it spells as a literal path -- are scripts/axl_cache_keys.py
+# (its docstrings hold their rules). One copy: the selector
+# (axltest.runner.select.affected) imports it, and check-test-inputs.py and the
+# fixture census ask `--literals` below, so none can disagree with the key.
+# Resolved from this file, so a fixture tree that copies this lib copies the
+# module to its own scripts/; one that does not gets no key (the reader cannot
+# start), which is the safe answer. Each fails when it could not read: a list
+# it could not read is not a list of nothing.
+_TC_KEYS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." 2>/dev/null && pwd)/scripts/axl_cache_keys.py"
 
-# _tc_named_tests <test> -- the OTHER test scripts <test> names (it may run
-# one: test-net-latency-starved-qemu.sh runs test-net-latency-qemu.sh, whose
-# boots record under the parent's name), as existing paths relative to the
-# repo, sorted. Followed to the end of the chain, not one level: a test that
-# runs a test that runs a third is keyed on all three. A name that matches
-# inside a longer one or a comment only adds a file: an extra miss, never a
-# false hit.
-_tc_named_tests() {
-    local -A seen=(["$1"]=1)
-    local -a todo=("$1")
-    local cur n
-    while (( ${#todo[@]} )); do
-        cur="${todo[0]}"; todo=("${todo[@]:1}")
-        [[ -f "test/integration/$cur" ]] || continue
-        while read -r n; do
-            [[ -n "$n" && -z "${seen[$n]:-}" && -f "test/integration/$n" ]] || continue
-            seen[$n]=1; todo+=("$n")
-        done < <(grep -oE 'test-[A-Za-z0-9_-]+\.(sh|nsh)' "test/integration/$cur")
-    done
-    unset 'seen[$1]'
-    if (( ${#seen[@]} )); then
-        printf 'test/integration/%s\n' "${!seen[@]}" | LC_ALL=C sort
-    fi
-    return 0
-}
+# _tc_harness_files -- every harness file, relative to the repo (the current
+# directory), sorted: an edit to one misses every key once.
+_tc_harness_files() { python3 "$_TC_KEYS" harness; }
 
-# _tc_literal_inputs <test> -- every tree file <test>, or a test it names,
-# spells as a literal `$PROJECT_DIR/...` (or `${PROJECT_DIR}/...`) path,
-# relative to the repo, sorted: what it may hand the guest without recording
-# it (`cp "$PROJECT_DIR/tools/sshd.conf" "$TEST_STAGING/"`, or a variable set
-# from one). Only a path naming an existing regular FILE counts:
-#   - a DIRECTORY is never hashed -- deps/json-corpora is thousands of files,
-#     and a corpus that changes only on a deliberate fetch costs more keyed
-#     than it catches; scripts/check-test-inputs.py makes a test that copies
-#     or mounts one record what it means or say why not (`# test-input:`);
-#   - a literal that continues with an expansion (`$PROJECT_DIR/share/$n`)
-#     names a prefix, which is a directory or nothing: not keyed, and the
-#     same gate holds whatever it is staged as;
-#   - nothing under build/, out/ or stage/: what the build makes is keyed
-#     from builds= (lib/build-products.sh) or recorded, and a run's own logs
-#     there would miss every key.
-# A path in a comment or a string that is never staged only adds a file: an
-# extra miss, never a false hit.
-_tc_literal_inputs() {   # <test> [the tests it names, as _tc_named_tests prints them]
-    local -a files=()
-    local p found
-    # A test that is not in this tree (a runner self-test's stub directory)
-    # has no literals here, as _tc_named_tests reads none from it: the
-    # script's own digest in the key stands for it.
-    for p in "test/integration/$1" "${@:2}"; do
-        [[ -f "$p" ]] && files+=("$p")
-    done
-    (( ${#files[@]} )) || return 0
-    # grep's 1 is "no literal"; 2 is "could not read", which is no answer.
-    found=$(grep -ohE '\$\{?PROJECT_DIR\}?/[A-Za-z0-9._/+@-]+' "${files[@]}")
-    (( $? <= 1 )) || return 1
-    while IFS= read -r p; do
-        p="${p#*PROJECT_DIR}"; p="${p#\}}"; p="${p#/}"
-        p="${p%/}"
-        case "$p" in
-            ""|build|build/*|out|out/*|stage|stage/*|..|../*|*/../*|*/..) continue ;;
-        esac
-        if [[ -f "$p" ]]; then printf '%s\n' "$p"; fi
-    done <<< "$found" | LC_ALL=C sort -u
-}
+# _tc_named_tests <test> -- the OTHER test scripts <test> names, followed to
+# the end of the chain.
+_tc_named_tests() { python3 "$_TC_KEYS" named "$1"; }
+
+# _tc_literal_inputs <test> [the tests it names, as _tc_named_tests prints
+# them] -- every tree FILE they (or a lib they source) spell as a literal path.
+_tc_literal_inputs() { python3 "$_TC_KEYS" literals inputs "$@"; }
+
+# _tc_literal_refs <test> [named...] -- the same names, whether or not the
+# file is there: a DELETED fixture a test still names. Never a key's input.
+_tc_literal_refs() { python3 "$_TC_KEYS" literals refs "$@"; }
 
 _tc_active() { [[ -n "${AXL_TEST_CACHE:-}" && -d "${AXL_TEST_CACHE:-/nonexistent}" ]]; }
 
@@ -350,6 +271,11 @@ cache_key_text() {
     local repo products named
     repo="$(cd "$dir/../.." && pwd)" || return 0
     named="$(cd "$repo" && _tc_named_tests "$test")" || return 0
+    # Its companion .nsh (test_use_nsh reads <test>.nsh by its name, never a
+    # literal path): this test's input, not harness (§6 S8).
+    if [[ -f "$repo/test/integration/${test%.sh}.nsh" ]]; then
+        named=$(printf '%s\n' ${named:+"$named"} "test/integration/${test%.sh}.nsh" | LC_ALL=C sort -u)
+    fi
     # The builds= products, from the tree's build graph (lib/build-products
     # .sh): an error there is no answer, so no key. This test's own builds=
     # only, NOT the tests it names: a name is mostly a mention in a comment
@@ -441,7 +367,7 @@ cache_invalidate() {
 #                                      (relative to the repo). Exit 1 on any
 #                                      error: no answer is not "none".
 #   test-cache.sh --harness            _tc_harness_files: what the pytest skip
-#                                      cache (test/integration/py/axltest/
+#                                      cache (test/axltest/
 #                                      cache.py) keys for a test that runs a
 #                                      checkout file. Exit 1 when it could not
 #                                      list it.
@@ -456,18 +382,5 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
         || { echo "usage: test-cache.sh --literals TEST... | --harness" >&2; exit 2; }
     shift
     cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
-    _tc_rc=0
-    for _tc_t in "$@"; do
-        _tc_t="${_tc_t##*/}"
-        # shellcheck disable=SC2086 # the named tests: paths without spaces
-        if ! _tc_named="$(_tc_named_tests "$_tc_t")" \
-           || ! _tc_lit="$(_tc_literal_inputs "$_tc_t" $_tc_named)"; then
-            echo "test-cache.sh: cannot read the literal paths of $_tc_t" >&2
-            _tc_rc=1; continue
-        fi
-        while IFS= read -r _tc_p; do
-            [[ -n "$_tc_p" ]] && printf '%s\t%s\n' "$_tc_t" "$_tc_p"
-        done <<< "$_tc_lit"
-    done
-    exit "$_tc_rc"
+    exec python3 "$_TC_KEYS" table "$@"
 fi

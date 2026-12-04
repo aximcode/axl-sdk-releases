@@ -12,7 +12,7 @@
  *   - DejaVu changes: public domain dedication
  *   See third_party/dejavu/LICENSE.
  *
- * Unlike the test fixture (test/data/test-font-dejavu-ascii.*),
+ * Unlike the test fixture (test/gfx/fixtures/test-font-dejavu-ascii.*),
  * this subset ships inside libaxl.a.  --gc-sections drops it from
  * any binary that never references axl_ttf_default.
  *

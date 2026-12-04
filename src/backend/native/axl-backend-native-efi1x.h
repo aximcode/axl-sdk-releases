@@ -173,4 +173,22 @@ axl_efi1x_map_is(
     void                  *device_path   ///< device path to compare against
     );
 
+/**
+ * @brief The old shell's alias @p name, read from its alias variables.
+ *
+ * SHELL_ENVIRONMENT has no GetAlias: the shell keeps each alias as a UEFI
+ * variable under ALIAS_ID (gEfiShellAliasIdGuid). Every variable under that
+ * GUID is walked and its name compared with @p name without case, as the
+ * shell's own lookup compares.
+ *
+ * @return AXL_OK with @p value the alias's value as UTF-8 (axl_free it), or
+ *     NULL when there is no such alias; AXL_NO_RESOURCES (@p value NULL)
+ *     when memory ran out.
+ */
+int
+axl_efi1x_alias(
+    const unsigned short  *name,   ///< UCS-2 alias name
+    char                 **value   ///< [out] its value, or NULL
+    );
+
 #endif /* AXL_BACKEND_NATIVE_EFI1X_H */

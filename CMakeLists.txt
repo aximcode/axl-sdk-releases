@@ -62,7 +62,7 @@ add_subdirectory(src)
 add_subdirectory(deps)
 add_subdirectory(drivers/crashhandler)
 add_subdirectory(tools)
-add_subdirectory(test/unit)
+add_subdirectory(test)
 # The integration tests are CTest tests in the DEBUG trees (not the lint or RTK
 # trees): test/integration registers them, and this tree binds the resource
 # spec that bounds their pooled guests -- here, at the top, because ctest

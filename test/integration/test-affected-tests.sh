@@ -76,15 +76,15 @@ printf '# unit runner\ncp "$PROJECT_DIR/test/data/units.json5" "$TEST_STAGING/"\
 printf '# test-meta: arch=x64 needs= est=1 local-only=0\nbash "$SCRIPT_DIR/test-data.sh"\n' > "$I/test-wrap.sh"
 printf '# test-meta: arch=x64 needs= est=1 local-only=0\ntest_use_nsh\n' > "$I/test-nsh.sh"
 # A bash test that runs the pytest framework's code (test-check-test-est.sh
-# imports axltest; test-pool-default-socket.sh runs python from py/).
-printf '# test-meta: arch=none needs= est=1 local-only=0\n(cd "$PROJECT_DIR/test/integration/py" && python3 -c x)\n' > "$I/test-py.sh"
+# imports axltest; test-pool-default-socket.sh runs python from test/).
+printf '# test-meta: arch=none needs= est=1 local-only=0\n(cd "$PROJECT_DIR/test" && python3 -c "import axltest")\n' > "$I/test-py.sh"
 printf 'echo hi\n' > "$I/test-nsh.nsh"
 mkdir -p "$R/cmake"; printf '# cmake\n' > "$R/cmake/X.cmake"
 printf 'rm -rf x\n' > "$R/test/integration/lib/fx-lib.sh"
 printf '# stays\n' > "$R/test/integration/lib/keep.sh"
 # The pytest tests: the framework, a tool file of three nodes, the framework's
 # own file, and prose.
-P="$I/py"; mkdir -p "$P/axltest" "$P/tools" "$P/harness"
+P="$R/test"; mkdir -p "$P/axltest" "$P/tools" "$P/harness"
 printf '# plugin\n' > "$P/axltest/plugin.py"
 printf '# root\n' > "$P/conftest.py"
 printf '[pytest]\n' > "$P/pytest.ini"
@@ -320,16 +320,15 @@ want "a test another test runs changed: both" "$(sel)" "test test-data.sh
 test test-wrap.sh"
 git -C "$R" checkout -q test/integration/test-data.sh
 
-# A companion .nsh sits at the top of test/integration, which the skip
-# cache's rule calls harness -- selection follows it (phase 4 narrows it).
+# A companion .nsh is its test's own input, not harness (§6 S8; the skip
+# cache keys it for that test): it selects that test alone.
 printf 'echo bye\n' > "$I/test-nsh.nsh"
-want "a test's companion .nsh changed: harness by the cache's own rule -- everything" \
-    "$(sel | wc -l)" "$(( 2 + 9 ))"
+want "a test's companion .nsh changed: that test alone" "$(sel)" "test test-nsh.sh"
 git -C "$R" checkout -q test/integration/test-nsh.nsh
 
 
 echo "=== pytest: the framework, a test file, an image, the records ==="
-# THE LIVE DEFECT (phase 1): an edit under test/integration/py/ selected
+# THE LIVE DEFECT (phase 1): an edit under test/ selected
 # NOTHING -- _tc_harness_files never looks there, and no test is named after
 # a .py -- so `run-integration.sh --affected` said "no integration test
 # affected" after an axltest edit.
@@ -342,12 +341,12 @@ for f in axltest/plugin.py conftest.py pytest.ini requirements.txt; do
     want "a framework edit ($f): every pytest test (each file's nodes collapsed to its bundle), the bash test that runs py/ code, nothing else" \
         "$out rc=$rc" \
 "integration.test-py
-  because pytest framework (it reads test/integration/py): test/integration/py/$f
+  because pytest framework (it reads the framework under test/): test/$f
 pytest.harness/test_h.py
-  because pytest framework: test/integration/py/$f
+  because pytest framework: test/$f
 pytest.tools/test_t.py
-  because pytest framework: test/integration/py/$f rc=0"
-    git -C "$R" checkout -q -- "test/integration/py/$f"
+  because pytest framework: test/$f rc=0"
+    git -C "$R" checkout -q -- "test/$f"
 done
 printf 'def helper(): pass\n' > "$P/tools/helpers.py"
 want "a new module under py/ that is no test file (a helper a test may import): every pytest test" \
@@ -356,19 +355,19 @@ rm -f "$P/tools/helpers.py"
 printf 'more prose\n' >> "$P/README.md"
 want "prose under py/ (README.md): nothing" "$(selc)" ""
 want "...and the legacy form names the bash test a framework edit reaches" \
-    "$(printf '# e\n' >> "$P/pytest.ini"; sel; git -C "$R" checkout -q -- test/integration/py/pytest.ini)" "test test-py.sh"
-git -C "$R" checkout -q -- test/integration/py/README.md
-git -C "$R" rm -q test/integration/py/conftest.py
+    "$(printf '# e\n' >> "$P/pytest.ini"; sel; git -C "$R" checkout -q -- test/pytest.ini)" "test test-py.sh"
+git -C "$R" checkout -q -- test/README.md
+git -C "$R" rm -q test/conftest.py
 want "a DELETED path under py/: every pytest test and test-py -- not every test" "$(selc)" "$ALLPY"
 git -C "$R" reset -q --hard
 
 printf '# edited\n' >> "$P/tools/test_t.py"
 want "a test file edit: its file, as the bundle (a test FILE is no framework: not test-py)" "$(selc -v)" "pytest.tools/test_t.py
-  because input: test/integration/py/tools/test_t.py"
-git -C "$R" checkout -q -- test/integration/py/tools/test_t.py
+  because input: test/tools/test_t.py"
+git -C "$R" checkout -q -- test/tools/test_t.py
 printf '# edited\n' >> "$P/harness/test_h.py"
 want "the framework's own file edited: just it" "$(selc)" "pytest.harness/test_h.py"
-git -C "$R" checkout -q -- test/integration/py/harness/test_h.py
+git -C "$R" checkout -q -- test/harness/test_h.py
 
 printf 'grep-2' > "$T/tools/grep.efi"
 want "one tool's image changed: just the node whose record names it (and the bash opaque/unknown)" \

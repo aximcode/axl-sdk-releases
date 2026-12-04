@@ -302,7 +302,9 @@ function(axl_efi_image target)
     add_custom_command(OUTPUT ${so}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${sodir}
         COMMAND ${AXL_LD} ${AXL_LDFLAGS_EFI} -T ${lds} ${A_LINK_FLAGS}
+                $<$<CONFIG:Debug>:-Map=${so}.map>
                 -o ${so} ${objs} ${libs}
+        BYPRODUCTS $<$<CONFIG:Debug>:${so}.map>
         DEPENDS ${objs} ${porting} ${lib_targets} ${lds}
                 ${CMAKE_SOURCE_DIR}/scripts/efi-localize.ver
         COMMENT "Linking ${A_EFI}" COMMAND_EXPAND_LISTS VERBATIM)

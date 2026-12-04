@@ -3627,16 +3627,97 @@ axl_backend_shell_execute_status(
     return AXL_OK;
 }
 
-const unsigned short *
-axl_backend_shell_get_alias(
+int
+axl_backend_shell_alias(
+    const unsigned short  *name,
+    char                 **value
+    )
+{
+    *value = NULL;
+    EFI_SHELL_PROTOCOL *shell = get_shell();
+    if (shell == NULL) {
+        return axl_efi1x_shell_env() != NULL ? axl_efi1x_alias(name, value)
+                                              : AXL_OK;
+    }
+    if (name == NULL || shell->GetAlias == NULL) {
+        return AXL_OK;
+    }
+    const CHAR16 *v = shell->GetAlias((CONST CHAR16 *)name, NULL);
+    if (v == NULL) {
+        return AXL_OK;
+    }
+    *value = axl_ucs2_to_utf8((const unsigned short *)v);
+    return *value != NULL ? AXL_OK : AXL_NO_RESOURCES;
+}
+
+int
+axl_backend_shell_help_text(
+    const unsigned short  *command,
+    char                 **text
+    )
+{
+    *text = NULL;
+    EFI_SHELL_PROTOCOL *shell = get_shell();
+    if (shell == NULL || command == NULL || shell->GetHelpText == NULL) {
+        return AXL_OK;
+    }
+    CHAR16    *help = NULL;
+    EFI_STATUS rc   = shell->GetHelpText((CONST CHAR16 *)command, NULL, &help);
+    int        out  = AXL_OK;
+    if (!EFI_ERROR(rc) && help != NULL) {
+        *text = axl_ucs2_to_utf8((const unsigned short *)help);
+        out = *text != NULL ? AXL_OK : AXL_NO_RESOURCES;
+    }
+    if (help != NULL) {
+        gBS->FreePool(help);   /* callee-allocated (Shell 2.2 section 2.2.7) */
+    }
+    return out;
+}
+
+/* ASCII letters folded, as the Shell's StriColl folds them. */
+static bool
+ucs2_equal_nocase(
+    const CHAR16  *a,
+    const CHAR16  *b
+    )
+{
+    for (;; a++, b++) {
+        CHAR16 ca = (*a >= 'a' && *a <= 'z') ? (CHAR16)(*a - 'a' + 'A') : *a;
+        CHAR16 cb = (*b >= 'a' && *b <= 'z') ? (CHAR16)(*b - 'a' + 'A') : *b;
+        if (ca != cb) {
+            return false;
+        }
+        if (ca == 0) {
+            return true;
+        }
+    }
+}
+
+bool
+axl_backend_shell_dynamic_command_exists(
     const unsigned short  *name
     )
 {
-    EFI_SHELL_PROTOCOL *shell = get_shell();
-    if (shell == NULL || name == NULL || shell->GetAlias == NULL) {
-        return NULL;
+    if (name == NULL) {
+        return false;
     }
-    return (const unsigned short *)shell->GetAlias((CONST CHAR16 *)name, NULL);
+    EFI_GUID    guid    = gEfiShellDynamicCommandProtocolGuid;
+    UINTN       count   = 0;
+    EFI_HANDLE *handles = NULL;
+    if (EFI_ERROR(gBS->LocateHandleBuffer(ByProtocol, &guid, NULL, &count, &handles))
+        || handles == NULL) {
+        return false;
+    }
+    bool found = false;
+    for (UINTN i = 0; i < count && !found; i++) {
+        EFI_SHELL_DYNAMIC_COMMAND_PROTOCOL *dc = NULL;
+        if (!EFI_ERROR(gBS->HandleProtocol(handles[i], &guid, (VOID **)&dc))
+            && dc != NULL && dc->CommandName != NULL) {
+            found = ucs2_equal_nocase(dc->CommandName, (const CHAR16 *)name);
+        }
+    }
+    gBS->FreePool(handles);
+    return found;
 }
 
 /* No-op stand-in for ConOut->OutputString, installed while a "quiet" shell

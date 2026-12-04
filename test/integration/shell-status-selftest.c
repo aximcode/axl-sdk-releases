@@ -20,6 +20,17 @@
  *            then wait as sleep.efi does (the loop observes it), optionally
  *            under an installed handler -- `reraise` also calls
  *            axl_signal_reraise() -- and return <rc>
+ *   line <word>
+ *            one CASE line for the command line <word> (an alias, say)
+ *   which-oom <name>...
+ *            axl_shell_which(<name>, AXL_SHELL_WHICH_ALL) with each of its
+ *            allocations failed in turn, one line per name:
+ *              WHICHOOM|<name>|<count>|<first value, or kind>|OK
+ *              WHICHOOM|<name>|FAIL|<why>
+ *            Every failed allocation must answer AXL_NO_RESOURCES with
+ *            nothing returned; past the last, the uninjected answer again.
+ *            The old-shell test runs it where the unit sweep cannot reach:
+ *            the EFI 1.x shell's and Dell's lookups.
  *
  * Driven by test/integration/test-shell-status-qemu.sh, which stages the
  * files the cases name. UEFI is used directly for what no AXL API does:
@@ -110,6 +121,80 @@ run_fs_int(
     run_int(name, line);
 }
 
+/* Is (@p rc, @p m, @p n) the answer (@p rc0, @p m0, @p n0)? */
+static bool
+same_which(
+    int                  rc,
+    const AxlShellMatch *m,
+    size_t               n,
+    int                  rc0,
+    const AxlShellMatch *m0,
+    size_t               n0
+    )
+{
+    if (rc != rc0 || n != n0) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        bool both_null = m[i].value == NULL && m0[i].value == NULL;
+        if (m[i].kind != m0[i].kind
+            || (!both_null && (m[i].value == NULL || m0[i].value == NULL
+                               || axl_strcmp(m[i].value, m0[i].value) != 0))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void
+which_oom(
+    const char *name
+    )
+{
+    AxlMemStats    before;
+    AxlMemStats    after;
+    AxlShellMatch *m0 = NULL;
+    size_t         n0 = 0;
+    axl_mem_get_stats(&before);
+    int rc0 = axl_shell_which(name, AXL_SHELL_WHICH_ALL, &m0, &n0);
+    axl_mem_get_stats(&after);
+    size_t allocs = after.total_count - before.total_count;
+    if (rc0 != AXL_OK || allocs == 0) {
+        axl_printf("WHICHOOM|%s|FAIL|uninjected rc %d, %zu allocations\n", name, rc0,
+                   allocs);
+        axl_free(m0);
+        return;
+    }
+    bool ok = false;
+    for (size_t k = 1; k <= allocs + 64; k++) {
+        AxlShellMatch *m = NULL;
+        size_t         n = 99;
+        axl_mem_fail_next_alloc(k);
+        int rc = axl_shell_which(name, AXL_SHELL_WHICH_ALL, &m, &n);
+        axl_mem_fail_next_alloc(0);
+        bool refused = rc == AXL_NO_RESOURCES && m == NULL && n == 0;
+        bool right = same_which(rc, m, n, rc0, m0, n0);
+        axl_free(m);
+        if (!refused && (k <= allocs || !right)) {
+            axl_printf("WHICHOOM|%s|FAIL|allocation %zu of %zu: rc %d, %zu matches\n",
+                       name, k, allocs, rc, n);
+            axl_free(m0);
+            return;
+        }
+        if (right) {
+            ok = true;
+            break;
+        }
+    }
+    if (ok) {
+        axl_printf("WHICHOOM|%s|%zu|%s|OK\n", name, n0,
+                   m0[0].value != NULL ? m0[0].value : "(no value)");
+    } else {
+        axl_printf("WHICHOOM|%s|FAIL|never answered again\n", name);
+    }
+    axl_free(m0);
+}
+
 static int
 signal_break(void)
 {
@@ -175,7 +260,7 @@ main(
     )
 {
     if (argc < 2) {
-        axl_printf("usage: shell-status-selftest.efi <nonest|nested|nocwd|break> [fs]\n");
+        axl_printf("usage: shell-status-selftest.efi <nonest|nested|nocwd|break|line|which-oom> [arg...]\n");
         return 2;
     }
     const char *mode = argv[1];
@@ -189,6 +274,16 @@ main(
         }
         return ctrlc((int)rc, argc > 3 && axl_strcmp(argv[3], "handler") == 0,
                      argc > 3 && axl_strcmp(argv[3], "reraise") == 0);
+    }
+    if (axl_strcmp(mode, "line") == 0 && argc > 2) {
+        run("line", argv[2]);
+        return 0;
+    }
+    if (axl_strcmp(mode, "which-oom") == 0) {
+        for (int i = 2; i < argc; i++) {
+            which_oom(argv[i]);
+        }
+        return 0;
     }
     if (axl_strcmp(mode, "nocwd") == 0) {
         run("nocwd-unknown", "nosuchcmd");

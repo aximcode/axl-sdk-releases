@@ -46,7 +46,7 @@ on_echo(AxlHttpRequest *req, AxlHttpResponse *resp, void *data)
        send. Pointing resp->body at req->body would alias conn->body
        and double-free (the dispatcher's tail and reset_connection
        both free it). Matches the established echo-handler pattern
-       in test/unit/axl-test-net.c. */
+       in test/net/axl-test-net.c. */
     if (req->body != NULL && req->body_size > 0) {
         resp->body = axl_malloc(req->body_size);
         if (resp->body != NULL) {

@@ -169,8 +169,8 @@ axl_fs_path_sibling(
  *     volume-relative path ('\' separators, no leading or trailing one,
  *     "." and ".." resolved; "" is the root).
  *
- * @return AXL_OK, or AXL_ERR when it does not resolve or climbs above the
- *     volume root.
+ * @return AXL_OK; AXL_NO_RESOURCES when memory ran out; AXL_ERR when it
+ *     does not resolve or climbs above the volume root.
  */
 int
 axl_fs_path_locate(
@@ -270,9 +270,9 @@ axl_fs_name_entries(
  *
  * @return AXL_OK with @p volume and @p out; AXL_NOT_FOUND when a directory
  *     on the way does not exist, AXL_NOT_DIR when one is a file (nothing
- *     can be at or below @p path then); AXL_ERR when it cannot be resolved
- *     (an entry that will not open, a name that cannot be read whole, no
- *     memory, @p out too small).
+ *     can be at or below @p path then); AXL_NO_RESOURCES when memory ran
+ *     out; AXL_ERR when it cannot be resolved otherwise (an entry that will
+ *     not open, a name that cannot be read whole, @p out too small).
  */
 AXL_WARN_UNUSED int
 axl_fs_path_canonical(

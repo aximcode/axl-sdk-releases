@@ -457,7 +457,7 @@ axl_file_info(
 
     wide_path = axl_utf8_to_ucs2(path);
     if (wide_path == NULL) {
-        return AXL_ERR;
+        return AXL_NO_RESOURCES;
     }
 
     /* Backend's stat predates AxlFsEntry; bridges via temp scalars
@@ -632,8 +632,8 @@ vol_path_normalize(char *p)
 /* Where @p path lands: its volume and its normalized volume-relative path
    (UTF-8, at most @p cap bytes).
 
-   @return AXL_OK, or AXL_ERR when it does not resolve or climbs above the
-       volume root. */
+   @return AXL_OK; AXL_NO_RESOURCES when memory ran out; AXL_ERR when it does
+       not resolve or climbs above the volume root. */
 int
 axl_fs_path_locate(
     const char  *path,
@@ -646,7 +646,7 @@ axl_fs_path_locate(
     unsigned short *w = axl_utf8_to_ucs2(path);
 
     if (w == NULL) {
-        return AXL_ERR;
+        return AXL_NO_RESOURCES;
     }
     int rc = axl_backend_path_locate(w, volume, wrel, AXL_BACKEND_VOL_PATH_MAX);
     axl_free(w);

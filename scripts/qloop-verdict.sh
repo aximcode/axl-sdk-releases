@@ -7,11 +7,13 @@
 # everything else) and CTest's gate.qloop runs it (RUN_SERIAL), so neither
 # re-derives it (docs/AXL-Build-System-Design.md §10.8, step 6).
 #
-# Those timing cases need a vCPU that keeps running while it spins, so under
-# a concurrent suite's load they void and SKIP -- the x64 and aa64 unit runs
-# cannot judge them. This runs AxlTestLoop alone on x64 (KVM judges the logic;
-# aa64 TCG is the noisy one), with no ratchet (a subset) and the hang timeout
-# unscaled -- nothing runs beside it. Green needs POSITIVE evidence: the test
+# Those timing cases need a vCPU that keeps running while it spins, so the x64
+# and aa64 unit runs never judge them: AxlTestLoop judges them only when told
+# --judge-timing, and only this script tells it (TEST_LOOP_JUDGE_TIMING=1,
+# which test-axl.sh turns into the flag). This runs AxlTestLoop alone on x64
+# (KVM judges the logic; aa64 TCG is the noisy one), with no ratchet (a
+# subset) and the hang timeout unscaled -- nothing runs beside it. Green
+# needs POSITIVE evidence: the test
 # prints the fixed line `LOOP-TIMING: judged` when it judged the group, and
 # this reads PASS only with that line AND a clean run. A failure reads FAIL as
 # usual. No failure and no marker -- every attempt voided, or anything else
@@ -129,7 +131,7 @@ fi
 # To a file, then printed -- not through tee: a pipe is held open by anything
 # the harness leaves behind (an orphaned QEMU), and tee would then wait on it
 # after `timeout` had already returned. A file waits for nothing.
-env TEST_APPS_ONLY="$APP" TEST_SKIP_RATCHET=1 \
+env TEST_APPS_ONLY="$APP" TEST_SKIP_RATCHET=1 TEST_LOOP_JUDGE_TIMING=1 \
     TEST_VCPU_STARVE_FILE="$dir/qloop.starve" \
     ./test/integration/lib/pool-or-boot.sh --class unit --arch X64 --tree "$PWD" \
         --log "$dir/qloop-pool.log" --timeout 300 \

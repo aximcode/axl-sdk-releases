@@ -4,7 +4,7 @@
 /*
  * cxx-exceptions-selftest.cpp — real try/catch under UEFI.
  *
- * Built by test-cxx-exceptions-qemu.sh with `axl-c++ -fexceptions`, which is
+ * Built by py/cxxrt/test_cxx_exceptions.py with `axl-c++ -fexceptions`, which is
  * the whole opt-in: axl-cc sees the flag, selects the exceptions linker script
  * (which KEEPs .eh_frame and defines __eh_frame_start), adds -j .eh_frame -j
  * .gcc_except_table to objcopy, and links the toolchain's libstdc++/libsupc++/

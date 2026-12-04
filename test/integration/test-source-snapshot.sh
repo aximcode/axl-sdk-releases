@@ -118,7 +118,7 @@ check $? "control: a private address in prose is caught and located"
 # spotless, so the first unrelated finding anywhere cascaded into a failure
 # here and blamed the wrong thing -- which is exactly what happened when a
 # private address reached a design doc.
-D=$(plant "test/unit/planted-fixture.c" 'static const char *ip = "10.99.99.99";')
+D=$(plant "test/mem/planted-fixture.c" 'static const char *ip = "10.99.99.99";')
 "$CHECK" "$D" > "$WORK/c2.log" 2>&1
 ! grep -q "planted-fixture.c" "$WORK/c2.log"
 check $? "control: the same address in a test fixture does NOT fire"

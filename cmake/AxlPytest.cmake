@@ -1,4 +1,4 @@
-# The integration tests written in Python (test/integration/py, axltest) as
+# The integration tests written in Python (under test/, axltest) as
 # CTest tests, registered at CTEST time the way gtest_discover_tests does it:
 # `pytest --collect-only` with axltest's emitter (axltest/ctest.py documents
 # the names, labels and the two forms -- each test on its own lease, and each
@@ -13,7 +13,7 @@
 # edit here needs no reconfigure.
 #
 # Every test gets:
-#   WORKING_DIRECTORY test/integration/py (pytest.ini's directory)
+#   WORKING_DIRECTORY test (pytest.ini's directory)
 #   SKIP_RETURN_CODE  77 -- axltest's exit when every selected test skipped
 #                     (a needs() tool missing; a pool miss is a FAILURE)
 #   TIMEOUT           the test limit (AXL_IT_TIMEOUT, default 900) with
@@ -33,11 +33,11 @@
 #                     ctest -j runs as many at once as the class has guests
 #
 # The registration is cached in the tree's log directory, regenerated when
-# the set of .py files under test/integration/py or of src/ modules changes,
+# the set of .py files in the pytest tree or of src/ modules changes,
 # or any of those files, pytest.ini, test/pool/classes.toml, the poolclient
 # package, the agent client or this file is newer than the cached output.
 
-set(_py_dir "${_src}/test/integration/py")
+set(_py_dir "${_src}/test")
 # Seams for the registration's own tests: AXL_PYTEST_DIR, a pytest root to
 # register INSTEAD of the real one (gate.check-test-est's test hands it a
 # stub); AXL_PYTEST_PYTHON, the interpreter to register with (one without
@@ -53,6 +53,9 @@ set(_pgenlist "${_logs}/axl-pytest-tests.list")
 set(_pstamp "${_logs}/axl-pytest-tests.stamp")
 file(GLOB_RECURSE _pyfiles "${_py_dir}/*.py")
 list(FILTER _pyfiles EXCLUDE REGEX "/__pycache__/")
+# Not the pytest tree (axltest.runner.select.layout.NOT_PY; pytest.ini's
+# norecursedirs): the bash tests, the fuzz build, the pool client, hw dumps.
+list(FILTER _pyfiles EXCLUDE REGEX "^${_py_dir}/(integration|fuzz|pool|fixtures)/")
 list(SORT _pyfiles)
 # What the collection READS beyond the .py files: the classes file (guest()
 # is checked against it), the src/ module list (module() is), and the pool
@@ -97,7 +100,7 @@ if(NOT _pfresh)
         # The result line first (scripts/ctest-report.py reads it, as axltest
         # prints one for every pytest test), then the reason.
         add_test(pytest.unavailable bash -c
-            "echo '  pytest.unavailable ${_pu_word} 0s (no pytest for ${_axl_python}: the Python integration tests are not registered)'; echo '${_pu_word}: no pytest for ${_axl_python}: the Python integration tests (test/integration/py) are not registered; install them (python3 -m pip install -r test/integration/py/requirements.txt)' >&2; exit ${_pu_rc}")
+            "echo '  pytest.unavailable ${_pu_word} 0s (no pytest for ${_axl_python}: the Python integration tests are not registered)'; echo '${_pu_word}: no pytest for ${_axl_python}: the Python integration tests (test/) are not registered; install them (python3 -m pip install -r test/requirements.txt)' >&2; exit ${_pu_rc}")
         set_tests_properties(pytest.unavailable PROPERTIES LABELS "integration;pytest" SKIP_RETURN_CODE 77)
         return()
     endif()
@@ -134,6 +137,7 @@ set(AXL_PYTEST_ALL "")
 set(AXL_PYTEST_COST "")
 set(AXL_PYTEST_GUEST "")
 set(AXL_PYTEST_BUILDS "")
+set(AXL_PYTEST_SDK 0)
 include("${_pgen}")
 
 # THE POOL A GUEST TEST LEASES FROM. A pytest test has no booted fallback, so
@@ -263,3 +267,11 @@ else()
 endif()
 set_tests_properties(pytest.prep PROPERTIES LABELS prep FIXTURES_SETUP pytest.prep
     WORKING_DIRECTORY "${_src}" TIMEOUT 3600)
+# ...then the staged SDK, when a selected test reads it (sdk(): axltest/plugin.py):
+# the bash prep's own restage (lib/suite-prep.sh), after the builds -- or a
+# src/ edit leaves such a test grading the previous build's library.
+if(AXL_PYTEST_SDK)
+    add_test(pytest.prep.sdk "${_src}/scripts/install.sh" --arch all --cpp)
+    set_tests_properties(pytest.prep.sdk PROPERTIES LABELS prep FIXTURES_SETUP pytest.prep
+        DEPENDS pytest.prep WORKING_DIRECTORY "${_src}" TIMEOUT 3600)
+endif()

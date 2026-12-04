@@ -227,7 +227,7 @@ open_path(
     )
 {
     unsigned short *wide = axl_utf8_to_ucs2(path);
-    int             rc   = AXL_ERR;
+    int             rc   = AXL_NO_RESOURCES;
 
     *h = NULL;
     if (wide != NULL) {
@@ -457,7 +457,11 @@ where_resolve(
     FsWhere     *w
     )
 {
-    if (axl_fs_path_locate(path, &w->volume, w->rel, sizeof(w->rel)) != AXL_OK
+    int located = axl_fs_path_locate(path, &w->volume, w->rel, sizeof(w->rel));
+    if (located == AXL_NO_RESOURCES) {
+        return AXL_NO_RESOURCES;
+    }
+    if (located != AXL_OK
         || axl_fs_volume_root_of(path, w->root, sizeof(w->root)) != AXL_OK
         || w->rel[0] == '\0') {
         return AXL_ERR;
@@ -476,7 +480,7 @@ where_resolve(
         bool  last = w->rel[end] == '\0';
         char *p    = where_path(w, end);
         if (p == NULL) {
-            return AXL_ERR;
+            return AXL_NO_RESOURCES;
         }
         AxlFileHandle h  = NULL;
         int           rc = open_path(p, AXL_FILE_MODE_READ, &h);
@@ -489,7 +493,7 @@ where_resolve(
             return last ? AXL_OK : AXL_NOT_FOUND;
         }
         if (rc != AXL_OK) {
-            return AXL_ERR;
+            return rc == AXL_NO_RESOURCES ? AXL_NO_RESOURCES : AXL_ERR;
         }
 
         uint64_t       size = 0;
@@ -541,9 +545,12 @@ axl_fs_path_canonical(
     )
 {
     char rel[AXL_FS_REL_MAX];
-    if (path == NULL || volume == NULL || out == NULL || cap == 0
-        || axl_fs_path_locate(path, volume, rel, sizeof(rel)) != AXL_OK) {
+    if (path == NULL || volume == NULL || out == NULL || cap == 0) {
         return AXL_ERR;
+    }
+    int located = axl_fs_path_locate(path, volume, rel, sizeof(rel));
+    if (located != AXL_OK) {
+        return located == AXL_NO_RESOURCES ? AXL_NO_RESOURCES : AXL_ERR;
     }
     if (rel[0] == '\0') {
         out[0] = '\0';   /* the volume root */
@@ -551,7 +558,7 @@ axl_fs_path_canonical(
     }
     FsWhere *w = axl_calloc(1, sizeof(*w));
     if (w == NULL) {
-        return AXL_ERR;
+        return AXL_NO_RESOURCES;
     }
     int rc = where_resolve(path, w);
     if (rc == AXL_OK) {
@@ -1142,6 +1149,9 @@ axl_fs_replace_begin(
             }
             if (rc == AXL_OK) {
                 rc = where_resolve(dest, &w[1]);
+            }
+            if (rc == AXL_NO_RESOURCES) {
+                rc = AXL_ERR;   /* this contract's AXL_NO_RESOURCES is free space */
             }
             if (rc == AXL_OK) {
                 rc = begin_resolved(txn, &w[0], &w[1], last);

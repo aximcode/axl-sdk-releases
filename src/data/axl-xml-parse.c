@@ -8,9 +8,12 @@
     END_DOCUMENT). Comments, processing instructions, and DOCTYPE
     declarations are skipped silently; CDATA sections deliver as
     TEXT with `is_cdata` set. Attribute lookup on the current
-    START_ELEMENT is via @ref axl_xml_reader_attr; the values are
+    START_ELEMENT is via @ref axl_xml_reader_attr (by name) or
+    @ref axl_xml_reader_attr_at (by source position); the values are
     entity-decoded into a reader-owned scratch buffer that's
-    invalidated on the next @ref axl_xml_reader_next call.
+    invalidated on the next @ref axl_xml_reader_next call. Every
+    token also carries its raw source slice, so a consumer can
+    re-emit the document byte-exact (axl-xml-reformat.c does).
 **/
 
 #include <axl/axl-xml.h>
@@ -18,13 +21,28 @@
 #include <axl/axl-mem.h>
 #include <axl/axl-str.h>
 
+#include "axl-xml-internal.h"
+
 #define MAX_DEPTH 64
+
+/* axl_xml_reformat feeds every element the reader accepts to the writer, so
+   the two caps must agree or a legal document would fail to re-emit. */
+_Static_assert(MAX_DEPTH == AXL_XML_WRITER_MAX_DEPTH,
+               "reader and writer nesting caps must match");
+
+/* What an element's content holds, found by a byte scan (scan_shape) the
+   first time it is needed. 0 = not scanned yet. */
+#define SHAPE_KNOWN  0x01u   ///< the scan has run
+#define SHAPE_CHILD  0x02u   ///< at least one child element
+#define SHAPE_MIXED  0x04u   ///< non-whitespace text or CDATA directly inside
 
 typedef struct {
     const char *name;        ///< slice into r->buf
     size_t      name_len;
     size_t      value_off;   ///< offset into r->scratch
     size_t      value_len;
+    const char *raw;         ///< slice into r->buf: the bytes between the quotes
+    size_t      raw_len;
 } AttrSlot;
 
 /* One xmlns declaration in scope. Pushed by parse_start_element when
@@ -45,11 +63,16 @@ struct AxlXmlReader {
     size_t      len;
     size_t      pos;
     uint32_t    line, col;   ///< 1-based parse position
+    AxlXmlFlags flags;       ///< AXL_XML_SKIP_BLANKS / AXL_XML_REPORT_MARKUP
 
     /* Tag-balance stack: qname slices into r->buf. */
     const char *stack_name[MAX_DEPTH];
     size_t      stack_name_len[MAX_DEPTH];
     uint32_t    depth;
+    /* Per open element: where its content starts (just past the start
+       tag's `>`), and its SHAPE_* bits once scanned. */
+    size_t      content_start[MAX_DEPTH];
+    uint8_t     shape[MAX_DEPTH];
 
     /* Namespace bindings in scope. Grows / shrinks across element
        opens and closes. Each entry's `uri` is a heap-owned strdup of
@@ -90,9 +113,13 @@ struct AxlXmlReader {
     bool        root_emitted;     ///< root START has fired
     bool        root_closed;      ///< root END has fired
     bool        eof_delivered;    ///< END_DOCUMENT has fired
+    size_t      tok_start;        ///< where the current token's raw bytes begin
+    bool        seen_markup;      ///< any construct seen (a declaration must come first)
+    bool        seen_doctype;     ///< a DOCTYPE was seen (at most one is allowed)
 
     /* Error state. */
     bool        error;
+    bool        error_oom;        ///< the error is an allocation failure
     uint32_t    error_line;
     uint32_t    error_col;
     const char *error_msg;
@@ -187,15 +214,33 @@ is_name_char(int c)
 // ---------------------------------------------------------------------------
 
 static void
-set_error(AxlXmlReader *r, const char *msg)
+set_error_at(AxlXmlReader *r, uint32_t line, uint32_t col, const char *msg)
 {
     if (r->error) {
         return;  /* keep the first error */
     }
     r->error      = true;
-    r->error_line = r->line;
-    r->error_col  = r->col;
+    r->error_line = line;
+    r->error_col  = col;
     r->error_msg  = msg;
+}
+
+static void
+set_error(AxlXmlReader *r, const char *msg)
+{
+    set_error_at(r, r->line, r->col, msg);
+}
+
+/* An allocation failure. Still a located error (so a caller of the public
+   API sees a message), but flagged so axl_xml_reformat can report it as
+   AXL_NO_RESOURCES rather than as malformed input. */
+static void
+set_error_oom(AxlXmlReader *r, const char *msg)
+{
+    if (!r->error) {
+        r->error_oom = true;
+    }
+    set_error(r, msg);
 }
 
 // ---------------------------------------------------------------------------
@@ -214,7 +259,7 @@ scratch_grow_to(AxlXmlReader *r, size_t need)
     }
     char *p = axl_realloc(r->scratch, new_cap);
     if (p == NULL) {
-        set_error(r, "out of memory growing scratch buffer");
+        set_error_oom(r, "out of memory growing scratch buffer");
         return false;
     }
     r->scratch     = p;
@@ -387,9 +432,11 @@ parse_name(AxlXmlReader *r, const char **out_name, size_t *out_len)
 
 /* Parse an attribute value enclosed in single or double quotes,
    appending decoded bytes into scratch. The token's value_off /
-   value_len reference the resulting scratch slice. */
+   value_len reference the resulting scratch slice; *out_raw /
+   *out_raw_len the undecoded bytes between the quotes. */
 static bool
-parse_attr_value(AxlXmlReader *r, size_t *out_off, size_t *out_len)
+parse_attr_value(AxlXmlReader *r, size_t *out_off, size_t *out_len,
+                 size_t *out_raw, size_t *out_raw_len)
 {
     int quote = peek(r);
     if (quote != '"' && quote != '\'') {
@@ -397,6 +444,7 @@ parse_attr_value(AxlXmlReader *r, size_t *out_off, size_t *out_len)
         return false;
     }
     advance(r);
+    *out_raw = r->pos;
     *out_off = r->scratch_len;
     while (peek(r) != quote) {
         int c = peek(r);
@@ -419,7 +467,8 @@ parse_attr_value(AxlXmlReader *r, size_t *out_off, size_t *out_len)
             advance(r);
         }
     }
-    *out_len = r->scratch_len - *out_off;
+    *out_len     = r->scratch_len - *out_off;
+    *out_raw_len = r->pos - *out_raw;
     if (!scratch_terminate(r)) {
         return false;
     }
@@ -462,7 +511,9 @@ skip_pi(AxlXmlReader *r)
 /* Skip a `<!DOCTYPE ...>` declaration. Note: we deliberately do NOT
    process any internal entity definitions inside the DOCTYPE — this
    forecloses the billion-laughs class of attacks. The decl is
-   matched at the top level by balancing `[` `]` and the outer `>`. */
+   matched at the top level by balancing `[` `]` and the outer `>`,
+   stepping over quoted literals, comments and PIs whole: a `>` or `]` in
+   `SYSTEM "a>b"` or in an entity value must not end the declaration. */
 static bool
 skip_doctype(AxlXmlReader *r)
 {
@@ -470,6 +521,34 @@ skip_doctype(AxlXmlReader *r)
     int bracket_depth = 0;
     while (r->pos < r->len) {
         int c = peek(r);
+        if (c == '"' || c == '\'') {
+            advance(r);
+            while (peek(r) != c) {
+                if (peek(r) == -1) {
+                    set_error(r, "unterminated literal in DOCTYPE");
+                    return false;
+                }
+                advance(r);
+            }
+            advance(r);
+            continue;
+        }
+        if (starts_with(r, "<!--")) {
+            consume(r, "<!--");
+            if (!skip_comment(r)) {
+                return false;
+            }
+            continue;
+        }
+        if (starts_with(r, "<?")) {
+            /* A PI in the internal subset: its data may hold a lone quote
+               (`<?pi don't?>`) that is not a literal. */
+            consume(r, "<?");
+            if (!skip_pi(r)) {
+                return false;
+            }
+            continue;
+        }
         if (c == '[') {
             bracket_depth++;
         } else if (c == ']') {
@@ -539,7 +618,7 @@ push_ns_binding(AxlXmlReader *r, uint32_t depth,
         size_t new_cap = (r->ns_cap == 0) ? 4 : r->ns_cap * 2;
         NsBinding *p = axl_realloc(r->ns_bindings, new_cap * sizeof(*p));
         if (p == NULL) {
-            set_error(r, "out of memory growing namespace bindings");
+            set_error_oom(r, "out of memory growing namespace bindings");
             return false;
         }
         r->ns_bindings = p;
@@ -549,7 +628,7 @@ push_ns_binding(AxlXmlReader *r, uint32_t depth,
     if (uri_decoded != NULL) {
         uri_copy = axl_strdup(uri_decoded);
         if (uri_copy == NULL) {
-            set_error(r, "out of memory copying namespace URI");
+            set_error_oom(r, "out of memory copying namespace URI");
             return false;
         }
     }
@@ -657,7 +736,7 @@ ensure_attrs(AxlXmlReader *r)
     size_t new_cap = (r->attr_cap == 0) ? 4 : r->attr_cap * 2;
     AttrSlot *p = axl_realloc(r->attrs, new_cap * sizeof(*p));
     if (p == NULL) {
-        set_error(r, "out of memory growing attribute table");
+        set_error_oom(r, "out of memory growing attribute table");
         return false;
     }
     r->attrs    = p;
@@ -704,8 +783,8 @@ parse_start_element(AxlXmlReader *r, AxlXmlToken *out)
         }
         advance(r);
         skip_ws(r);
-        size_t off, len;
-        if (!parse_attr_value(r, &off, &len)) {
+        size_t off, len, raw, raw_len;
+        if (!parse_attr_value(r, &off, &len, &raw, &raw_len)) {
             return false;
         }
         AttrSlot *slot = &r->attrs[r->attr_count++];
@@ -713,6 +792,8 @@ parse_start_element(AxlXmlReader *r, AxlXmlToken *out)
         slot->name_len  = anlen;
         slot->value_off = off;
         slot->value_len = len;
+        slot->raw       = r->buf + raw;
+        slot->raw_len   = raw_len;
     }
 
     bool self_closing = false;
@@ -772,6 +853,8 @@ parse_start_element(AxlXmlReader *r, AxlXmlToken *out)
        elements get popped immediately on the synthetic END. */
     r->stack_name[r->depth]     = name;
     r->stack_name_len[r->depth] = name_len;
+    r->content_start[r->depth]  = r->pos;
+    r->shape[r->depth]          = 0;
     r->depth++;
 
     out->type      = AXL_XML_TOKEN_START_ELEMENT;
@@ -780,6 +863,8 @@ parse_start_element(AxlXmlReader *r, AxlXmlToken *out)
     out->text      = NULL;
     out->text_len  = 0;
     out->is_cdata  = false;
+    out->raw       = r->buf + r->tok_start;
+    out->raw_len   = r->pos - r->tok_start;
     resolve_ns_for_name(r, name, name_len,
                         &out->ns_uri, &out->ns_uri_len);
 
@@ -829,6 +914,8 @@ parse_end_element(AxlXmlReader *r, AxlXmlToken *out)
     out->text      = NULL;
     out->text_len  = 0;
     out->is_cdata  = false;
+    out->raw       = r->buf + r->tok_start;
+    out->raw_len   = r->pos - r->tok_start;
     /* Resolve the END's namespace BEFORE popping — the bindings the
        START introduced (at depth `top`) are still in scope for the
        element closing right now. Pop afterwards so child/sibling
@@ -843,18 +930,135 @@ parse_end_element(AxlXmlReader *r, AxlXmlToken *out)
     return true;
 }
 
-/* Parse text content starting at a non-`<` byte. Stops at `<` or
-   EOF. Decodes entities into scratch. */
-static bool
-parse_text(AxlXmlReader *r, AxlXmlToken *out)
+/* Byte offset of @p lit in b[pos..len), or len when absent. */
+static size_t
+find_lit(const char *b, size_t len, size_t pos, const char *lit)
 {
-    size_t off = r->scratch_len;
+    size_t n = 0;
+    while (lit[n] != '\0') {
+        n++;
+    }
+    for (; pos + n <= len; pos++) {
+        if (axl_strncmp(b + pos, lit, n) == 0) {
+            return pos;
+        }
+    }
+    return len;
+}
+
+/* True when b[pos..] begins with @p lit. */
+static bool
+at_lit(const char *b, size_t len, size_t pos, const char *lit)
+{
+    size_t i = 0;
+    while (lit[i] != '\0') {
+        if (pos + i >= len || b[pos + i] != lit[i]) {
+            return false;
+        }
+        i++;
+    }
+    return true;
+}
+
+/* Classify an element's content by scanning its bytes from @p pos (just past
+   its start tag) to its end tag: SHAPE_CHILD if a child element starts
+   directly inside it, SHAPE_MIXED if non-whitespace text or CDATA does.
+   A pure lookahead -- no allocation, no decoding, no reader state -- that
+   steps over comments, PIs, CDATA and quoted attribute values whole, so a
+   `>` inside any of them cannot end a tag early. Malformed input is not
+   diagnosed here; the real parse that follows reports it. Stops as soon as
+   both bits are set, since nothing later can change the answer. */
+static uint8_t
+scan_shape(const char *b, size_t len, size_t pos)
+{
+    uint8_t  shape = SHAPE_KNOWN;
+    uint32_t depth = 0;
+    const uint8_t both = SHAPE_CHILD | SHAPE_MIXED;
+
+    while (pos < len && (shape & both) != both) {
+        char c = b[pos];
+        if (c != '<') {
+            if (depth == 0 && !is_space((unsigned char)c)) {
+                shape |= SHAPE_MIXED;
+            }
+            pos++;
+            continue;
+        }
+        if (at_lit(b, len, pos, "<!--")) {
+            pos = find_lit(b, len, pos + 4, "-->") + 3;
+        } else if (at_lit(b, len, pos, "<![CDATA[")) {
+            if (depth == 0) {
+                shape |= SHAPE_MIXED;
+            }
+            pos = find_lit(b, len, pos + 9, "]]>") + 3;
+        } else if (at_lit(b, len, pos, "<?")) {
+            pos = find_lit(b, len, pos + 2, "?>") + 2;
+        } else if (at_lit(b, len, pos, "</")) {
+            if (depth == 0) {
+                break;  /* our own end tag */
+            }
+            depth--;
+            pos = find_lit(b, len, pos + 2, ">") + 1;
+        } else if (at_lit(b, len, pos, "<!")) {
+            pos = find_lit(b, len, pos + 2, ">") + 1;
+        } else {
+            if (depth == 0) {
+                shape |= SHAPE_CHILD;
+            }
+            char quote = 0;
+            pos++;
+            while (pos < len) {
+                char t = b[pos];
+                if (quote != 0) {
+                    if (t == quote) {
+                        quote = 0;
+                    }
+                } else if (t == '"' || t == '\'') {
+                    quote = t;
+                } else if (t == '>') {
+                    break;
+                }
+                pos++;
+            }
+            if (pos < len && b[pos - 1] != '/') {
+                depth++;
+            }
+            pos++;
+        }
+    }
+    return shape;
+}
+
+/* SHAPE_* bits of the open element at @p level (0 = root), scanning once. */
+static uint8_t
+element_shape(AxlXmlReader *r, uint32_t level)
+{
+    if (r->shape[level] == 0) {
+        r->shape[level] = scan_shape(r->buf, r->len, r->content_start[level]);
+    }
+    return r->shape[level];
+}
+
+/* Parse text content starting at a non-`<` byte. Stops at `<` or
+   EOF. Decodes entities into scratch. With AXL_XML_SKIP_BLANKS, a
+   whitespace-only run in element-only content is consumed but not
+   delivered: *dropped is set and @p out is untouched. */
+static bool
+parse_text(AxlXmlReader *r, AxlXmlToken *out, bool *dropped)
+{
+    size_t off   = r->scratch_len;
+    size_t start = r->pos;
+    *dropped = false;
     while (r->pos < r->len && r->buf[r->pos] != '<') {
         int c = peek(r);
         if (c == '&') {
             if (!decode_entity(r)) {
                 return false;
             }
+        } else if (c == ']' && starts_with(r, "]]>")) {
+            /* XML 1.0 section 2.4: only a CDATA section may end there. */
+            set_error(r, "']]>' not allowed in text");
+            return false;
         } else {
             if (!scratch_append_byte(r, (char)c)) {
                 return false;
@@ -863,9 +1067,25 @@ parse_text(AxlXmlReader *r, AxlXmlToken *out)
         }
     }
     size_t len = r->scratch_len - off;
+    if ((r->flags & AXL_XML_SKIP_BLANKS) != 0) {
+        /* Judge the RAW bytes: a run spelled `&#32;` is authored data, not
+           layout, even though it decodes to a space. */
+        bool blank = true;
+        for (size_t i = start; i < r->pos && blank; i++) {
+            blank = is_space((unsigned char)r->buf[i]);
+        }
+        uint8_t shape = blank ? element_shape(r, r->depth - 1) : 0;
+        if (blank && (shape & SHAPE_CHILD) != 0 && (shape & SHAPE_MIXED) == 0) {
+            r->scratch_len = off;
+            *dropped = true;
+            return true;
+        }
+    }
     if (!scratch_terminate(r)) {
         return false;
     }
+    out->raw        = r->buf + start;
+    out->raw_len    = r->pos - start;
     out->type       = AXL_XML_TOKEN_TEXT;
     out->name       = NULL;
     out->name_len   = 0;
@@ -878,11 +1098,106 @@ parse_text(AxlXmlReader *r, AxlXmlToken *out)
 }
 
 // ---------------------------------------------------------------------------
+// UTF-8 well-formedness (AXL_XML_UTF8_STRICT; reformat's Latin-1 view)
+// ---------------------------------------------------------------------------
+
+size_t
+axl_xml_utf8_check(const char *s, size_t n, bool *open, const char **why)
+{
+    const uint8_t *p  = (const uint8_t *)s;
+    const uint8_t  b0 = p[0];
+
+    *open = false;
+    if (b0 < 0x80) {
+        return 1;
+    }
+    if (b0 < 0xC0) {
+        *why = "ill-formed UTF-8: lone continuation byte";
+        return 0;
+    }
+    if (b0 < 0xC2) {
+        *why = "ill-formed UTF-8: overlong sequence";
+        return 0;
+    }
+    if (b0 >= 0xF8) {
+        *why = "ill-formed UTF-8: invalid byte";
+        return 0;
+    }
+    if (b0 >= 0xF5) {
+        *why = "ill-formed UTF-8: above U+10FFFF";
+        return 0;
+    }
+    size_t need = b0 < 0xE0 ? 2 : (b0 < 0xF0 ? 3 : 4);
+    /* Table 3-7: four leads narrow their SECOND byte's range. */
+    uint8_t     lo        = 0x80;
+    uint8_t     hi        = 0xBF;
+    const char *range_why = NULL;
+    switch (b0) {
+    case 0xE0: lo = 0xA0; range_why = "ill-formed UTF-8: overlong sequence"; break;
+    case 0xED: hi = 0x9F; range_why = "ill-formed UTF-8: surrogate";         break;
+    case 0xF0: lo = 0x90; range_why = "ill-formed UTF-8: overlong sequence"; break;
+    case 0xF4: hi = 0x8F; range_why = "ill-formed UTF-8: above U+10FFFF";    break;
+    default:   break;
+    }
+    for (size_t i = 1; i < need; i++) {
+        if (i >= n) {
+            *open = true;
+            *why  = "ill-formed UTF-8: truncated sequence";
+            return 0;
+        }
+        if ((p[i] & 0xC0) != 0x80) {
+            *why = "ill-formed UTF-8: truncated sequence";
+            return 0;
+        }
+        if (i == 1 && (p[i] < lo || p[i] > hi)) {
+            *why = range_why;
+            return 0;
+        }
+    }
+    return need;
+}
+
+/* AXL_XML_UTF8_STRICT: judge every byte from the reader's position before
+   the first token, so an ill-formed document yields none. Line and byte
+   column are counted as advance() counts them. */
+static void
+check_utf8_strict(AxlXmlReader *r)
+{
+    uint32_t line = r->line;
+    uint32_t col  = r->col;
+    size_t   i    = r->pos;
+
+    while (i < r->len) {
+        const char *why  = NULL;
+        bool        open = false;
+        size_t      step = axl_xml_utf8_check(r->buf + i, r->len - i,
+                                              &open, &why);
+        if (step == 0) {
+            set_error_at(r, line, col, why);
+            return;
+        }
+        if (r->buf[i] == '\n') {
+            line++;
+            col = 1;
+        } else {
+            col += (uint32_t)step;
+        }
+        i += step;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
 AxlXmlReader *
 axl_xml_reader_new(const char *buf, size_t len)
+{
+    return axl_xml_reader_new_full(buf, len, 0);
+}
+
+AxlXmlReader *
+axl_xml_reader_new_full(const char *buf, size_t len, AxlXmlFlags flags)
 {
     if (buf == NULL && len > 0) {
         return NULL;
@@ -891,10 +1206,29 @@ axl_xml_reader_new(const char *buf, size_t len)
     if (r == NULL) {
         return NULL;
     }
-    r->buf  = buf;
-    r->len  = len;
-    r->line = 1;
-    r->col  = 1;
+    r->buf   = buf;
+    r->len   = len;
+    r->line  = 1;
+    r->col   = 1;
+    r->flags = flags;
+    if ((flags & ~(AxlXmlFlags)AXL_XML_READER_KNOWN_MASK) != 0) {
+        /* Refused, not ignored -- the same stance as the writer's init. */
+        set_error(r, "unknown reader flag");
+        return r;
+    }
+    const unsigned char *u = (const unsigned char *)buf;
+    if (len >= 2 && ((u[0] == 0xFF && u[1] == 0xFE) ||
+                     (u[0] == 0xFE && u[1] == 0xFF)))
+    {
+        set_error(r, "UTF-16 input is not supported");
+        return r;
+    }
+    if (len >= 3 && u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) {
+        r->pos = 3;  /* UTF-8 BOM: not content, and not a column either */
+    }
+    if ((flags & AXL_XML_UTF8_STRICT) != 0) {
+        check_utf8_strict(r);
+    }
     return r;
 }
 
@@ -988,6 +1322,52 @@ axl_xml_reader_error(const AxlXmlReader *r, uint32_t *line, uint32_t *col,
     return true;
 }
 
+size_t
+axl_xml_reader_attr_count(const AxlXmlReader *r)
+{
+    if (r == NULL || !r->attrs_valid) {
+        return 0;
+    }
+    return r->attr_count;
+}
+
+bool
+axl_xml_reader_attr_at(const AxlXmlReader *r, size_t index, AxlXmlAttr *out)
+{
+    if (out != NULL) {
+        axl_memset(out, 0, sizeof(*out));
+    }
+    if (out == NULL || index >= axl_xml_reader_attr_count(r)) {
+        return false;
+    }
+    const AttrSlot *s = &r->attrs[index];
+    out->name      = s->name;
+    out->name_len  = s->name_len;
+    out->value     = r->scratch + s->value_off;
+    out->value_len = s->value_len;
+    out->raw       = s->raw;
+    out->raw_len   = s->raw_len;
+    return true;
+}
+
+bool
+axl_xml_reader_error_is_oom(const AxlXmlReader *r)
+{
+    return r != NULL && r->error && r->error_oom;
+}
+
+bool
+axl_xml_reader_element_only(AxlXmlReader *r)
+{
+    /* Only meaningful just after a START_ELEMENT that opened an element
+       (not a self-closing one, whose synthetic END is pending). */
+    if (r == NULL || r->depth == 0 || !r->attrs_valid || r->emit_end_next) {
+        return false;
+    }
+    uint8_t shape = element_shape(r, r->depth - 1);
+    return (shape & SHAPE_CHILD) != 0 && (shape & SHAPE_MIXED) == 0;
+}
+
 const char *
 axl_xml_reader_attr(AxlXmlReader *r, const char *name)
 {
@@ -1009,6 +1389,71 @@ axl_xml_reader_attr(AxlXmlReader *r, const char *name)
     return NULL;
 }
 
+/* Fill @p out as a markup token. Every slice points into r->buf. */
+static void
+fill_markup(AxlXmlReader *r, AxlXmlToken *out, AxlXmlTokenType type,
+            size_t name, size_t name_len, size_t body, size_t body_len)
+{
+    out->type       = type;
+    out->name       = name_len > 0 ? r->buf + name : NULL;
+    out->name_len   = name_len;
+    out->ns_uri     = NULL;
+    out->ns_uri_len = 0;
+    out->text       = r->buf + body;
+    out->text_len   = body_len;
+    out->is_cdata   = false;
+    out->raw        = r->buf + r->tok_start;
+    out->raw_len    = r->pos - r->tok_start;
+}
+
+/* Parse `<?target data?>` -- a PI, or the XML declaration when the target
+   is `xml` in any case. Caller has consumed nothing; pos is at `<?`. Sets
+   *is_token when the construct should be delivered. */
+static bool
+parse_pi(AxlXmlReader *r, AxlXmlToken *out, bool *is_token)
+{
+    uint32_t line = r->line;
+    uint32_t col  = r->col;
+
+    *is_token = false;
+    consume(r, "<?");
+    size_t target = r->pos;
+    while (peek(r) != -1 && !is_space(peek(r)) && !starts_with(r, "?>")) {
+        advance(r);
+    }
+    size_t target_len = r->pos - target;
+    if (target_len == 0) {
+        set_error(r, "processing instruction has no target");
+        return false;
+    }
+    skip_ws(r);
+    size_t body = r->pos;
+    if (!skip_pi(r)) {
+        return false;
+    }
+    const char *t = r->buf + target;
+    bool is_decl = target_len == 3 &&
+                   (t[0] == 'x' || t[0] == 'X') &&
+                   (t[1] == 'm' || t[1] == 'M') &&
+                   (t[2] == 'l' || t[2] == 'L');
+    if (is_decl && r->seen_markup) {
+        /* XML 1.0 2.8: the declaration comes first or not at all. Leading
+           whitespace is tolerated (memory dumps), anything else is not. */
+        set_error_at(r, line, col,
+                     "XML declaration not at the start of the document");
+        return false;
+    }
+    r->seen_markup = true;
+    if ((r->flags & AXL_XML_REPORT_MARKUP) != 0) {
+        fill_markup(r, out,
+                    is_decl ? AXL_XML_TOKEN_DECLARATION : AXL_XML_TOKEN_PI,
+                    target, is_decl ? 0 : target_len,
+                    body, r->pos - 2 - body);
+        *is_token = true;
+    }
+    return true;
+}
+
 bool
 axl_xml_reader_next(AxlXmlReader *r, AxlXmlToken *out)
 {
@@ -1027,6 +1472,8 @@ axl_xml_reader_next(AxlXmlReader *r, AxlXmlToken *out)
         out->text      = NULL;
         out->text_len  = 0;
         out->is_cdata  = false;
+        out->raw       = NULL;  /* the tag's bytes are all in its START */
+        out->raw_len   = 0;
         /* Resolve ns BEFORE popping — same shape as parse_end_element. */
         resolve_ns_for_name(r, r->pending_end_name,
                             r->pending_end_name_len,
@@ -1066,18 +1513,28 @@ axl_xml_reader_next(AxlXmlReader *r, AxlXmlToken *out)
             out->text       = NULL;
             out->text_len   = 0;
             out->is_cdata   = false;
+            out->raw        = NULL;
+            out->raw_len    = 0;
             r->eof_delivered = true;
             return true;
         }
 
         int c = peek(r);
+        r->tok_start = r->pos;
 
         if (c == '<') {
             /* Discriminate the `<` flavors. */
             if (starts_with(r, "<!--")) {
                 consume(r, "<!--");
+                size_t body = r->pos;
                 if (!skip_comment(r)) {
                     return false;
+                }
+                r->seen_markup = true;
+                if ((r->flags & AXL_XML_REPORT_MARKUP) != 0) {
+                    fill_markup(r, out, AXL_XML_TOKEN_COMMENT, 0, 0,
+                                body, r->pos - 3 - body);
+                    return true;
                 }
                 continue;
             }
@@ -1099,23 +1556,43 @@ axl_xml_reader_next(AxlXmlReader *r, AxlXmlToken *out)
                 out->text       = r->scratch + off;
                 out->text_len   = len;
                 out->is_cdata   = true;
+                out->raw        = r->buf + r->tok_start;
+                out->raw_len    = r->pos - r->tok_start;
                 return true;
             }
             if (starts_with(r, "<!DOCTYPE")) {
+                uint32_t dline = r->line;
+                uint32_t dcol  = r->col;
                 consume(r, "<!DOCTYPE");
                 if (r->root_emitted) {
                     set_error(r, "DOCTYPE after root element");
                     return false;
                 }
+                if (r->seen_doctype) {
+                    /* XML 1.0 allows one doctypedecl; located at its `<`. */
+                    set_error_at(r, dline, dcol, "second DOCTYPE declaration");
+                    return false;
+                }
+                r->seen_doctype = true;
+                size_t body = r->pos;
                 if (!skip_doctype(r)) {
                     return false;
+                }
+                r->seen_markup = true;
+                if ((r->flags & AXL_XML_REPORT_MARKUP) != 0) {
+                    fill_markup(r, out, AXL_XML_TOKEN_DOCTYPE, 0, 0,
+                                body, r->pos - 1 - body);
+                    return true;
                 }
                 continue;
             }
             if (starts_with(r, "<?")) {
-                consume(r, "<?");
-                if (!skip_pi(r)) {
+                bool is_token;
+                if (!parse_pi(r, out, &is_token)) {
                     return false;
+                }
+                if (is_token) {
+                    return true;
                 }
                 continue;
             }
@@ -1128,6 +1605,7 @@ axl_xml_reader_next(AxlXmlReader *r, AxlXmlToken *out)
                 set_error(r, "content after root element");
                 return false;
             }
+            r->seen_markup = true;
             advance(r);  /* eat '<' */
             return parse_start_element(r, out);
         }
@@ -1154,6 +1632,13 @@ axl_xml_reader_next(AxlXmlReader *r, AxlXmlToken *out)
             return false;
         }
 
-        return parse_text(r, out);
+        bool dropped;
+        if (!parse_text(r, out, &dropped)) {
+            return false;
+        }
+        if (!dropped) {
+            return true;
+        }
     }
 }
+

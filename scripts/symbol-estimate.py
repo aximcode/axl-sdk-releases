@@ -194,8 +194,7 @@ def estimate(root: Path, tree: Path, arch: str, paths: list[str],
     units = {m.group(1) for p in hit if (m := UNIT_RE.match(p))}
     tests = {t for t, vals in mapping.items()
              if (vals & hit or (hit and ("*" in vals or "?" in vals)))
-             and sel.runs_on(" ".join(ti.META_RE.findall(
-                 (it / t).read_text(encoding="utf-8", errors="replace"))), ti.ARCH_RE, arch)}
+             and sel.runs_on(it / t, arch)}
     return units, tests
 
 

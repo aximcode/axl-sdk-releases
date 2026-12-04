@@ -60,15 +60,22 @@ typedef enum {
                                  ///< it, and $RCI / SMBIOS 2.x / RSDP live
                                  ///< there. Readable AND writable under the
                                  ///< default policy, like any RESERVED span.
+                                 ///< Not when any page of it reads not-present
+                                 ///< through EFI_MEMORY_ATTRIBUTE_PROTOCOL (RP,
+                                 ///< or a failed probe such as EFI_UNSUPPORTED
+                                 ///< for a page with no page-table entry): a
+                                 ///< read would fault, so the maps alone
+                                 ///< classify it.
     AXL_MEM_REGION_ACPI     = 2, ///< ACPI reclaim memory or ACPI NVS.
     AXL_MEM_REGION_MMIO     = 3, ///< Memory-mapped I/O (EfiMemoryMappedIO[PortSpace]
                                  ///< + GCD MemoryMappedIo). Access may have
                                  ///< side effects; byte width is often wrong.
     AXL_MEM_REGION_UNMAPPED  = 4, ///< Not described by any map (GCD NonExistent /
                                  ///< a gap). Touching it would fault — never
-                                 ///< accessible regardless of policy. Never
-                                 ///< reported for the x64 BIOS window (see
-                                 ///< RESERVED).
+                                 ///< accessible regardless of policy. Reported
+                                 ///< for the x64 BIOS window only when the maps
+                                 ///< omit it AND a page of it reads not-present
+                                 ///< (RP, or a failed probe; see RESERVED).
     AXL_MEM_REGION_TYPE_COUNT = 5 ///< Number of region types (for mask sizing).
 } AxlMemRegionType;
 

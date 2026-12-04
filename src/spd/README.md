@@ -163,7 +163,7 @@ just unresolved.
 ## Testing
 
 Pure decoder coverage runs in `AxlTestPlatform` against canned
-blobs synthesised by `test/data/gen-spd.py` — 21 tests, balanced
+blobs synthesised by `test/spd/fixtures/gen-spd.py` — 21 tests, balanced
 across x86 and AArch64.
 
 Wire-path coverage lives in `test/integration/test-spd-qemu.sh`

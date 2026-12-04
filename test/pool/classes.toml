@@ -144,7 +144,7 @@ keep = "lease"
 
 # The plain machine with the firmware's own 10 ms tick: the agent requests no
 # finer one (agent_latency), so a test can pin the tick itself
-# (test-timer-resolution-qemu.sh's PERIOD=10000 at the start of each image).
+# (py/util/test_time.py's PERIOD=10000 at the start of each image).
 [class.plain_firmware]
 agent_latency = "firmware"
 keep = "lease"
@@ -259,7 +259,7 @@ extends = "standard"
 arches = ["X64"]
 keep = "lease"
 args = [
-    "--qemu-arg", "-object", "--qemu-arg", "memory-backend-file,id=spd_50,mem-path=${TREE}/test/data/spd-ddr4-micron-8gb.bin,size=4096,share=off,readonly=on",
+    "--qemu-arg", "-object", "--qemu-arg", "memory-backend-file,id=spd_50,mem-path=${TREE}/test/spd/fixtures/spd-ddr4-micron-8gb.bin,size=4096,share=off,readonly=on",
     "--qemu-arg", "-device", "--qemu-arg", "smbus-eeprom,address=0x50,memdev=spd_50",
 ]
 
@@ -282,3 +282,15 @@ args = ["--usb-keyboard"]
 extends = "gpu_input"
 args = ["--usb-keyboard"]
 arches = ["X64"]
+
+# gpu_input on find_debug_ovmf's DEBUG OVMF (run-qemu.sh --firmware debug):
+# the console-device rows (py/util/test_console_device.py) load a take-over
+# driver at a Shell prompt, type at it and screendump -- and need the DEBUG
+# build's ASSERTs, which Release OVMF compiles out, read from the guest's
+# firmware DEBUG log. X64 only, as debug_ovmf.
+[class.gpu_input_debug]
+extends = "gpu_input"
+args = ["--firmware", "debug"]
+arches = ["X64"]
+keep = "lease"
+slots = 2

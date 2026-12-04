@@ -44,6 +44,8 @@ FIX="$WORK/test/integration"
 FIXS="$WORK/scripts"
 mkdir -p "$FIX/lib" "$FIXS"
 cp "$SCRIPT_DIR/lib/test-cache.sh" "$SCRIPT_DIR/lib/build-products.sh" "$SCRIPT_DIR/lib/discover.sh" "$FIX/lib/"
+# ...and the key's readers, which the lib runs from its tree's scripts/.
+cp "$PROJECT_DIR/scripts/axl_cache_keys.py" "$FIXS/"
 printf 'x\n' > "$FIX/common-test.sh"
 printf 'x\n' > "$FIXS/run-qemu.sh"
 # The build's own name for a tree (lib/build-products.sh asks it): a stub
@@ -109,12 +111,13 @@ HARNESS=(scripts/axl-common.sh scripts/axl-toolchains.conf scripts/sdk-prefix.sh
          test/integration/lib/sub/helper.sh test/integration/data/table.json
          test/integration/fixtures/blob.bin
          test/pool/poolclient/client.py test/pool/classes.toml
-         test/integration/py/axltest/__init__.py
-         test/integration/py/axltest/runner/report.py
+         test/axltest/__init__.py
+         test/axltest/meta.py
+         test/axltest/runner/report.py
          test/integration/test-named.sh)
 for f in "${HARNESS[@]}"; do mkdir -p "$WORK/${f%/*}"; printf 'x\n' > "$WORK/$f"; done
-PYFW="$WORK/test/integration/py/axltest/plugin.py"; printf 'x\n' > "$PYFW"
-PYC="$WORK/test/integration/py/axltest/runner/__pycache__/report.cpython-312.pyc"
+PYFW="$WORK/test/axltest/plugin.py"; printf 'x\n' > "$PYFW"
+PYC="$WORK/test/axltest/runner/__pycache__/report.cpython-312.pyc"
 mkdir -p "${PYC%/*}"; printf 'x\n' > "$PYC"
 printf 'x\n' > "$FIX/test-other.sh"
 printf 'x\n' > "$FIX/.last-run-stamp"
@@ -222,6 +225,28 @@ printf 'x\ncp "$PROJECT_DIR/share/named.json5" x\n' > "$FIX/test-named.sh"
 printf 'x\n' > "$WORK/share/named.json5"; prime
 bust "$WORK/share/named.json5" 'a tree file a NAMED test copies by a literal path'
 printf 'x\n' > "$FIX/test-named.sh"; rm -f "$WORK/share/named.json5"; prime
+# A fixture the test compiles ITSELF, named through its own directory -- the
+# spellings the tree uses: $SCRIPT_DIR/x, ${SCRIPT_DIR}/x, $TESTS_DIR/x and
+# "$(dirname "$0")"/x, all test/integration/x (§6 S1: a fixture source is
+# no harness, so this is the only thing that keys it).
+for sp in '$SCRIPT_DIR/fx-a.c' '"${SCRIPT_DIR}"/fx-b.cpp' '$TESTS_DIR/fx-c.h' \
+          '"$(dirname "$0")/fx-d.c"'; do
+    f="${sp//[\"\{\}]/}"; f="${f##*/}"
+    printf 'x\n' > "$FIX/$f"
+    printf '%s\ncc %s\n' "$FIXTURE_BODY" "$sp" > "$FIX/test-fixture.sh"; prime
+    bust "$FIX/$f" "a fixture the test compiles through its own directory ($sp)"
+    rm -f "$FIX/$f"
+done
+printf '%s\n' "$FIXTURE_BODY" > "$FIX/test-fixture.sh"; prime
+# ...and a file a lib/*.sh the test SOURCES reads for it (http-test-lib.sh
+# compares test-http.nsh for test-http-client.sh): the lib runs as the test,
+# so what it names is the test's input too.
+printf '%s\n' 'cmp "$(dirname "$0")/test-fxshared.nsh" /dev/null' > "$FIX/lib/fx-lib.sh"
+printf 'x\n' > "$FIX/test-fxshared.nsh"
+printf '%s\nsource "$SCRIPT_DIR/lib/fx-lib.sh"\n' "$FIXTURE_BODY" > "$FIX/test-fixture.sh"; prime
+bust "$FIX/test-fxshared.nsh" 'a file a lib the test sources reads'
+rm -f "$FIX/test-fxshared.nsh" "$FIX/lib/fx-lib.sh"
+printf '%s\n' "$FIXTURE_BODY" > "$FIX/test-fixture.sh"; prime
 # Decided, not missed: a DIRECTORY is not hashed (deps/json-corpora holds
 # thousands of files; scripts/check-test-inputs.py makes a copy or mount of
 # one say why), and nothing under the build trees (build/, out/, stage/) is a
@@ -304,7 +329,7 @@ mv "$WORK/build.ninja.gone" "$WORK/build/x64-debug/build.ninja"
 # the memo would answer without asking ninja at all).
 mkdir -p "$WORK/nobin"
 for tool in bash sha256sum cut sort tr xargs sed grep find stat awk mkdir mv rm cat tail \
-            dirname basename env; do
+            dirname basename env python3; do
     ln -sf "$(command -v "$tool")" "$WORK/nobin/$tool"
 done
 rm -rf "$AXL_TEST_CACHE/.products"
@@ -448,6 +473,7 @@ golden_key() (
     mkdir -p "$G/test/integration/lib" "$G/scripts" "$G/cache"
     cp "$SCRIPT_DIR/lib/test-cache.sh" "$SCRIPT_DIR/lib/build-products.sh" "$SCRIPT_DIR/lib/discover.sh" \
        "$G/test/integration/lib/"
+    cp "$PROJECT_DIR/scripts/axl_cache_keys.py" "$G/scripts/"
     printf 'harness one\n' > "$G/scripts/h1.sh"
     printf 'harness two\n' > "$G/test/integration/common-test.sh"
     printf '#!/bin/bash\n# test-meta: arch=x64 needs= est=1 local-only=0 guest=standard\nexit 0\n' \
@@ -589,6 +615,28 @@ printf 'y\n' > "$FIXS/.stamp"
 if cache_is_fresh "$T"; then pass "a dotfile under scripts/ does not bust the key"
 else fail "a dotfile under scripts/ busted the key"; fi
 rm -f "$FIXS/.stamp"; prime
+# §6 S1: a fixture SOURCE beside the tests is not harness. The image built
+# from it is keyed by its bytes (builds=), and a test that compiles it
+# itself names it literally ($PROJECT_DIR/test/integration/x.c, keyed).
+for f in fixture.c fixture.cpp fixture.h; do
+    printf 'x\n' > "$FIX/$f"; prime
+    printf 'y\n' > "$FIX/$f"
+    if cache_is_fresh "$T"; then pass "a fixture source no test names ($f) does not bust the key"
+    else fail "test/integration/$f busted a test's key -- a fixture source is still harness"; fi
+    rm -f "$FIX/$f"; prime
+done
+# §6 S8: a test's companion .nsh (test_use_nsh reads <test>.nsh, never by a
+# literal path) keys THAT test -- and is no harness, so another test's does
+# not bust this one's key.
+printf 'x\n' > "$FIX/test-fixture.nsh"; printf 'x\n' > "$FIX/test-other.nsh"; prime
+printf 'y\n' > "$FIX/test-fixture.nsh"
+if cache_is_fresh "$T"; then fail "a changed companion test-fixture.nsh still read FRESH"
+else pass "the test's own companion .nsh busts its key"; fi
+printf 'x\n' > "$FIX/test-fixture.nsh"; prime
+printf 'y\n' > "$FIX/test-other.nsh"
+if cache_is_fresh "$T"; then pass "another test's companion .nsh does not bust the key"
+else fail "test-other.nsh busted test-fixture.sh's key -- a companion .nsh is still harness"; fi
+rm -f "$FIX/test-fixture.nsh" "$FIX/test-other.nsh"; prime
 
 # --- a changed lib/ ----------------------------------------------------------
 printf '# tweak\n' >> "$FIX/lib/test-cache.sh"

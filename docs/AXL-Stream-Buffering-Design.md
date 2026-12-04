@@ -120,7 +120,7 @@ C `_IO*` ints. BSD `setbuffer` is not provided (reducible to
 
 ## Testing
 
-Unit (`test/unit/axl-test-io.c`, deterministic over `axl_bufopen`):
+Unit (`test/stream/axl-test-io.c`, deterministic over `axl_bufopen`):
 LINE/FULL hold-and-flush, buffer-fills-without-newline, over-size
 ordering, mode-switch flush, the `axl_fprintf` path coalescing (proving
 the buffer catches the printf family), the three shims, and a file

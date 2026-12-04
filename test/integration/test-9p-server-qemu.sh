@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=110 local-only=0 builds=9p-server-selftest guest=none
+# test-meta: arch=both needs= est=50 local-only=0 builds=9p-server-selftest guest=none
 # guest=none: its long-name case seeds a name of 240 x U+20AC -- 720 bytes of
 #   UTF-8, past Linux's 255-byte NAME_MAX -- which the virtio-fs share a
 #   pooled run's directory lives on cannot hold (measured 2026-11-09: with
@@ -19,7 +19,7 @@
 # grade the server on its own testimony.
 #
 # Two connections are live at once: a `--linger` client that holds a read view,
-# a write stream and a directory iterator open across the server's deadline, so
+# a write stream and a directory iterator open across the server's quit, so
 # axl_9p_server_free reaps a LIVE connection (SERVER: REAPING -> SERVER: DONE)
 # rather than an already-drained one.
 #
@@ -63,8 +63,9 @@ HOST_PORT=$(test_port 0)
 HOST_PORT_RO=$(test_port 1)
 GUEST_PORT=5640
 GUEST_PORT_RO=5641
-# The guest quits its loop this long after it starts listening; the harness
-# must finish the client run well inside it, then wait for the teardown.
+# The guest quits its loop when the harness asks (p9-client.py --quit), or
+# this long after it starts listening; the harness must finish the client run
+# well inside it, then wait for the teardown.
 # MEASURED: the functional suite is ~2 s and the adversarial suite ~35 s
 # (it writes and reads back ~530 KB, opens 60-odd connections, and holds two
 # 1.5 s waits for a peer reap), so 90 s leaves better than 2x headroom on a
@@ -133,7 +134,7 @@ CLIENT_OUT="$TEST_TMPDIR/p9-client.out"
 LINGER_OUT="$TEST_TMPDIR/p9-linger.out"
 
 # Connection #1: holds open fids across the whole run and past the server's
-# deadline, so the free path has a live connection to reap.
+# quit, so the free path has a live connection to reap.
 python3 "$(dirname "$0")/p9-client.py" --linger "$LINGER_SECONDS" \
     127.0.0.1 "$HOST_PORT" > "$LINGER_OUT" 2>&1 &
 LINGER_PID=$!
@@ -495,16 +496,37 @@ assert_line "CLIENT OK $(( ${#ASSERTIONS[@]} + ${#ADVERSARIAL[@]} )) (xfail ${#K
 echo ""
 echo "  --- teardown (free with a live connection) ---"
 
+# Ask the guest to quit (a file it polls for) rather than sit out the rest of
+# its deadline: a live connection is still attached, which is the point.
+if [[ $LINGER_PID -gt 0 ]] && kill -0 "$LINGER_PID" 2>/dev/null; then
+    timeout 30 python3 "$(dirname "$0")/p9-client.py" --quit 127.0.0.1 "$HOST_PORT" \
+        || echo "  the quit request failed (exit $?); the guest's deadline ends the run"
+else
+    fail "the lingering connection ended before the teardown it is there for"
+fi
 if test_wait_for "SERVER: DONE" 90; then
     pass "axl_9p_server_free returned with a live connection attached (SERVER: DONE)"
 else
     fail "server never reached SERVER: DONE (free hung or faulted)"
 fi
 
+# The lingering client was there until the free, and sees it: alive before
+# the quit (checked above), its connection ended after it. Also the control of
+# that liveness check, which would otherwise never be seen to notice an end.
+for _ in $(seq 1 50); do
+    grep -Fxq "LINGER LOST" "$LINGER_OUT" && break
+    sleep 0.2
+done
+grep -Fxq "LINGER LOST" "$LINGER_OUT" \
+    && pass "the live connection was ended by the free (LINGER LOST)" \
+    || fail "the lingering client never saw its connection end: $(tr '\n' ' ' < "$LINGER_OUT")"
+
 test_clean_log
-grep -q "SERVER: REAPING" "$TEST_CLEAN_LOG" \
-    && pass "deadline fired and the loop exited (SERVER: REAPING)" \
-    || fail "server loop never exited"
+# QUIT, not only REAPING: a quit request that stopped working would leave the
+# deadline to end the run, 55 s later and still green.
+grep -q "SERVER: QUIT" "$TEST_CLEAN_LOG" && grep -q "SERVER: REAPING" "$TEST_CLEAN_LOG" \
+    && pass "the loop exited on the quit request (SERVER: QUIT, SERVER: REAPING)" \
+    || fail "server loop never exited on the quit request"
 
 echo ""
 printf "9P server round-trip: %d passed, %d failed (%s)\n" "$PASS" "$FAIL" "$TEST_ARCH"
@@ -517,8 +539,8 @@ if [[ $FAIL -gt 0 ]]; then
 fi
 
 # Derived, not a literal: one check per ASSERTIONS/ADVERSARIAL/KNOWN_DEFECTS
-# entry plus the four the harness makes itself (the client's own pass count,
-# its exit status, and the two teardown markers). Adding an assertion must not
+# entry plus the five the harness makes itself (the client's own pass count,
+# its exit status, the two teardown markers and the lingering client's end). Adding an assertion must not
 # fail the run for the wrong reason.
-EXPECTED_PASS=$(( ${#ASSERTIONS[@]} + ${#ADVERSARIAL[@]} + ${#KNOWN_DEFECTS[@]} + 4 ))
+EXPECTED_PASS=$(( ${#ASSERTIONS[@]} + ${#ADVERSARIAL[@]} + ${#KNOWN_DEFECTS[@]} + 5 ))
 [[ $FAIL -eq 0 && $PASS -eq $EXPECTED_PASS ]] && exit 0 || exit 1

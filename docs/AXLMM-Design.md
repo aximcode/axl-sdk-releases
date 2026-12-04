@@ -519,7 +519,7 @@ individual functions can split to `src/axlmm/X.cpp` and join
 
 ### Testing
 
-- **Test framework:** reuse `test/unit/axl-test.h` directly.
+- **Test framework:** reuse `test/axl-test.h` directly.
   Header-only `static inline` helpers (`test_pass`, `test_fail`,
   `test_check`).  Compiles fine in C++ without modification.
   Building a parallel C++ test framework would be ~500 LOC for

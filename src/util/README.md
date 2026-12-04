@@ -22,6 +22,7 @@ Headers:
 - `<axl/axl-hexdump.h>` — Hex/ASCII dump formatting
 - `<axl/axl-config.h>` — Unified configuration + command-line parsing
 - `<axl/axl-path.h>` — Path manipulation
+- `<axl/axl-shell.h>` — Launch the UEFI Shell, run lines through it, and ask what it runs for a name
 
 The event/cancellable/wait primitives previously listed here now
 live in [`src/event/`](https://github.com/aximcode/axl-sdk-releases/blob/main/src/event) — see
@@ -314,15 +315,22 @@ if (axl_memmap_snapshot(&e, &n) == AXL_OK) {
 }
 ```
 
-The region view adds one rule the firmware maps do not state: on x64,
-the legacy BIOS window `[0xE0000, 0x100000)` is never UNMAPPED. Wherever
-the maps would make it UNMAPPED -- absent from both, or GCD NonExistent
--- it is RESERVED, so it is readable (and, under the default policy,
+The region view adds one rule the firmware maps do not state: on x64, the
+legacy BIOS window `[0xE0000, 0x100000)` is not left UNMAPPED just because
+the maps omit it. Wherever the maps would make it UNMAPPED -- absent from
+both, or GCD NonExistent -- it is RESERVED, so it is readable (and, under the default policy,
 writable) like any other RESERVED span. Firmware may leave it out (a
 PowerEdge R6725 does), but the chipset always decodes it, and signature
 searches for `$RCI`, the SMBIOS 2.x anchor or the RSDP read it; without
 the rule a gated search skipped it and reported a present signature as
-missing. The raw `axl_memmap_snapshot` view is unchanged.
+missing. The rule applies only when every 4 KiB page of the window is
+present in the page tables, as `EFI_MEMORY_ATTRIBUTE_PROTOCOL` reports
+them: a page that reads not-present (`EFI_MEMORY_RP`, or a failed probe
+such as `EFI_UNSUPPORTED` for a page with no page-table entry) means a
+read would fault, so the maps alone classify the window there, and a
+debug-level log line names the page and status. Without the protocol the
+rule applies, as before. The raw `axl_memmap_snapshot`
+view is unchanged.
 
 ### RTC Wake Alarm
 
@@ -797,6 +805,67 @@ to end the caller -- `result.interrupted` says it happened. A break that
 was already pending for the caller is set aside while the line runs and is
 pending again afterwards. The measurements behind it are in
 `docs/AXL-Test-Guest-Pool-Design.md` §2.4.
+
+### What the Shell runs for a name (`axl_shell_which`)
+
+`axl_shell_which(name, flags, &matches, &count)` answers "what runs when
+I type `x`?" -- the question behind the `which` tool -- by replaying the
+EDK2 Shell's own lookup rather than guessing. Each `AxlShellMatch` has a
+`kind` and, for an alias or a file, a `value`; the first match is what the
+Shell runs, and `AXL_SHELL_WHICH_ALL` adds every later one it shadows. The
+order is the Shell's:
+
+1. a built-in -- `AXL_SHELL_CMD_INTERNAL`, or `AXL_SHELL_CMD_DYNAMIC` for a
+   command a driver added -- which an alias of the same name cannot
+   override;
+2. an alias (`AXL_SHELL_CMD_ALIAS`, its value; the Shell's stock `dir` ->
+   `ls` is one);
+3. `NAME:`, a drive change (`AXL_SHELL_CMD_DRIVE`) when that mapping
+   exists;
+4. a file -- `AXL_SHELL_CMD_SCRIPT` for `.nsh`, else
+   `AXL_SHELL_CMD_APPLICATION` -- by the Shell's search: `NAME`, then
+   `NAME.NSH`, then `NAME.EFI`, each looked for in the current directory
+   and along `path` before the next extension is tried. So `x.nsh` anywhere
+   on the path beats `x.efi` in the current directory, which is the
+   surprise the tool exists to explain.
+
+```c
+AxlShellMatch *m = NULL;
+size_t         n = 0;
+if (axl_shell_which("x", AXL_SHELL_WHICH_ALL, &m, &n) == AXL_OK) {
+    for (size_t i = 0; i < n; i++) {
+        axl_printf("%d %s\n", (int)m[i].kind, m[i].value ? m[i].value : "");
+    }
+}
+axl_free(m);   // one allocation: the array and its strings
+```
+
+Names compare as the filesystem compares them: a FAT volume ignores case,
+a virtio-fs share of a Linux directory does not -- and the Shell appends
+`.NSH`/`.EFI` in upper case, so on such a share a lower-case `x.efi` is
+not run as `x`, and `axl_shell_which` says so too. A built-in is told
+apart from an application that ships a manual page by asking the Shell's
+`GetHelpText` twice (for `NAME` and for `.\NAME`); that can load (never
+start) a `NAME.efi` to read its HII help, as the Shell's own `help` does.
+The header lists what the probe can still get wrong.
+
+The answer is the HOSTING shell's, and two other shells look up
+differently:
+
+- **Dell's custom UEFI Shell** (`DellShel.efi`) follows the order above,
+  but with its `ExecuteAnyFile` option off -- the default -- does not run a
+  file found as typed unless the name ends in `.efi` or `.nsh`: `x` never
+  runs a file named `x`, and `x.txt` runs `x.txt.nsh`. An application
+  cannot see the option turned on for a session (each `Execute` gets a
+  nested Shell with the defaults), so the default is assumed.
+- **The EFI 1.x shell** (the EDK Shell, `AXL_SHELL_KIND_EFI_1X`) expands an
+  alias first, then a `NAME:` drive change, then its built-ins (told by
+  running its own `help NAME`, output discarded), then files with the
+  DIRECTORY loop outermost: `NAME.efi`, then `NAME.nsh`, in the current
+  directory, then in each `path` entry. So there `x.nsh` in the current
+  directory beats `x.efi` on the path, `x.efi` beats `x.nsh` side by side,
+  a name not ending in `.efi`/`.nsh` is never run as typed, and an `.efi`
+  without a PE header is passed over for the `.nsh`.
 
 The reusable primitive underneath the FV launchers is
 `axl_image_run_fv_file(name_guid, args, &exit)`, which loads + runs any

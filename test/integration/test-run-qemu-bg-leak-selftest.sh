@@ -148,7 +148,8 @@ probe_discriminates() {
         say_fail "probe blind: nothing references the live guest's state dir"
         return 1
     fi
-    if ! pgrep -af -- "$TMPD" 2>/dev/null | grep -qE 'qemu-system|qemu-(x64|aa64)/'; then
+    # Captured, then matched: `| grep -q` under pipefail fails ON a match.
+    if ! grep -qE 'qemu-system|qemu-(x64|aa64)/' <<< "$(pgrep -af -- "$TMPD" 2>/dev/null)"; then
         say_fail "probe blind: no qemu-system process among the $n references"
         return 1
     fi

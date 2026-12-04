@@ -2,54 +2,27 @@
 # ssh-hostile-lib.sh -- the setup, helpers and teardown shared by the AxlSsh
 # hostile-peer tests. Sourced by them; never run on its own.
 #
-#   lib/ssh-hostile-cases.sh        abuse from a peer that never gets in:
-#                                   malformed input, a connection flood, the
-#                                   auth phase driven hostilely (auth-cap,
-#                                   auth-forge, auth-stall), and per-source
-#                                   penalties on a second server (penalty).
-#                                   Run as test-ssh-hostile-qemu.sh and
-#                                   test-ssh-hostile-stall-qemu.sh (auth-stall)
-#   lib/ssh-hostile-hooks-cases.sh  the P3 password-hook hazards: a verdict
-#                                   that outlives its client, a hook that
-#                                   dispatches the loop, hooks that would
-#                                   nest, and the server freed from inside one.
-#                                   Run as test-ssh-hostile-hooks-qemu.sh and
-#                                   test-ssh-hostile-hooks-reenter-qemu.sh
-#                                   (auth-hook-reenter)
+#   (abuse from a peer that never gets in -- malformed input, a connection
+#    flood, auth-cap, auth-forge, auth-stall and the per-source penalties --
+#    was lib/ssh-hostile-cases.sh; it is test/net/ssh/test_ssh_hostile.py
+#    now, and uses none of this file)
+#   (the P3 password-hook hazards -- a verdict that outlives its client, a
+#    hook that dispatches the loop, hooks that would nest, and the server
+#    freed from inside one -- were lib/ssh-hostile-hooks-cases.sh; they are
+#    test/net/ssh/test_ssh_hostile_hooks.py now, and use none of this file)
 #
-# (Each half below was later split once more, its longest scenario into a
-# boot of its own; the case libraries' headers say so. The idle suites,
-# lib/ssh-idle-cases.sh, use this file the same way.)
-#
-# WHY TWO FILES. It was one boot running all twelve scenarios, and it outgrew
-# CI's per-test limit: 245 s on x64 and 249 s on aa64 standalone, against the
-# 240 s CI runs each test under, so CI run 35348243557 killed it. The
-# time was not all work. The fixture's deadline has to outlast every scenario
-# in its boot, and the test then waited for that deadline because SERVER: DONE
-# is an assertion -- 164 s of scenarios, then ~66 s of idle margin (since
-# cut: see THE EARLY FINISH above hostile_finish). And the runner's
-# pool parallelises ACROSS tests, never within one. Two boots run side by side
-# in the pool, each well under the limit.
-#
-# THE SEAM IS BY MEASURED TIME. Standalone, 2026-09-18, seconds of scenario on
-# the slower arch (x64 and aa64 agree to within 1 s -- these scenarios are
-# dominated by wall-clock waits, not by the guest's speed):
-#
-#   bad-ident, bad-length, bad-padding  2 (all three)
-#   flood 2, auth-cap 1, auth-forge 1, penalty 37, auth-stall 44       =  87
-#   auth-pending-drop 4, auth-hook-reenter 52, auth-hook-nest 19,
-#   the post-abuse login 1, auth-hook-free 4                           =  80
-#
-# The pre-P3 abuse against P3's hooks would have been 50 s against 117 s;
-# penalty goes with the abuse, where it belongs anyway -- a refusal happens at
-# accept, before any hook can run -- and the halves come out 87 against 80.
+# Its users now are the hostile idle suites (lib/ssh-idle-hostile-cases.sh;
+# the idle rules against a real ssh(1) are test/net/ssh/test_ssh_idle.py
+# now), admission, nic-rx-hold and the channel suites. It began as the one boot of all twelve hostile scenarios, split in
+# two when that outgrew CI's 240 s per-test limit; both halves are pytest now
+# (above), and their seam and its measurements are in their own files.
 #
 # NOT A TEST. lib/discover.sh schedules test/integration/test-*.sh and nothing
 # under lib/, so this is never run as one and carries no test-meta header.
 # lib/test-cache.sh keys every test on every lib/*.sh, so an edit here
-# invalidates both halves' cache entries, as it must.
+# invalidates every user's cache entry, as it must.
 #
-# HOW A HALF USES IT:
+# HOW A TEST USES IT:
 #
 #   HOSTILE_SUMMARY="ssh hostile"      the verdict line's label
 #   HOSTILE_SCENARIOS="a b c"          its scenario names, in run order
@@ -83,12 +56,9 @@ test_parse_args "$@"
 
 # The probe (ssh-hostile.py) speaks raw sockets and needs neither ssh(1) nor
 # ssh-keygen(1) -- but listen() refuses an empty key set (P2), and ssh-keygen
-# is how the key below is staged, so both halves need it. Exit 77, the
-# runner's SKIP: this was `exit 0`, which scored both halves PASS with nothing
-# checked. In the abuse half ssh(1) itself is optional: the scenarios that
-# need it announce a SKIP without it, rather than taking the probes down with
-# them. The hooks half has nothing to run without it and skips whole, before
-# sourcing this file.
+# is how the key below is staged, so every user needs it. Exit 77, the
+# runner's SKIP: this was `exit 0`, which scored a test PASS with nothing
+# checked.
 if ! command -v ssh-keygen >/dev/null 2>&1; then
     echo "SKIP: no ssh-keygen on the host — needed to stage an authorized key"
     exit 77
@@ -130,7 +100,7 @@ for _s in $HOSTILE_SCENARIOS; do
         exit 1
     fi
 done
-# A suite split into parts over one case library (lib/ssh-idle-cases.sh)
+# A suite split into parts over one case library (lib/ssh-idle-hostile-cases.sh)
 # names the whole list as HOSTILE_SCENARIOS_ALL, and each part's
 # HOSTILE_SCENARIOS must be a subsequence of it IN ITS ORDER: a part that
 # reordered them, or named one the library does not have, would move which
@@ -183,9 +153,6 @@ if [[ -n "$ONLY" ]]; then
         if [[ -n "${HOSTILE_SCENARIOS_ALL:-}" ]]; then
             echo "      (its case library's whole list, across its parts:" \
                  "$HOSTILE_SCENARIOS_ALL)"
-        else
-            echo "      (the hostile halves: test-ssh-hostile-qemu.sh," \
-                 "test-ssh-hostile-hooks-qemu.sh)"
         fi
         exit 1
     fi
@@ -211,7 +178,7 @@ wants() {
 # (ssh-server-selftest.c's argv[6]), handed to every server through
 # axl_ssh_server_set_penalties. Seconds rather than OpenSSH's minutes-scale
 # defaults so the penalty scenario costs seconds; the SHIPPED defaults are
-# exercised by test-ssh-auth-qemu.sh, which passes none of this. Both halves'
+# exercised by test/net/ssh/test_ssh_auth.py, which passes none of this. Both halves'
 # first server gets the same spec and exempts HOST_AS_SEEN, so this is the
 # configuration every scenario but the penalty's own ran against before the
 # split, unchanged.
@@ -338,7 +305,7 @@ hostile_boot() {
     # PRINCIPAL-RELEASED when its connection closes. The teardown check in
     # hostile_finish counts every one of them.
     #
-    # Same staging as test-ssh-auth-qemu.sh: hex from /dev/urandom, no ':' (the
+    # Same staging as test/net/ssh/test_ssh_auth.py: hex from /dev/urandom, no ':' (the
     # fixture's field separator) and no shell metacharacters. Every user
     # either half needs, staged in both so there is one list: "ok" for the
     # logins that must still succeed, "slow" for the verdict auth-pending-drop
@@ -390,25 +357,11 @@ hostile_boot() {
     # ssh(1) reads the password from SSH_ASKPASS when SSH_ASKPASS_REQUIRE=force,
     # regardless of DISPLAY. Each invocation appends one line to a counter
     # file: the count of password PROMPTS is the precondition evidence that
-    # the password was really sent. ASKPASS_SLEEP, when set for one
-    # invocation, delays the ANSWER (the prompt is counted first):
-    # auth-hook-reenter uses it to deliver a password late in the login grace.
-    # ASKPASS_GATE, when set, holds the answer until that file exists:
-    # auth-hook-nest parks clients at their prompts and releases each password
-    # at a moment of its choosing. Bounded at 60 s, so a run that aborts
-    # before releasing a gate leaves no askpass looping behind the ssh that
-    # spawned it.
+    # the password was really sent. (The gate and sleep the hook scenarios
+    # needed are axltest.ssh_selftest's helper's now.)
     cat > "$TEST_TMPDIR/askpass.sh" <<'ASKPASS'
 #!/bin/sh
 echo x >> "$ASKPASS_COUNT"
-if [ -n "${ASKPASS_GATE:-}" ]; then
-    n=0
-    while [ ! -e "$ASKPASS_GATE" ] && [ "$n" -lt 600 ]; do
-        sleep 0.1
-        n=$((n + 1))
-    done
-fi
-if [ -n "${ASKPASS_SLEEP:-}" ]; then sleep "$ASKPASS_SLEEP"; fi
 printf '%s\n' "$ASKPASS_PASSWORD"
 ASKPASS
     chmod +x "$TEST_TMPDIR/askpass.sh"
@@ -740,11 +693,11 @@ DUMP_LOGS=()
 # succeeded (publickey)" -- checked directly against real transcripts, in
 # neither a successful nor a refused run. What it prints on success is the
 # summary line `Authenticated to <host> ([<host>]:<port>) using "publickey".`
-# Spelled once here for both hostile halves; test-ssh-auth-qemu.sh carries the
-# same constant with the same warning, and an OpenSSH bump has to move BOTH.
+# Spelled once here for every bash hostile part; test/axltest/ssh_selftest.py
+# carries the same constant, and an OpenSSH bump has to move BOTH.
 SUCCESS_RE='Authenticated to .* using "publickey"'
 
-# SUCCESS_PW_RE: SECOND COPY. The first is in test-ssh-auth-qemu.sh. An
+# SUCCESS_PW_RE: SECOND COPY. The first is in test/axltest/ssh_selftest.py. An
 # OpenSSH upgrade that changes this string must change BOTH, or the negative
 # checks built on the stale copy silently become tautologies.
 SUCCESS_PW_RE='Authenticated to .* using "password"'
@@ -767,56 +720,6 @@ good_login_works() {
     grep -q "$SUCCESS_RE" "$log"
 }
 
-# How many ESTABLISHED connections this host holds TO the forwarded port.
-#
-# /proc/net/tcp rather than ss(1): ss lives in /usr/sbin, which is not on
-# every box's PATH for a non-root user, and reading /proc needs no privilege
-# and no package. Field 3 is the REMOTE address, so filtering on it counts the
-# CLIENT side of the forward only -- QEMU's own listening and accepted sockets
-# carry the port on the LOCAL side and are not double counted. State 01 is
-# ESTABLISHED, and awk always exits 0, so this is safe under `set -e`.
-est_to_host_port() {
-    local hex
-    hex=$(printf ':%04X' "$HOST_PORT")
-    awk -v p="$hex" '$3 ~ (p "$") && $4 == "01" { n++ } END { print n+0 }' \
-        /proc/net/tcp
-}
-
-# THE SERVER ENDED IT, rather than answering and letting the peer try again.
-#
-# Two forms, and the disjunction is deliberate WHERE IT IS STILL USED (the
-# forgery scenarios): it says only that the server ended the connection, not
-# how. Before P5 a DISCONNECT raced the reset behind it, so either ending
-# could be printed; since P5 a DISCONNECT on a healthy stream is delivered
-# (axl-ssh-server.h, "How a connection ends"), and the CAP scenarios pin the
-# exact line instead -- CAP_DISC_RE below. What is never accepted is ssh
-# reaching its own clean refusal, which is what a server with no cap and no
-# signature check produces.
-#
-# SECOND COPY of this exact regex is test-ssh-auth-qemu.sh's ENDED_RE --
-# change both, the same convention as SUCCESS_RE above.
-ENDED_RE='Received disconnect from|Connection reset|Connection closed by|Broken pipe|connection unexpectedly closed'
-
-# CAP_DISC_RE is lib/ssh-guest-lib.sh's.
-ended_by_cap() { grep -qaE "$CAP_DISC_RE" "$1"; }
-
-ended_by_server() {
-    local log="$1"
-    if grep -q "Permission denied" "$log"; then return 1; fi
-    grep -qE "$ENDED_RE" "$log"
-}
-
-# What actually ended it, for the reader. Not graded -- see above.
-report_ending() {
-    local what="$1" log="$2" line
-    line=$(grep -m1 -E "$ENDED_RE|Permission denied" "$log" 2>/dev/null || true)
-    echo "  $what ended with: ${line:-<no ending line in the transcript>}"
-}
-
-never_authenticated() {
-    ! grep -q "$SUCCESS_RE" "$1"
-}
-
 # ONE LINE of the server's authentication audit log, read from the GUEST --
 # no client can see a server's own record. $1 is the line between "ssh: " and
 # " from": an ERE, so a literal parenthesis must come escaped. $2, optional,
@@ -832,9 +735,6 @@ never_authenticated() {
 # mean an EARLIER line of the same kind took the window. Leaving $2 out
 # therefore ASSERTS THERE IS NO TAIL, which is what pins the unchanged
 # no-reason form of the timeout line.
-#
-# Shared by both halves since the hook watchdog gave the hooks half lines of
-# its own to read.
 audit_line() {
     test_clean_log
     grep -qaxE "[0-9:.]+ \[INFO\]  ssh: $1 from ${HOST_AS_SEEN//./\\.} port [0-9]+${2:-}" \
@@ -913,7 +813,7 @@ hostile_dump_tail() {
 # boot, is a periodic source. That is left to test-ssh-policy-qemu.sh, whose
 # boot ends on its deadline after its own scenarios, rather than made a
 # second chain of one-shots here: a re-arming source takes the first free
-# slot of the loop's source array, and test-ssh-hostile-qemu.sh's penalty
+# slot of the loop's source array, and test_ssh_hostile.py's penalty
 # knocks depend on what sits ahead of the second server's accept there
 # (ssh-server-selftest.c, the heartbeat's comment).
 #
@@ -1125,15 +1025,6 @@ hostile_finish() {
         test "$(guest_lines 'SERVER: MEM-CORRUPTION 0')" = 1
 
     ssh_check_no_reentry teardown
-
-    # The depth is printed at teardown, so it is graded here rather than in
-    # the scenario. Only when auth-hook-nest ran: that is the selection whose
-    # PRECONDITION proves hooks were delivered to overlap.
-    if wants auth-hook-nest && [[ "$HAVE_SSH" == 1 ]]; then
-        echo "  $(grep -a 'SERVER: HOOK-DEPTH-MAX' "$TEST_CLEAN_LOG" || echo 'no HOOK-DEPTH-MAX line')"
-        check "auth-hook-nest: one hook on the stack at a time (SERVER: HOOK-DEPTH-MAX 1)" \
-            test "$(guest_lines 'SERVER: HOOK-DEPTH-MAX 1')" = 1
-    fi
 
     # The fixture's teardown leak verdict, printed after main returns -- so
     # wait for it, since SERVER: DONE precedes it. Two counts, as

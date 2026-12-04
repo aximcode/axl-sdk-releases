@@ -1,5 +1,0 @@
-# The pytest framework's runtime dependency (test/integration/py), PINNED.
-# CI installs it FROM this file wherever a runner lacks it (the lint
-# container, a GitHub-hosted runner); a self-hosted runner must already have
-# it (.github/workflows/ci.yml). test-ci-plan.sh pins the line.
-pytest==9.0.2

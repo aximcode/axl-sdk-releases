@@ -1,10 +1,17 @@
 #!/bin/bash
+# test-meta: arch=x64
+# (Stated, not defaulted: this file's fixture heredocs carry `# test-meta:`
+# lines of their own, and a whole-file reader would take the first of them
+# for this file's -- docs/AXL-Test-Runner-Port-Design.md §6 S3.)
 # test-runner-selftest.sh — host-only checks for run-integration.sh using stub
 # "tests" (a pass, a fail, a hang). No QEMU. Not a real integration test;
 # excluded from discovery by name (*-selftest.sh).
-# selftest-schedule: tree -- its stub runs share build/x64-debug's stub owner
-# record and temp base, and it plants a fake owner there on purpose.
+# Runs in its OWN configured tree (lib/private-tree.sh: private_reexec), so
+# its stub runs' owner record and temp base, the fake owner it plants and the
+# reconfigure it provokes are private: it runs beside the other self-tests.
 source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_exit (the EXIT trap below); defines functions only
+source "$(dirname "${BASH_SOURCE[0]}")/lib/private-tree.sh"
+private_reexec "$0" "$@"   # its own configured tree: runs beside the other self-tests
 
 set -uo pipefail
 # Hermetic against the CALLER's run settings: CI's release-suite step exports
@@ -1449,7 +1456,7 @@ pyst=$(mktemp -d)
 printf '[pytest]\nstrict = true\n' > "$pyst/pytest.ini"
 cat > "$pyst/conftest.py" <<PY
 import sys
-sys.path[:0] = ["$PWD/py", "$PWD/../pool", "$PWD/lib"]
+sys.path[:0] = ["$PWD/..", "$PWD/../pool", "$PWD/lib"]
 pytest_plugins = ("axltest.plugin",)
 PY
 cat > "$pyst/test_p.py" <<'PY'

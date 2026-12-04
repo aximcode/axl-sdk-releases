@@ -198,7 +198,7 @@ axl_goal(tools IMAGES build/axl-pack-stub-app-empty.efi
     tools/nvme.efi tools/paste.efi tools/rfbrowse.efi tools/rndisfix.efi tools/scsi.efi
     tools/sed.efi tools/sha256sum.efi tools/sleep.efi tools/smart.efi tools/sshd-full.efi
     tools/sshd.efi
-    tools/sysinfo.efi tools/tar.efi tools/timetest.efi tools/tr.efi)
+    tools/sysinfo.efi tools/tar.efi tools/timetest.efi tools/tr.efi tools/which.efi)
 axl_goal(upgrade-svc IMAGES upgrade-svc-dxe.efi upgrade-svc.efi)
 axl_goal(upgrade-svc-test IMAGES upgrade-svc-dxe-broken-packed.efi
     upgrade-svc-dxe-broken.efi upgrade-svc-dxe-broken2.efi upgrade-svc-dxe-g10.efi
@@ -209,6 +209,7 @@ axl_goal(upgrade-svc-test IMAGES upgrade-svc-dxe-broken-packed.efi
 axl_goal(verdict-quiet IMAGES verdict-quiet.efi)
 axl_goal(vmedia IMAGES image-path-driver-big.efi vmedia-check.efi vmedia-fs-driver.efi)
 axl_goal(volume-map-test IMAGES volume-map-test.efi)
+axl_goal(which IMAGES tools/which.efi)
 
 # Host tools: what runs on the build machine.
 axl_goal(axl-efi-pack TARGETS axl_host_tools)

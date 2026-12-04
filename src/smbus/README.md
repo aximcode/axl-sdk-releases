@@ -68,7 +68,7 @@ Block read:   (write cmd) → (read) [count] [payload_0 ... payload_{count-1}]
 
 On reads, the count byte is stripped before the payload is copied to
 the caller's buffer. On writes, it is inserted at `tx[1]`. Both sides
-are asserted on by `test/unit/axl-test-smbus.c` via a capturing mock
+are asserted on by `test/smbus/axl-test-smbus.c` via a capturing mock
 protocol — any future regression of this framing fails CI without a
 BMC in the loop.
 

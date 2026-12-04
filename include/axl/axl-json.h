@@ -441,7 +441,7 @@ typedef struct {
  * @note @c AXL_JSON_STRICT is RFC 8259, verified against the
  *     [JSONTestSuite](https://github.com/nst/JSONTestSuite) conformance
  *     corpus: every `y_` case is accepted and every `n_` case rejected
- *     (test/unit/axl-test-json-conformance.c). It rejects what RFC 8259
+ *     (test/data/axl-test-json-conformance.c). It rejects what RFC 8259
  *     forbids — notably a bare-primitive root such as `42` or `"text"` IS a
  *     document (RFC 8259 §2), and duplicate object keys are accepted, both
  *     because the standard permits them.
@@ -1873,6 +1873,16 @@ axl_json_decode_string(
  * addresses) — and the read side will be covered by
  * `axl_json_get_number_str()`, which P4 adds. */
 #define AXL_JSON_EXTENDED  ((AxlJsonFlags)1 << 20)
+
+/* Bits 24-28 are RESERVED for XML (AXL_XML_SKIP_BLANKS,
+ * AXL_XML_REPORT_MARKUP, AXL_XML_REFORMAT_LATIN1_OUT,
+ * AXL_XML_REFORMAT_KEEP_BLANKS and AXL_XML_REFORMAT_DROP_MARKUP in
+ * axl-xml.h). The two modules share one flag layout so a flag reaching the
+ * wrong writer is either correct or refused; a JSON flag placed here would
+ * give an XML-only bit a JSON meaning. The XML unit test asserts no JSON
+ * flag overlaps them. AXL_XML_UTF8_STRICT shares bits 10-11 on purpose: it
+ * IS AXL_JSON_UTF8_STRICT's value, with the same read-side meaning, so a
+ * change to that field's values changes XML's flag too. */
 
 /**
  * @name Pretty-print indent width (packed, bits 32+)

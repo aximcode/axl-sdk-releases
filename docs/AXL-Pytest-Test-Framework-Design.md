@@ -51,8 +51,8 @@ Files:
 
 | path | what |
 |---|---|
-| `test/integration/py/conftest.py` | import path (test/pool, test/integration/lib), loads the plugin |
-| `test/integration/py/pytest.ini` | `strict = true` |
+| `test/conftest.py` | import path (test/pool, test/integration/lib), loads the plugin |
+| `test/pytest.ini` | `strict = true` |
 | `axltest/plugin.py` | markers, fixtures, options, verdicts, records |
 | `axltest/guest.py` | `Guest`, `PoolMiss`, `LeaseTiming` |
 | `axltest/transport.py` | the `Transport` contract, `HttpAgent`, `transport_for` |
@@ -188,7 +188,7 @@ From the bash design's survey, with this pilot's verdicts:
 
 ## 5. Selection
 
-| what | pytest (in test/integration/py) | ctest |
+| what | pytest (in test/) | ctest |
 |---|---|---|
 | one test | `pytest "tools/test_tools.py::test_tool[grep_match]"` | `-R grep_match` |
 | a group | `pytest tools` / `--axl-label module:tools` | `-L module:tools` |
@@ -236,7 +236,7 @@ presets (`x64-suite`, `aa64-suite`) exclude `case`, as they exclude
 the same trade unit.one-boot already makes.
 
 Every test gets:
-- `WORKING_DIRECTORY test/integration/py`;
+- `WORKING_DIRECTORY test`;
 - `SKIP_RETURN_CODE 77`;
 - `TIMEOUT` = the test limit (`AXL_IT_TIMEOUT`), with `AXL_IT_TERM` (a TERM,
   then 30 s);

@@ -440,7 +440,7 @@ def grade(arch: str, libaxl: Path, standin_archive: Path,
     """The overlap verdict over one tree's archives and glue objects."""
     conf = (REPO / "scripts" / "axl-toolchains.conf").read_text()
     # The OVERRIDE first, then the default -- the same ladder every other
-    # consumer uses (see test/integration/test-cxx-exceptions-qemu.sh). Reading
+    # consumer uses (see test/cxxrt/test_cxx_exceptions.py). Reading
     # only the default would compare against a toolchain the tree is not
     # building with.
     stem = "AXL_X64_BINUTILS_PREFIX" if arch == "x64" \

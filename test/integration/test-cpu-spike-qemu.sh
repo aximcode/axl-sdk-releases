@@ -23,6 +23,16 @@
 # Both controls are the same guest, same harness, same duration — only the
 # guest's CPU behaviour differs, so nothing else can explain a divergence.
 #
+# UNJUDGED (exit 77, as the timing tests): a spinning guest the host kept from
+# its core cannot sustain a spike, so a positive-control miss proves nothing.
+# cpu_sampler's run-delay witness (CPU_RUNDELAY=1, set by the lib) judges each
+# 0.2 s reading as the detector does: starved when the thread that most wanted
+# the CPU waited over 1 - CPU_THRESHOLD of it. Only with no unstarved stretch
+# of CPU_SUSTAIN, the failures exactly that control's two spike checks, and no
+# sustained spike seen by the sampler itself, is the run UNJUDGED. Measured
+# 2026-11-30: at load 25 the spinner got 0.41 cores and failed. Anything else
+# stays FAIL -- a dead detector on a quiet box has the whole window unstarved.
+#
 # Thresholds here match common-test.sh's shipped values, and are derived from
 # measurement rather than tuned until quiet:
 #   idle guest, post-firmware   0.00-0.02 cores
@@ -55,7 +65,9 @@ NSH
     test_build_qemu_cmd
     test_add_no_network
     TEST_CPU_SPIKE=0
+    rm -f "$TEST_TMPDIR/cpu-summary.txt.rundelay"
     test_run_foreground "$RUN_SECS" 2>"$TEST_TMPDIR/$mode.err" || true
+    PHASE_RUNDELAY=$(cat "$TEST_TMPDIR/cpu-summary.txt.rundelay" 2>/dev/null || true)
     PHASE_WARN=$(cat "$TEST_TMPDIR/$mode.err" 2>/dev/null || true)
     PHASE_SUMMARY=$(cat "$TEST_TMPDIR/cpu-summary.txt" 2>/dev/null || echo "0 0 0")
     test_clean_log
@@ -67,6 +79,11 @@ NSH
 echo "=== compute (positive control: expect a CPU-spike WARN) ==="
 run_phase compute
 echo "    sampler: $PHASE_SUMMARY   (peak sustain_max mean)"
+COMPUTE_SUMMARY="$PHASE_SUMMARY"
+STARVED=0
+spike_starved "$PHASE_RUNDELAY" && STARVED=1
+echo "    witness: $STARVE_FIG$( ((STARVED)) && echo ' -- STARVED: held under the threshold')"
+SPIKE_MISSES=0
 
 if grep -q "CPUSPIN: begin compute" "$TEST_CLEAN_LOG" 2>/dev/null; then
     pass "the spin guest booted and entered the busy-wait"
@@ -79,12 +96,14 @@ if [[ "$TEST_CPU_SPIKE" == "1" ]]; then
     pass "a post-boot busy-wait sets TEST_CPU_SPIKE"
 else
     fail "a post-boot busy-wait sets TEST_CPU_SPIKE" "sampler said: $PHASE_SUMMARY"
+    SPIKE_MISSES=$((SPIKE_MISSES + 1))
 fi
 
 if [[ "$PHASE_WARN" == *"WARN: CPU spike"* ]]; then
     pass "the spike reaches the caller as a WARN line on stderr"
 else
     fail "the spike reaches the caller as a WARN line on stderr" "got: $PHASE_WARN"
+    SPIKE_MISSES=$((SPIKE_MISSES + 1))
 fi
 
 # ---------------------------------------------------------------------------
@@ -128,5 +147,19 @@ fi
 # separate test so the two halves run in parallel.
 
 echo
+# UNJUDGED only when the failures are EXACTLY the positive control's two
+# spike checks, its guest measurably had no unstarved stretch long enough to
+# spike, and the sampler itself saw no sustained spike (a streak the verdict
+# then missed is a defect load cannot cause). A WARN missed alone is
+# plumbing: TEST_CPU_SPIKE and the WARN come from one cpu_summary call. Any
+# other failure, or no witness, stays a FAIL.
+compute_sustain=$(awk '{print $2+0}' <<<"$COMPUTE_SUMMARY")
+if (( FAIL == 2 && SPIKE_MISSES == 2 && STARVED )) \
+        && awk -v s="$compute_sustain" -v t="$CPU_SUSTAIN" 'BEGIN { exit !(s < t) }'; then
+    echo "UNJUDGED: the positive control's guest was kept from its core ($STARVE_FIG) -- load, not a verdict"
+    printf "cpu-spike detector: UNJUDGED -- %d passed, %d spike checks unjudged under CPU starvation (%s); re-run on a quiet box\n" \
+        "$PASS" "$FAIL" "$TEST_ARCH"
+    exit 77
+fi
 printf "cpu-spike detector: %d passed, %d failed (%s)\n" "$PASS" "$FAIL" "$TEST_ARCH"
 [[ $FAIL -eq 0 ]] || exit 1

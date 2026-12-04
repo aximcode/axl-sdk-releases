@@ -2,7 +2,7 @@
 /* Copyright 2026 AximCode */
 
 /** @file cxx-iostreams-selftest.cpp
-    Fixture for test-cxx-iostreams-qemu.sh: the REAL `<iostream>`,
+    Fixture for py/cxxrt/test_cxx_iostreams.py: the REAL `<iostream>`,
     `<sstream>` and `<fstream>` under UEFI, built with no mode flag.
 
     This is what P4 buys (`docs/AXL-Libc-Substrate-Design.md` §4d). Before

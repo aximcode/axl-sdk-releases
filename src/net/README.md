@@ -1809,7 +1809,7 @@ re-arm a server gone deaf; now only `MAX_ACCEPT_ERRS` consecutive failed
 accepts pause it. `test-ssh-admission-qemu.sh` proves the victim order by
 age and by progress, the refusal when no victim exists, that an
 authenticated connection is never touched, and liveness after a
-70-connection flood; `test-ssh-live-flood-qemu.sh` proves logins, and a
+70-connection flood; `test_ssh_live_flood.py` proves logins, and a
 client held at the host-key prompt, survive a flood that is still
 running.
 
@@ -2079,7 +2079,7 @@ never for an open the `open` hook refused, never while another hook of that
 channel is on the stack, and always before the connection's
 `release_principal`. While any channel hook of a connection runs, that
 connection parses nothing: the `data` hook is handed a pointer into the
-connection's one payload buffer, not a copy. `test-ssh-session-qemu.sh`
+connection's one payload buffer, not a copy. `test_ssh_session.py`
 drives all of it with a real `ssh(1)`.
 
 *Limits and the floor.* A write is judged against the channel's own limit
@@ -2100,7 +2100,7 @@ retry of the largest refused write would fit; "below half" alone is not
 enough, since that can already be true at the refusal and the application
 would retry in a loop. A channel that has exited or closed is owed nothing.
 A channel refused on the total is woken by bytes leaving ANY connection of
-the server, not only its own. `test-ssh-channel-budget-qemu.sh` drives the
+the server, not only its own. `test/net/ssh/test_ssh_channel_budget.py` drives the
 total, the floor and that cross-connection wake in a running server, with
 two connections and a lowered limit.
 
@@ -2126,8 +2126,8 @@ when `shell` or `exec` accepts, as sshd does; data sent before then is
 discarded. Up to 10% over the window is accepted, a packet over 32 KB is
 dropped, and data after the peer's EOF is counted and discarded; extended
 data after EOF, a NUL inside an `exec` command or terminal name, and a
-second `pty-req` end the connection, as in sshd. `test-ssh-channel-hostile-qemu.sh`
-drives these byte by byte.
+second `pty-req` end the connection, as in sshd.
+`test/net/ssh/test_ssh_channel_hostile.py` drives these byte by byte.
 
 **An authenticated connection rekeys, and either side may start it.** The
 client starts one whenever it likes (`ssh -o RekeyLimit=...`); the server
@@ -2156,7 +2156,7 @@ the held queue is allocated with the connection and kept, empty, for the
 next exchange. That queue is capped at 128 KiB, which a conforming client
 cannot reach and sshd's unbounded queue does not have. Before authentication
 a KEXINIT still ends the connection. Every rekey line the server writes is
-DEBUG, as sshd's are. `test-ssh-rekey-qemu.sh` drives client- and
+DEBUG, as sshd's are. `test/net/ssh/test_ssh_rekey.py` drives client- and
 server-started exchanges with a real `ssh(1)`, interactive and bulk, byte
 for byte.
 
@@ -2184,11 +2184,8 @@ counted but not queued, and one due while the server itself holds the
 input (a channel hook running, or a parse turn queued behind another
 connection's authentication hook) is neither (`src/net/axl-ssh-idle.h`
 has every rule and its source). Both setters are called before `listen()`.
-`test-ssh-idle-unused-qemu.sh`, `test-ssh-idle-alive-qemu.sh` and
-`test-ssh-idle-probe-qemu.sh` (one body,
-`test/integration/lib/ssh-idle-cases.sh`) prove them against a real
-`ssh(1)`: a quiet
-interactive session answers its probes and survives, `ssh -N` is ended and
+`test/net/ssh/test_ssh_idle.py` (three parts, one boot each) proves them
+against a real `ssh(1)`: a quiet interactive session answers its probes and survives, `ssh -N` is ended and
 its slot reused, and a peer that stops answering is ended within the drop
 bound.
 `test-ssh-idle-hostile-pause-qemu.sh`, `test-ssh-idle-hostile-control-qemu.sh`
@@ -2297,13 +2294,13 @@ the DISCONNECT. DEBUG lines tell the endings apart (`linger: peer closed
 after N ms, disconnect sent` -- handed to TCP and its send completed, which
 is not proof the peer read it; `linger: peer closed before the disconnect
 was sent`; `linger: no close within 1000 ms; reset`);
-`test-ssh-disconnect-qemu.sh` grades them.
+`test/net/ssh/test_ssh_disconnect.py` grades them.
 
 ### OpenSSH is the conformance oracle
 
 Most protocols in this tree never get a second implementation to test
 against, so a codec bug that is self-consistent passes both ends of our own
-tests. SSH has OpenSSH, and `test/integration/test-ssh-transport-qemu.sh`
+tests. SSH has OpenSSH, and `test/net/ssh/test_ssh_transport.py`
 drives a real `ssh -vvv` from the host against the guest and grades **ssh's
 own transcript**, never the guest's log.
 

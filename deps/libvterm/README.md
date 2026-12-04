@@ -168,7 +168,7 @@ To audit: `grep -rn 'AXL patch \[' deps/libvterm/src/`
    is *not* affected, and the `DECSCUSR` handler itself cannot store `0`. So
    this is an uninitialized read reachable through ordinary API misuse, not a
    leak that any untrusted byte stream can trigger unaided.
-   `test_decscusr_query_before_reset` in `test/unit/axl-test-vterm.c` pins it.
+   `test_decscusr_query_before_reset` in `test/vterm/axl-test-vterm.c` pins it.
 
 7. **`src/parser.c` + `src/pen.c`** — **upstream memory-safety fix (CSI argument
    bounds, producer + consumer).** The `CSI_ARGS` state
@@ -198,7 +198,7 @@ To audit: `grep -rn 'AXL patch \[' deps/libvterm/src/`
    Pinned by `test_vterm_csi_argcount_overflow_is_bounded` (write stays in
    bounds), `test_vterm_csi_keeps_first_16_args` (first 16 kept, rest dropped),
    and `test_vterm_sgr_arg_walk_bounded_at_16` (the consumer walks survive a full
-   arg list) in `test/unit/axl-test-vterm.c`.
+   arg list) in `test/vterm/axl-test-vterm.c`.
 
 8. **`src/state.c`** — **behavior change (the only one).** Restores SCOSC /
    SCORC, the ANSI.SYS save/restore-cursor pair (`CSI s` / `CSI u`). Upstream
@@ -215,7 +215,7 @@ To audit: `grep -rn 'AXL patch \[' deps/libvterm/src/`
    re-apply it by hand (a blind `diff` accept would drop it) and re-run the
    SCOSC/SCORC tests. `test_scosc_scorc_saves_and_restores_cursor` and
    `test_scosc_under_leftright_margin_is_decslrm` in
-   `test/unit/axl-test-vterm.c` pin it.
+   `test/vterm/axl-test-vterm.c` pin it.
 
 ## Re-vendoring
 

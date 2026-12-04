@@ -4,8 +4,8 @@
 /** @file axl-xml-writer.c
     AxlXmlWriter — streaming XML writer over an AxlString backing
     store. Tracks open-element depth so closes can't outrun starts;
-    auto-escapes text and attribute values; supports optional 2-space
-    pretty-print.
+    auto-escapes text and attribute values (or appends pre-escaped raw
+    bytes verbatim); supports an optional N-space indent.
 
     State model:
       - in_start_tag: between `<foo` and the next text/child/close
@@ -14,6 +14,12 @@
         close path whether to emit `/>` (no content) or `</foo>` (any
         content) and whether to break a line before the close tag
         (pretty mode, only when the element nested child elements).
+      - Layout (pretty-mode breaks) is written only where it cannot
+        become part of a text value: never right after text, never
+        inside an element that has text or an ancestor that does, and
+        never inside an inline one (inline_bits). See layout_ok().
+      - The writer never reads its AxlString back, so a caller may drain
+        it between any two calls (axl_xml_reformat does).
       - The depth=0 frame slot tracks the "document" element which
         the caller is currently inside; depth==0 at finish means all
         opened elements were closed.
@@ -22,6 +28,7 @@
 #include <axl/axl-xml.h>
 #include <axl/axl-string.h>
 #include <axl/axl-mem.h>
+#include <axl/axl-str.h>
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -82,9 +89,12 @@ append_escaped_text(AxlXmlWriter *w, const char *s, size_t n)
     for (size_t i = 0; i < n; i++) {
         const char *rep = NULL;
         switch (s[i]) {
-        case '<': rep = "&lt;";  break;
-        case '>': rep = "&gt;";  break;
-        case '&': rep = "&amp;"; break;
+        case '<':  rep = "&lt;";   break;
+        case '>':  rep = "&gt;";   break;
+        case '&':  rep = "&amp;";  break;
+        /* A parser normalizes a literal CR (or CRLF) to LF on input; only
+           the reference survives. */
+        case '\r': rep = "&#xD;"; break;
         default: break;
         }
         if (rep != NULL) {
@@ -115,9 +125,14 @@ append_escaped_attr(AxlXmlWriter *w, const char *s)
     while (*p != '\0') {
         const char *rep = NULL;
         switch (*p) {
-        case '<': rep = "&lt;";   break;
-        case '&': rep = "&amp;";  break;
-        case '"': rep = "&quot;"; break;
+        case '<':  rep = "&lt;";   break;
+        case '&':  rep = "&amp;";  break;
+        case '"':  rep = "&quot;"; break;
+        /* Attribute-value normalization turns a literal TAB, LF or CR into
+           a space; only a character reference keeps it. */
+        case '\t': rep = "&#x9;";  break;
+        case '\n': rep = "&#xA;";  break;
+        case '\r': rep = "&#xD;";  break;
         default: break;
         }
         if (rep != NULL) {
@@ -148,12 +163,32 @@ pretty_break(AxlXmlWriter *w, uint32_t depth)
         return;
     }
     append_c(w, '\n');
-    const uint32_t width = AXL_XML_INDENT_OF(w->flags);
-    for (uint32_t i = 0; i < depth; i++) {
-        for (uint32_t j = 0; j < width; j++) {
-            append_c(w, ' ');
-        }
+    /* In runs of up to 64 spaces: a large document would otherwise pay one
+       append per indent byte, millions of calls. */
+    static const char spaces[] =
+        "                                                                ";
+    size_t remaining = (size_t)depth * AXL_XML_INDENT_OF(w->flags);
+    while (remaining > 0) {
+        size_t n = remaining < sizeof(spaces) - 1 ? remaining : sizeof(spaces) - 1;
+        append_n(w, spaces, n);
+        remaining -= n;
     }
+}
+
+/* True when pretty-mode layout may be written at the current point:
+   nothing written here may become part of a text value. Whitespace right
+   after text joins that text, and whitespace anywhere inside an element
+   that has text (or inside an inline element) becomes part of its string
+   value -- so once any OPEN element has text or is inline, no layout. */
+static bool
+layout_ok(const AxlXmlWriter *w)
+{
+    if (!is_pretty(w) || w->after_text) {
+        return false;
+    }
+    uint64_t open = (w->depth >= 64) ? ~(uint64_t)0
+                                     : (((uint64_t)1 << w->depth) - 1);
+    return ((w->had_text_bits | w->inline_bits) & open) == 0;
 }
 
 /* If a start tag is open (`<foo` with attributes pending), commit it
@@ -194,8 +229,11 @@ axl_xml_writer_init(AxlXmlWriter *w, AxlString *out, AxlXmlFlags flags)
        this writer surfaces. */
     w->error                = (out == NULL)
                               || (flags & ~(AxlXmlFlags)AXL_XML_KNOWN_MASK) != 0;
+    w->any_markup_emitted   = false;
+    w->after_text           = false;
     w->had_text_bits        = 0;
     w->had_child_bits       = 0;
+    w->inline_bits          = 0;
     for (uint32_t i = 0; i < AXL_XML_WRITER_MAX_DEPTH; i++) {
         w->stack[i] = NULL;
     }
@@ -236,11 +274,16 @@ axl_xml_writer_prologue(AxlXmlWriter *w)
     if (w == NULL || w->error) {
         return;
     }
-    if (w->prologue_emitted || w->any_element_emitted) {
+    if (w->prologue_emitted || w->doctype_emitted || w->any_markup_emitted ||
+        w->any_element_emitted)
+    {
         fail(w);
         return;
     }
     append(w, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+    if (is_pretty(w)) {
+        append_c(w, '\n');
+    }
     w->prologue_emitted = true;
 }
 
@@ -266,6 +309,9 @@ axl_xml_writer_doctype(AxlXmlWriter *w, const char *root,
         append_c(w, '"');
     }
     append_c(w, '>');
+    if (is_pretty(w)) {
+        append_c(w, '\n');
+    }
     w->doctype_emitted = true;
 }
 
@@ -276,7 +322,19 @@ axl_xml_writer_doctype(AxlXmlWriter *w, const char *root,
 void
 axl_xml_writer_start_element(AxlXmlWriter *w, const char *qname)
 {
-    if (w == NULL || w->error || qname == NULL) {
+    if (qname == NULL) {
+        if (w != NULL) {
+            fail(w);
+        }
+        return;
+    }
+    axl_xml_writer_start_elementn(w, qname, axl_strlen(qname));
+}
+
+void
+axl_xml_writer_start_elementn(AxlXmlWriter *w, const char *qname, size_t n)
+{
+    if (w == NULL || w->error || qname == NULL || n == 0) {
         if (w != NULL) {
             fail(w);
         }
@@ -303,13 +361,13 @@ axl_xml_writer_start_element(AxlXmlWriter *w, const char *qname)
 
     /* Pretty break BEFORE the opening `<` for nested elements. The
        root element gets no leading break (it sits at column 0). */
-    if (w->any_element_emitted) {
+    if (w->any_element_emitted && layout_ok(w)) {
         pretty_break(w, w->depth);
     }
 
     /* Save name in stack so close_element can format the close tag
        (and so we can free on error-path finish). */
-    char *name_copy = axl_strdup(qname);
+    char *name_copy = axl_strndup(qname, n);
     if (name_copy == NULL) {
         fail(w);
         return;
@@ -317,13 +375,28 @@ axl_xml_writer_start_element(AxlXmlWriter *w, const char *qname)
     w->stack[w->depth] = name_copy;
 
     append_c(w, '<');
-    append(w, qname);
+    append_n(w, qname, n);
 
     w->in_start_tag         = true;
     w->any_element_emitted  = true;
+    w->after_text           = false;
     w->had_text_bits       &= ~((uint64_t)1 << w->depth);
     w->had_child_bits      &= ~((uint64_t)1 << w->depth);
+    w->inline_bits         &= ~((uint64_t)1 << w->depth);
     w->depth++;
+}
+
+void
+axl_xml_writer_set_inline(AxlXmlWriter *w)
+{
+    if (w == NULL || w->error) {
+        return;
+    }
+    if (!w->in_start_tag || w->depth == 0) {
+        fail(w);
+        return;
+    }
+    w->inline_bits |= (uint64_t)1 << (w->depth - 1);
 }
 
 void
@@ -347,7 +420,44 @@ axl_xml_writer_attribute(AxlXmlWriter *w, const char *name,
 }
 
 void
-axl_xml_writer_textn(AxlXmlWriter *w, const char *text, size_t n)
+axl_xml_writer_attribute_raw(AxlXmlWriter *w, const char *name,
+                             size_t name_len, const char *raw,
+                             size_t raw_len)
+{
+    if (w == NULL || w->error) {
+        return;
+    }
+    if (!w->in_start_tag || name == NULL || name_len == 0 ||
+        (raw == NULL && raw_len > 0))
+    {
+        fail(w);
+        return;
+    }
+    bool has_dq = false;
+    bool has_sq = false;
+    for (size_t i = 0; i < raw_len; i++) {
+        has_dq = has_dq || raw[i] == '"';
+        has_sq = has_sq || raw[i] == '\'';
+    }
+    if (has_dq && has_sq) {
+        /* No quote character can delimit it; refuse rather than emit a
+           broken attribute. A slice read from source never gets here. */
+        fail(w);
+        return;
+    }
+    char quote = has_dq ? '\'' : '"';
+    append_c(w, ' ');
+    append_n(w, name, name_len);
+    append_c(w, '=');
+    append_c(w, quote);
+    append_n(w, raw, raw_len);
+    append_c(w, quote);
+}
+
+/* The shared body of every text call: commit the start tag, append
+   verbatim (@p raw) or escaped, and record that the element has text. */
+static void
+emit_text(AxlXmlWriter *w, const char *text, size_t n, bool raw)
 {
     if (w == NULL || w->error || text == NULL || n == 0) {
         return;
@@ -358,34 +468,98 @@ axl_xml_writer_textn(AxlXmlWriter *w, const char *text, size_t n)
         return;
     }
     close_open_start_tag_with_gt(w);
-    append_escaped_text(w, text, n);
+    if (raw) {
+        append_n(w, text, n);
+    } else {
+        append_escaped_text(w, text, n);
+    }
     w->had_text_bits |= (uint64_t)1 << (w->depth - 1);
+    w->after_text     = true;
+}
+
+void
+axl_xml_writer_textn(AxlXmlWriter *w, const char *text, size_t n)
+{
+    emit_text(w, text, n, false);
+}
+
+void
+axl_xml_writer_text_raw(AxlXmlWriter *w, const char *raw, size_t n)
+{
+    emit_text(w, raw, n, true);
+}
+
+/* True when raw[0..n) begins with @p lit. */
+static bool
+raw_starts_with(const char *raw, size_t n, const char *lit)
+{
+    size_t i = 0;
+    while (lit[i] != '\0') {
+        if (i >= n || raw[i] != lit[i]) {
+            return false;
+        }
+        i++;
+    }
+    return true;
+}
+
+void
+axl_xml_writer_markup_raw(AxlXmlWriter *w, const char *raw, size_t n)
+{
+    if (w == NULL || w->error || n == 0) {
+        return;
+    }
+    if (raw == NULL) {
+        fail(w);
+        return;
+    }
+    /* A declaration is `<?xml` then whitespace or `?>` -- `<?xml-stylesheet`
+       is an ordinary PI. It and a DOCTYPE get prologue()'s and doctype()'s
+       placement rules, and count as them. */
+    bool is_decl = raw_starts_with(raw, n, "<?xml") &&
+                   (n == 5 || raw[5] == ' ' || raw[5] == '\t' ||
+                    raw[5] == '\r' || raw[5] == '\n' || raw[5] == '?');
+    bool is_doctype = raw_starts_with(raw, n, "<!DOCTYPE");
+    if (is_decl &&
+        (w->prologue_emitted || w->doctype_emitted || w->any_markup_emitted ||
+         w->any_element_emitted))
+    {
+        fail(w);
+        return;
+    }
+    if (is_doctype && (w->doctype_emitted || w->any_element_emitted)) {
+        fail(w);
+        return;
+    }
+
+    if (w->depth > 0) {
+        /* Inside an element: placed like a child. */
+        close_open_start_tag_with_gt(w);
+        w->had_child_bits |= (uint64_t)1 << (w->depth - 1);
+        if (layout_ok(w)) {
+            pretty_break(w, w->depth);
+        }
+        append_n(w, raw, n);
+    } else {
+        append_n(w, raw, n);
+        if (is_pretty(w)) {
+            append_c(w, '\n');
+        }
+    }
+    w->after_text         = false;
+    w->any_markup_emitted = true;
+    w->prologue_emitted   = w->prologue_emitted || is_decl;
+    w->doctype_emitted    = w->doctype_emitted || is_doctype;
 }
 
 void
 axl_xml_writer_text(AxlXmlWriter *w, const char *text)
 {
-    if (w == NULL || w->error || text == NULL) {
-        return;
-    }
     /* Match textn: empty input is a true no-op — the element still
        self-closes if no other content arrives. Committing the
        start tag first would force `<x></x>` for `text("")`, which
        contradicts the documented "no-op" contract. */
-    size_t len = 0;
-    while (text[len] != '\0') {
-        len++;
-    }
-    if (len == 0) {
-        return;
-    }
-    if (w->depth == 0) {
-        fail(w);
-        return;
-    }
-    close_open_start_tag_with_gt(w);
-    append_escaped_text(w, text, len);
-    w->had_text_bits |= (uint64_t)1 << (w->depth - 1);
+    emit_text(w, text, text == NULL ? 0 : axl_strlen(text), false);
 }
 
 void
@@ -413,7 +587,7 @@ axl_xml_writer_end_element(AxlXmlWriter *w)
         /* Pretty-print: line break + indent before close tag iff
            the element nested children. Pure-text elements stay on
            one line. */
-        if (had_child) {
+        if (had_child && layout_ok(w)) {
             pretty_break(w, top);
         }
         append(w, "</");
@@ -423,10 +597,12 @@ axl_xml_writer_end_element(AxlXmlWriter *w)
 
     axl_free(w->stack[top]);
     w->stack[top] = NULL;
-    w->depth = top;
+    w->depth      = top;
+    w->after_text = false;
 
     /* Trailing newline after the root element closes (pretty mode). */
     if (w->depth == 0 && is_pretty(w)) {
         append_c(w, '\n');
     }
 }
+

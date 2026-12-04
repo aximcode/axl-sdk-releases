@@ -3,7 +3,7 @@
 /* flushfail-fs-driver.c -- publish a volume whose FLUSH always fails and stay
  * resident, so a TOOL can be run against it from the shell.
  *
- * The unit fixture (test/unit/axl-test-flushfail-fs.h) can only test the
+ * The unit fixture (test/axl-test-flushfail-fs.h) can only test the
  * library: an AxlFsProvider's thunks live in the address space of whoever
  * published it, so the publication dies with the publisher. A tool is a
  * separate EFI image, which puts "run tar against a flush-failing volume"

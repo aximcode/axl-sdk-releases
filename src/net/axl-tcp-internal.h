@@ -348,7 +348,7 @@ bool _axl_tcp_lingering(const AxlTcp *sock);
  *                 so the real check after the socket's release finds it
  *                 owed and finalize_close_ctx abandons the context -- the
  *                 branch OVMF never takes (test-tcp-abort-unsignalled-qemu.sh;
- *                 the strong definition is in test/unit/axl-test-net.c).
+ *                 the strong definition is in test/net/axl-test-net.c).
  *   "recv-arm-fail"
  *                 axl_tcp_recv_async refuses (AXL_ERR, nothing armed) on a
  *                 socket that has no loop yet -- in a server, an accepted

@@ -2,12 +2,12 @@
 # check-compile-fixtures.sh -- the compile-only contract gates, compiled as
 # the tree compiles a C++ TU (scripts/compile-like.py):
 #
-#   cb-noexcept        test/cb-noexcept-fixture.cpp must COMPILE (a noexcept
+#   cb-noexcept        test/cxxrt/fixtures/cb-noexcept-fixture.cpp must COMPILE (a noexcept
 #                      callback is accepted) and must FAIL with -DEXPECT_REJECT
 #                      (a throwing one is refused: AXL_CB_NOEXCEPT reaches the
 #                      typedefs); then scripts/check-cb-noexcept.py over the
 #                      public headers.
-#   handle-exclusions  test/handle-exclusion-fixture.cpp must compile (every
+#   handle-exclusions  test/cxxrt/fixtures/handle-exclusion-fixture.cpp must compile (every
 #                      bound type is ownable by axl::unique_handle), and each
 #                      EXPECT_REJECT_<NAME> must fail WITH its poison message
 #                      -- a fixture typo fails identically, so the message is
@@ -52,12 +52,12 @@ cc() {
 
 case "$WHICH" in
 cb-noexcept)
-    if ! cc test/cb-noexcept-fixture.cpp; then
+    if ! cc test/cxxrt/fixtures/cb-noexcept-fixture.cpp; then
         echo "check-cb-noexcept: FAIL -- a noexcept callback was REJECTED"
         head -5 "$W/err" | sed 's/^/    /'
         exit 1
     fi
-    if cc test/cb-noexcept-fixture.cpp -DEXPECT_REJECT; then
+    if cc test/cxxrt/fixtures/cb-noexcept-fixture.cpp -DEXPECT_REJECT; then
         echo "check-cb-noexcept: FAIL -- a THROWING callback was ACCEPTED;"
         echo "    AXL_CB_NOEXCEPT is not reaching the typedefs (missing"
         echo "    <axl/axl-macros.h>, or the C++ std is below C++17)"
@@ -69,7 +69,7 @@ cb-noexcept)
     exit $?
     ;;
 handle-exclusions)
-    if ! cc test/handle-exclusion-fixture.cpp; then
+    if ! cc test/cxxrt/fixtures/handle-exclusion-fixture.cpp; then
         echo "check-handle-exclusions: FAIL -- a BOUND type was REJECTED;"
         echo "    axl::unique_handle must compile for every type whose header"
         echo "    invokes AXL_DEFINE_AUTOPTR_CLEANUP (or _ARG)."
@@ -79,7 +79,7 @@ handle-exclusions)
     for spec in "SURFACE:owned by the compositor surface tree" \
                 "JSON:value type, not a handle"; do
         name=${spec%%:*}; want=${spec#*:}
-        if cc test/handle-exclusion-fixture.cpp "-DEXPECT_REJECT_$name"; then
+        if cc test/cxxrt/fixtures/handle-exclusion-fixture.cpp "-DEXPECT_REJECT_$name"; then
             echo "check-handle-exclusions: FAIL -- EXPECT_REJECT_$name COMPILED;"
             echo "    that type must not be ownable by axl::unique_handle."
             exit 1

@@ -2,7 +2,9 @@
 /* Copyright 2026 AximCode */
 
 /** @file axl-shell.h
-    Locate and launch the real UEFI Shell as a foreground child.
+    Locate and launch the real UEFI Shell as a foreground child, run lines
+    through the Shell hosting this image, and ask that Shell what a command
+    name resolves to (@ref axl_shell_which, the `which` tool's engine).
 
     Shell-specific policy over the generic foreground launcher
     @ref axl_image_run (`<axl/axl-image.h>`, the "run any blocking UEFI app
@@ -358,6 +360,205 @@ typedef enum {
  */
 AxlShellKind
 axl_shell_kind(void);
+
+/**
+ * @brief What a command name resolves to in the UEFI Shell.
+ *
+ * One kind per answer the Shell's own lookup can give, in the order it tries
+ * them (see @ref axl_shell_which). There is no zero member: a match nobody
+ * filled in is no kind at all.
+ */
+typedef enum {
+    AXL_SHELL_CMD_INTERNAL = 1, ///< a command built into the Shell (`cd`, `ls`)
+    AXL_SHELL_CMD_DYNAMIC,      ///< a command a driver added (EFI_SHELL_DYNAMIC_COMMAND_PROTOCOL); the Shell runs it as a built-in
+    AXL_SHELL_CMD_ALIAS,        ///< an alias; `value` is what replaces the command word
+    AXL_SHELL_CMD_DRIVE,        ///< `NAME:`, a change of current directory to a mapping the Shell has
+    AXL_SHELL_CMD_SCRIPT,       ///< a file whose path ends in `.nsh` (any case), which the Shell runs as a script; `value` is its path
+    AXL_SHELL_CMD_APPLICATION   ///< any other file, which the Shell loads as an application (and fails to, if it is none); `value` is its path
+} AxlShellCmdKind;
+
+/**
+ * @brief One way the Shell can resolve a command name.
+ */
+typedef struct {
+    AxlShellCmdKind  kind;   ///< which answer the lookup gave
+    const char      *value;  ///< ALIAS: the alias's value, verbatim; SCRIPT and APPLICATION: the full path
+                             ///< (`FS0:\efi\tools\x.nsh`); INTERNAL, DYNAMIC and DRIVE: NULL. Points into
+                             ///< the same allocation as the array
+} AxlShellMatch;
+
+/** @brief axl_shell_which() flag: report every match, not only the first. */
+#define AXL_SHELL_WHICH_ALL  0x1u
+
+/**
+ * @brief What the UEFI Shell runs for a command name, and what that shadows
+ *     -- `which` / Windows `where` for the Shell.
+ *
+ * Fills @p matches with the ways @p name resolves, in the order the Shell
+ * tries them; the FIRST is what the Shell runs for a command line whose
+ * command word is @p name. Without #AXL_SHELL_WHICH_ALL the lookup stops
+ * there (one match); with it, it carries on and reports every later match --
+ * the ones the first shadows. The lookup is the HOSTING shell's
+ * (@ref axl_shell_kind): the UEFI Shell's is below, Dell's custom Shell
+ * changes one step of it, and the EFI 1.x shell's differs throughout (both
+ * follow). On the UEFI Shell the order is EDK2 ShellPkg's (stable202611:
+ * Application/Shell/Shell.c, Library/UefiShellLib/UefiShellLib.c):
+ *
+ * 1. **A built-in.** RunShellCommand -> GetOperationType asks
+ *    ShellCommandIsCommandOnList first: the internal commands, then the
+ *    dynamic ones. Built-ins beat aliases: ShellSubstituteAliases expands an
+ *    alias only for a name that is not a built-in.
+ * 2. **An alias** (EFI_SHELL_PROTOCOL.GetAlias, case-insensitive). Its value
+ *    replaces the command word; the rest of the line is kept. There is ONE
+ *    alias pass: the first word of the value is then looked up as a
+ *    built-in, a drive or a file, never as an alias again -- so passing it
+ *    back to this function is not the same lookup when it names an alias.
+ * 3. **A drive change**: a name that ends in its only `:` (`fs1:`) is never
+ *    a file. It matches when the Shell has that mapping (any mapping: the
+ *    Shell changes to `blk0:` too, then finds no directory there); otherwise
+ *    the Shell reports an error and nothing matches. A name ending in `:`
+ *    with another `:` before it is invalid to the Shell and matches nothing.
+ * 4. **A file** (ShellFindFilePathEx with ".NSH;.EFI"). The EXTENSION loop
+ *    is outermost: @p name itself is looked for everywhere first, then
+ *    @p name + ".NSH" everywhere, then @p name + ".EFI" everywhere -- so a
+ *    `x.nsh` anywhere on the path beats a `x.efi` in the current directory.
+ *    "Everywhere" is, in order: @p name itself (relative to the current
+ *    directory; a full path when it holds a `:`), the current directory,
+ *    then each entry of the Shell's `path` variable in order (a relative
+ *    entry, like the default `.\efi\tools\`, relative to the current
+ *    directory). The `path` pass drops a leading `\` from @p name before
+ *    each entry, as EDK2 does, so `\x` is the current volume's root `\x` but
+ *    also `<entry>\x` (and a name with several leading `\` loses one more
+ *    per entry, as there). With no current directory the passes that need
+ *    one drop out. An empty `path` entry is skipped: EDK2 reads the byte
+ *    before it there, which no defined answer follows. A directory never
+ *    matches. Nor, by AXL's choice, do the Shell's pseudo-files `nul` and
+ *    `null`: the Shell opens them without a filesystem, so it would "find"
+ *    one as typed and then fail to load it. Names compare as the filesystem
+ *    compares them: FAT ignores case, a virtio-fs share of a Linux directory
+ *    does not -- and the Shell appends ".NSH"/".EFI" in upper case, so there
+ *    a lower-case `x.efi` is not found as `x`.
+ *
+ * A file is reported once, at its first place in that order: the @p name
+ * pass and the current-directory pass reach the same file for a relative
+ * @p name, as do two `path` entries naming one directory. Its `value` is
+ * AXL's normal form of the path, not the string the Shell composed: the
+ * mapping as the place that found it spells it (the current directory's,
+ * for a relative candidate), then the path as the filesystem stores it
+ * (stored case, `.` and `..` resolved).
+ *
+ * **Dell's custom UEFI Shell** (`DellShel.efi`, built from ShellPkg; told by
+ * its `DellConfig` command, built in or dynamic) looks up in the same order,
+ * but with its `ExecuteAnyFile` option off -- the default -- it runs a file
+ * found as typed only when @p name ends in `.efi` or `.nsh` (any case). So the
+ * @p name pass of step 4 matches nothing else: `x` never matches a file
+ * named `x` (the lookup goes on to `x.NSH` and `x.EFI`), and `x.txt` goes on
+ * to `x.txt.NSH`. `DellConfig +ExecuteAnyFile` lifts that for the session,
+ * but an application cannot see it: every Execute runs a nested Shell that
+ * starts with the default options, so the lookup always assumes the default
+ * -- and in a session where that option was turned on, the answer for a
+ * name not ending in `.efi`/`.nsh` is wrong (that Shell runs `x` itself).
+ *
+ * **The EFI 1.x shell** (#AXL_SHELL_KIND_EFI_1X: SHELL_ENVIRONMENT and no
+ * EFI_SHELL_PROTOCOL). The order is the EDK Shell's (EdkShellPkg,
+ * Edk-Dev-Snapshot-20100527, shellenv/), checked against it and against its
+ * binary; the EFI Toolkit's shell it descends from is assumed to match, and
+ * was checked against neither:
+ *
+ * 1. **An alias**, substituted when the line is parsed (exec.c
+ *    SEnvStringToArg), before anything else -- read from the shell's alias
+ *    variables, the name compared without case. One level, as on the UEFI
+ *    Shell. The shell's `alias` command refuses an internal command's name,
+ *    so an alias does not shadow a built-in in practice.
+ * 2. **A drive change** (exec.c SEnvDoExecute): a name that ends in `:` and
+ *    does not start with one, alone on its line. It matches when the shell
+ *    has the mapping; otherwise the shell reports an invalid mapping and
+ *    looks no further, so nothing matches.
+ * 3. **A built-in** (cmddisp.c SEnvGetCmdDispath, case-insensitive). This
+ *    shell has no dynamic commands and no GetHelpText; the probe runs the
+ *    shell's own `help NAME` through SHELL_ENVIRONMENT.Execute, which
+ *    succeeds for a registered command only (help.c) -- by running it as
+ *    `NAME -?`, which every EDK Shell command answers with its help. Only a
+ *    name of letters, digits and `_`, or `?` itself, is probed (any other
+ *    `help` argument is a pattern or a flag). `help` hides `else`, `endif`,
+ *    `endfor`, `_load_defaults` and `_this_is_not_a_useful_command`
+ *    (help.c InvalidCmd), so those five are reported built-in unprobed. A
+ *    command another driver added (AddCmd) that fails `-?` is missed, and
+ *    one that ignores `-?` is RUN by the probe.
+ * 4. **A file** (exec.c SEnvLoadImage). The DIRECTORY loop is outermost:
+ *    the current directory, then each entry of `path` in order (an empty
+ *    entry skipped); in each, @p name + ".efi" and then @p name + ".nsh"
+ *    -- so a `x.nsh` in the current directory beats a `x.efi` on the path,
+ *    and in one directory `x.efi` beats `x.nsh`. A name not ending in
+ *    `.efi` or `.nsh` is never tried as typed; a typed `x.efi` is tried as
+ *    `x.efi` and then as `x.efi.nsh`, a typed `x.nsh` only as itself (the
+ *    endings compared without case; the ones appended are lower case).
+ *    A `.efi` candidate counts only with a PE header (DOS `MZ`, `PE\0\0`,
+ *    a PE32 or PE32+ optional header, as LibGetImageHeader checks);
+ *    without one the shell passes over it to the `.nsh`. With one it ends the search, whatever the machine type -- the
+ *    shell then refuses a foreign one, but that is what it tries to run. A
+ *    name holding `:` or `\` searches only its own directory -- everything
+ *    up to the last of them: `fs1:x` in fs1's current directory, `\tools\x`
+ *    in `\tools` -- and finds nothing when it ends in one of them or is
+ *    `:x` (that `:` both first and last). A name holding `/` finds nothing:
+ *    the shell does not split on it, and FAT refuses it in a name. A
+ *    directory never matches.
+ *
+ * **How a built-in is told.** A dynamic command is found exactly, by its
+ * protocol's CommandName, as the Shell finds it, and is reported once, as
+ * DYNAMIC, even if an internal command shares its name (the probe below is
+ * then not made). An internal command cannot
+ * be listed by an application, so the probe is EFI_SHELL_PROTOCOL.
+ * GetHelpText, which answers from a registered command's own help before
+ * anything else (ProcessManFile -> ShellCommandGetCommandHelp). Its answer
+ * alone is not proof: for any OTHER name it goes on to answer from a
+ * `NAME.man` file on the path (or at the root of the Shell's volume) and
+ * from the HII help of a `NAME.efi` it loads -- so an application shipping
+ * its manual page would read as a built-in. A name is therefore internal
+ * only when GetHelpText answers for `NAME` AND its answer for `.\NAME` --
+ * which no registered command matches, but which reaches the same files,
+ * since only a manual page's leading path is ignored when its title is
+ * matched -- is absent or different. What that can get wrong:
+ * - An internal command is missed when it has no help text (a third-party
+ *   Shell's, or one whose title does not name it), or when its help is
+ *   byte-for-byte a `NAME.man` beside it.
+ * - An application is taken for an internal command if a filesystem does
+ *   not resolve `.` in a path (FAT and virtio-fs both do), or the extra
+ *   `.\` takes the path past a length limit the plain one fits.
+ * - A name ending in `.efi` (any case), or holding `\`, `/` or `:`, cannot
+ *   be probed -- GetHelpText answers for `ls.efi` with the help of `ls` --
+ *   and is never reported internal.
+ * - Caution on a Shell built below support level 3: its level-1 commands
+ *   (`for`, `goto`, `exit`, ...) register no help, and a DEBUG build of
+ *   that Shell ASSERTs when asked for it, as its own `help for` does.
+ *
+ * **Not read-only.** On the UEFI Shell nothing is run and no variable or
+ * file is written, but the probe may LOAD (never start) a `NAME.efi` from
+ * the path to read its HII help, as the Shell's `help NAME` does, up to twice
+ * per name; it is unloaded again. Loading measures the image into the TPM,
+ * applies Secure Boot policy, and installs and removes an HII package list.
+ * Telling Dell's Shell apart asks the same probe about `DellConfig`, on any
+ * UEFI Shell, once, when a file found as typed needs the rule above. On the
+ * EFI 1.x shell the probe RUNS `help NAME`, which runs a built-in as
+ * `NAME -?`; its output is discarded.
+ *
+ * @return AXL_OK with @p matches holding @p count (1 or more) matches;
+ *     AXL_NOT_FOUND when nothing matches (@p matches NULL, @p count 0);
+ *     AXL_UNSUPPORTED when no shell hosts the caller (neither
+ *     EFI_SHELL_PROTOCOL nor SHELL_ENVIRONMENT); AXL_INVALID when an
+ *     argument is NULL, @p flags holds an unknown bit, or @p name is empty or
+ *     holds a blank (a quoted command word can, but is not supported here);
+ *     AXL_NO_RESOURCES when memory ran out. On any failure @p matches is NULL
+ *     and @p count 0, so freeing unconditionally is safe. The result is ONE
+ *     allocation: release it with axl_free(*matches).
+ */
+AXL_WARN_UNUSED int
+axl_shell_which(
+    const char     *name,     ///< the command word as the Shell's parser hands it over (UTF-8): `x`, `x.efi`, `fs0:\tools\x`, `fs1:`
+    uint32_t        flags,    ///< 0, or #AXL_SHELL_WHICH_ALL
+    AxlShellMatch **matches,  ///< [out] the matches, first = what the Shell runs; one axl_free() releases all
+    size_t         *count     ///< [out] how many
+);
 
 #ifdef __cplusplus
 }

@@ -37,6 +37,8 @@ fixture() {
        "$SCRIPT_DIR/lib/discover.sh" "$r/test/integration/lib/"
     # build-products.sh run as a command sources it for axl_trap_exit.
     cp "$PROJECT_DIR/scripts/axl-trap.sh" "$r/scripts/"
+    # The key's readers, which test-cache.sh runs from its tree's scripts/.
+    cp "$PROJECT_DIR/scripts/axl_cache_keys.py" "$r/scripts/"
     printf 'x\n' > "$r/share/a.json5"
     printf 'x\n' > "$r/share/dir/in.json5"
     cat > "$r/build/x64-debug/build.ninja" <<'NINJA'

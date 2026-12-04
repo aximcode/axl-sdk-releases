@@ -38,12 +38,12 @@ _native_arch="x64"
 "$PROJECT_DIR/scripts/axl-build.sh" ARCH="$_native_arch" tools tests smbus-hc-shim 2>&1 | tail -3
 
 NATIVE_DIR="$(test_build_dir)"
-SPD_BLOB="$PROJECT_DIR/test/data/spd-ddr4-micron-8gb.bin"
+SPD_BLOB="$PROJECT_DIR/test/spd/fixtures/spd-ddr4-micron-8gb.bin"
 JEDEC_FILE="$PROJECT_DIR/share/jedec.json5"
 
 if [[ ! -f "$SPD_BLOB" ]]; then
     echo "Generating canned SPD blobs..."
-    python3 "$PROJECT_DIR/test/data/gen-spd.py"
+    python3 "$PROJECT_DIR/test/spd/fixtures/gen-spd.py"
 fi
 
 test_add_efi "$NATIVE_DIR/tools/memspd.efi"

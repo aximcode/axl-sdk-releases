@@ -10,7 +10,7 @@ file(GLOB _fixtures CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} *.c)
 list(REMOVE_ITEM _fixtures pin-svc-driver.c sd-sibling-driver.c pack-optin-probe.c)
 axl_objects(BUGPRONE ${_fixtures})
 axl_source_includes_after(TARGET axl_obj_test_integration_flushfail_fs_driver
-    DIRS test/unit SOURCES flushfail-fs-driver.c)
+    DIRS test SOURCES flushfail-fs-driver.c)
 axl_source_includes_after(TARGET axl_obj_test_integration_kbtune_drv_test
     DIRS tools SOURCES kbtune-drv-test.c)
 

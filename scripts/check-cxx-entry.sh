@@ -4,7 +4,7 @@
 # AXL_DRIVER, AXL_SHARED_DRIVER and AXL_SERVICE_DRIVER each define the entry
 # point the firmware calls. Compiled from C++ without AXL_ENTRY_LINKAGE the
 # symbol is name-mangled, the crt0 cannot find it, and the image does not
-# link (or worse, links a stub). test/cxx-entry-linkage.cpp instantiates each
+# link (or worse, links a stub). test/cxxrt/fixtures/cxx-entry-linkage.cpp instantiates each
 # macro; this compiles it as the tree compiles a C++ TU (compile-like.py) and
 # reads the object: nm for the entry symbols, objdump for the fixture's
 # .init_array entry (the runtime half of the contract -- a fixture whose
@@ -53,7 +53,7 @@ fail=0
 for variant in DRIVER SHARED SERVICE; do
     obj="$W/$variant.o"
     python3 "$REPO/scripts/compile-like.py" --tree "$TREE" --like "$LIKE" \
-        --src "$REPO/test/cxx-entry-linkage.cpp" -o "$obj" \
+        --src "$REPO/test/cxxrt/fixtures/cxx-entry-linkage.cpp" -o "$obj" \
         "--add=-DAXL_ENTRY_FIXTURE_$variant" > "$W/err" 2>&1
     rc=$?
     if (( rc == 125 )); then

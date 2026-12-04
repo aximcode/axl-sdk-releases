@@ -34,17 +34,10 @@
 #define FV_FILETYPE_ALL          0x00
 #define FV_FILETYPE_APPLICATION  0x09
 
-/* EFI_FIRMWARE_VOLUME2_PROTOCOL_GUID — not in generated/guids.h, so it
-   is pinned here (the TCG2 precedent in axl-protocol.c). */
-static const EFI_GUID FV2_PROTOCOL_GUID = {
-    0x220e73b6, 0x6bdb, 0x4413,
-    { 0x84, 0x05, 0xb9, 0x74, 0xb1, 0x08, 0x61, 0x9a }
-};
-
 /* Enumeration cursor shared with the other platform readers; the handle
    set is located once and cached for the image lifetime. */
 static AxlHandleIter fv_iter = {
-    .guid = &FV2_PROTOCOL_GUID,
+    .guid = &EFI_FIRMWARE_VOLUME2_PROTOCOL_GUID,
     .what = "firmware volume"
 };
 
@@ -59,7 +52,7 @@ fv_proto(
     EFI_FIRMWARE_VOLUME2_PROTOCOL *fv = NULL;
     EFI_STATUS status = axl_efi_call(
         axl_bs()->HandleProtocol, 3,
-        (EFI_HANDLE)handle, (EFI_GUID *)&FV2_PROTOCOL_GUID, (void **)&fv);
+        (EFI_HANDLE)handle, (EFI_GUID *)&EFI_FIRMWARE_VOLUME2_PROTOCOL_GUID, (void **)&fv);
     if (EFI_ERROR(status)) {
         return NULL;
     }

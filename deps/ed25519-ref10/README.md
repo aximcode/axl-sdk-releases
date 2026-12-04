@@ -69,7 +69,7 @@ So the glue **counts** every failure, and `src/net/axl-pk-ed25519.c` reads the
 count before and after each call into this code and refuses the operation if
 it moved, whatever the call returned. The digest and seed are still zeroed,
 but that is hygiene; the refusal is what makes a failure safe.
-`test/unit/axl-test-ed25519.c` holds all three consequences through a test
+`test/net/crypto/axl-test-ed25519.c` holds all three consequences through a test
 hook in the glue, and its allocation sweeps hold that the hash allocates
 nothing.
 

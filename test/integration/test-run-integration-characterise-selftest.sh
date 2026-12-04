@@ -1,8 +1,8 @@
 #!/bin/bash
 # test-run-integration-characterise-selftest.sh -- run-integration.sh's
 # CURRENT behaviour, pinned exactly wherever nothing else pinned it.
-# selftest-schedule: tree -- it plants a fake owner in build/x64-debug's stub
-# owner record and rewrites the tree's LastTestsFailed.log (both put back).
+# Runs in its OWN configured tree (lib/private-tree.sh: private_reexec): the
+# fake owner it plants and the LastTestsFailed.log it rewrites are private.
 #
 # WHY. docs/AXL-Test-Runner-Port-Design.md §7 P0: the runner is ported to
 # Python (`scripts/axltest test`) and run-integration.sh becomes a shim. The
@@ -29,6 +29,8 @@
 # together for a refusal); none greps a substring. Each was sabotaged once
 # (scripts/sabotage.sh --expect-fail) to show it can fail.
 source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_cleanup; defines functions only
+source "$(dirname "${BASH_SOURCE[0]}")/lib/private-tree.sh"
+private_reexec "$0" "$@"   # its own configured tree: runs beside the other self-tests
 
 set -uo pipefail
 # Hermetic against the caller's run settings: the runner scrubs these
@@ -39,7 +41,7 @@ unset AXL_TEST_CACHE TEST_APPS_ONLY TEST_SKIP_RATCHET TEST_MAX_DURATION
 unset RUN_INTEGRATION_DIR RUN_PROJECT_DIR RUN_TEST_CACHE_DIR RUN_NO_BUILD AXL_QEMU_TMPDIR
 unset AXL_WHICH_GATES AXL_AFFECTED_TESTS AXL_PYTEST_DIR
 
-HERE="$(cd -P "$(dirname "$0")" && pwd)"
+HERE="$(cd "$(dirname "$0")" && pwd)"   # logical: inside its private project (private_reexec)
 R="$(cd "$HERE/../.." && pwd -P)"
 RI="$HERE/run-integration.sh"
 TREE="$R/build/x64-debug"
@@ -250,16 +252,31 @@ fi
 
 # ===========================================================================
 echo "-- argument refusals --"
-KNOWN='  known: --arch --timeout --list --only --for --affected[=REF] --rerun-failed -j --logdir --no-build --ci --only-local --print-ctest --no-cache --pool[=SOCK] --no-pool'
+KNOWN='  known: --arch --timeout --list --only --for --affected[=REF] --rerun-failed -j --logdir --no-build --ci --only-local --print-ctest --no-cache --pool[=SOCK] --no-pool --help'
 ri -- --bogus
 expect "an unknown option: its text and the known: line" 2 "" "run-integration.sh: unknown option '--bogus'.
 $KNOWN"
-# §6 R6: current behaviour; P6 fixes it -- there is no --help.
+# §6 R6 (fixed): --help (and -h) prints the shim's header comment -- line 2
+# up to the first line that is not a comment, `# ` or `#` stripped -- and
+# exits 0; it was an unknown option. Derived here by a bash loop.
+help_want=""
+{
+    read -r _
+    while IFS= read -r l; do
+        [[ "$l" == \#* ]] || break
+        l="${l#\#}"; l="${l# }"
+        help_want+="$l"$'\n'
+    done
+} < "$RI"
 for f in --help -h; do
     ri -- "$f"
-    expect "§6 R6: $f is an unknown option (exit 2)" 2 "" "run-integration.sh: unknown option '$f'.
-$KNOWN"
+    expect "§6 R6: $f prints the header comment (exit 0)" 0 "${help_want%$'\n'}" ""
 done
+ri -- --bogus --help
+expect "§6 R6: an unknown option BEFORE --help is refused first" 2 "" "run-integration.sh: unknown option '--bogus'.
+$KNOWN"
+ri -- --help --bogus
+expect "§6 R6: --help at its position: what follows is never read" 0 "${help_want%$'\n'}" ""
 
 empty_msg() {
     printf '%s\n%s\n%s' "run-integration: $1= was given an EMPTY value. That is a typo" \
@@ -295,49 +312,65 @@ ri -- --pool --no-pool
 expect "--pool then --no-pool contradict" 2 "" "run-integration: --pool and --no-pool contradict each other"
 ri -- --no-pool --pool=/s.sock
 expect "--no-pool then --pool=SOCK contradict" 2 "" "run-integration: --pool and --no-pool contradict each other"
-# §6 R4: current behaviour; P6 fixes it -- both mean off, and are refused.
-ri -- --pool=off --no-pool
-expect "§6 R4: --pool=off --no-pool is refused" 2 "" "run-integration: --pool and --no-pool contradict each other"
-ri -- --no-pool --pool=off
-expect "§6 R4: --no-pool --pool=off is refused" 2 "" "run-integration: --pool and --no-pool contradict each other"
+# §6 R4 (fixed): --pool=off and --no-pool MEAN the same, so together they
+# are accepted (they were refused as a contradiction); a --pool that means
+# on beside --no-pool is still refused.
+for pf in "--pool=off --no-pool" "--no-pool --pool=off"; do
+    # shellcheck disable=SC2086 # the words are the flags
+    ri -- --print-ctest --logdir "$L" $pf
+    same "§6 R4: $pf is off" "0 off" "$RC $(sed -n 's/^ctest-env: AXL_IT_POOL=//p' <<<"$O")"
+done
+ri -- --pool=auto --no-pool
+expect "§6 R4: --pool=auto --no-pool still contradict" 2 "" "run-integration: --pool and --no-pool contradict each other"
+ri -- --no-pool --pool=1
+expect "§6 R4: --no-pool --pool=1 still contradict" 2 "" "run-integration: --pool and --no-pool contradict each other"
 
 ri -- --ci --arch AARCH64
 expect "--ci --arch AARCH64: both lines" 2 "" "run-integration: --ci is CI's x64 run (the x64-ci test preset); there is
                  no aa64 CI run to stand in for. Drop --ci for AARCH64."
-# §6 R2: current behaviour; P6 fixes it -- a value-taking flag swallows the
-# next flag, whatever it is.
-ri -- --arch --list
-expect "§6 R2: --arch swallows --list (then refused as an arch)" 2 "" \
-    "run-integration: --arch --list: not an arch (X64 or AARCH64; x64, aa64 and aarch64 are accepted too)"
-ri -- --timeout --list
-expect "§6 R2: --timeout swallows --list (then refused as a number)" 2 "" \
-    "run-integration: --timeout '--list': want a whole number of seconds"
+# §6 R2 (fixed): a value-taking flag refuses a value that starts with `-`
+# -- it swallowed the next flag, whatever it was.
+for vf in --arch --timeout --only --for; do
+    ri -- "$vf" --list
+    expect "§6 R2: $vf --list is refused, the option named" 2 "" \
+        "run-integration: $vf takes a value, not the option '--list' after it"
+done
+ri -- --timeout -5
+expect "§6 R2: a negative number is an option too" 2 "" \
+    "run-integration: --timeout takes a value, not the option '-5' after it"
 
 # ===========================================================================
 echo "-- --print-ctest translations --"
 ri -- --print-ctest --logdir "$L"
 expect "control: the whole stub set's --print-ctest" 0 "$(base "$L")" ""
-# §6 R1: current behaviour; P6 fixes it -- -j0, -jx, -j 0 and a bare -j are
-# silently the default budget, nproc*2.
-for jf in -j0 -jx "-j 0" -j; do
+# §6 R1 (fixed): -j0, -jx, -j 0, -j00, -j08 and a bare -j are refused --
+# each was silently the default budget, nproc*2.
+for jf in -j0:0 -jx:x "-j 0:0" -j00:00 -j08:08 -j:; do
     # shellcheck disable=SC2086 # the words are the flags
-    ri -- --print-ctest --logdir "$L" $jf
-    expect "§6 R1: $jf silently becomes -j nproc*2 ($J)" 0 "$(base "$L")" ""
+    ri -- --print-ctest --logdir "$L" ${jf%:*}
+    expect "§6 R1: ${jf%:*} is refused" 2 "" \
+        "run-integration: -j '${jf##*:}': want a whole number of CPU slots, 1 or more"
 done
 ri -- --print-ctest --logdir "$L" -j03
 expect "-j03 is passed as typed (-j 03)" 0 "$(base "$L" 03)" ""
-# §6 R2: current behaviour; P6 fixes it.
+# §6 R2 (fixed): -j and --logdir too.
 ri -- --print-ctest --logdir "$L" -j --list
-expect "§6 R2: -j swallows --list (the run is a --print-ctest, at the default -j)" 0 "$(base "$L")" ""
+expect "§6 R2: -j --list is refused, the option named" 2 "" \
+    "run-integration: -j takes a value, not the option '--list' after it"
 ri -- --print-ctest --logdir --list
-expect "§6 R2: --logdir swallows --list (the logdir is \$PWD/--list)" 0 "$(base "$C/--list")" ""
+expect "§6 R2: --logdir --list is refused, the option named" 2 "" \
+    "run-integration: --logdir takes a value, not the option '--list' after it"
+ri -- --list --only=test-trb-qemu --logdir "$L"
+expect "§6 R2 control: a value that is no option is taken" 0 "integration.test-trb-qemu" ""
 
 poolval() { ri -- --print-ctest --logdir "$L" "$@"; sed -n 's/^ctest-env: AXL_IT_POOL=//p' <<<"$O"; }
 same "--pool=auto, --pool=off, --pool=1 are keywords" "auto off 1" \
     "$(poolval --pool=auto) $(poolval --pool=off) $(poolval --pool=1)"
-# §6 R3: current behaviour; P6 fixes it -- 0 is not a keyword here, so it is a
-# socket path, made absolute.
-same "§6 R3: --pool=0 is the socket \$PWD/0" "$C/0" "$(poolval --pool=0)"
+# §6 R3 (fixed): 0 is no keyword here and no socket a caller means: refused
+# -- it was the socket path $PWD/0.
+ri -- --print-ctest --logdir "$L" --pool=0
+expect "§6 R3: --pool=0 is refused" 2 "" \
+    "run-integration: --pool=0 is no socket and no keyword (1, auto, off) -- --no-pool turns the pool off"
 same "--pool then --pool=rel: the last wins, made absolute" "$C/rel.sock" "$(poolval --pool --pool=rel.sock)"
 same "--pool=rel then --pool: the last wins (1)" "1" "$(poolval --pool=rel.sock --pool)"
 
@@ -349,21 +382,17 @@ ri -- --print-ctest --list --only=test-trb-qemu
 expect "--print-ctest --list: --list still wins" 0 "integration.test-trb-qemu" ""
 ri -- --list --only test-trb-qemu
 expect "--only NAME (space form) selects as --only=NAME" 0 "integration.test-trb-qemu" ""
-# §6 R5: current behaviour; P6 fixes it -- a name given twice runs twice.
+# §6 R5 (fixed): a test named twice -- in any of its spellings -- is
+# refused, by its CTest name; it ran (and was prepped) twice.
 ri -- --list --only=test-tra-qemu,test-tra-qemu.sh
-expect "§6 R5: --only keeps a duplicate (--list)" 0 "integration.test-tra-qemu
-integration.test-tra-qemu" ""
-ri -- --print-ctest --logdir "$L" --only=test-tra-qemu,test-tra-qemu
-expect "§6 R5: --only keeps a duplicate (prepped and selected twice)" 0 \
-    "ctest-env: AXL_IT_LOGDIR=$L
-ctest-env: AXL_IT_TIMEOUT=900
-ctest-env: AXL_IT_POOL=auto
-ctest-env: AXL_IT_DIR=$S
-ctest-prep-tests: $S/test-tra-qemu.sh
-ctest-prep-tests: $S/test-tra-qemu.sh
-ctest-test: integration.test-tra-qemu
-ctest-test: integration.test-tra-qemu
-$(ctline "$L")" ""
+expect "§6 R5: --only naming a test twice (two spellings) is refused" 2 "" \
+    "run-integration: --only names the same test more than once:
+                 integration.test-tra-qemu"
+ri -- --print-ctest --logdir "$L" --only=test-trb-qemu,test-tra-qemu,test-trb-qemu,test-tra-qemu
+expect "§6 R5: every duplicate named, once each, in the order given" 2 "" \
+    "run-integration: --only names the same test more than once:
+                 integration.test-trb-qemu
+                 integration.test-tra-qemu"
 
 # The environment, in its order, with every seam set: a relative cache, a
 # relative QEMU temp base (both made absolute), a stub project, RUN_NO_BUILD
@@ -634,14 +663,14 @@ expect "--ci --for: none runnable, the mode note inside the arch, the excluded t
                  or name a real test with --only."
 # A covering .py (a pytest file) is matched by the BASH test naming rule
 # (integration.test_x.py), so it reads as "not a test": a latent quirk, pinned.
-mkwg 0 "jobs=" "cover=test/integration/py/tools/test_x.py" "ctest=X64:integration.test-tra-qemu" \
+mkwg 0 "jobs=" "cover=test/tools/test_x.py" "ctest=X64:integration.test-tra-qemu" \
     "ctest=X64:integration.test-trl-qemu"
 ri "$WG" -- --ci --for=x.c --list
 expect "--ci --for: the DROPPED line's mode note; a covering .py counts as not a test" 0 \
     "for: 1 path(s) -> 1 covering test(s), derived by wg.sh --porcelain:
     integration.test-tra-qemu
 for: 2 covering file(s) DROPPED -- not a test this run has: a lib/ helper, a *-selftest.sh (scripts/run-selftests.sh runs those), or a test this tree or run excludes$CI_NOTE:
-    test/integration/py/tools/test_x.py
+    test/tools/test_x.py
     integration.test-trl-qemu
 integration.test-tra-qemu" ""
 # The paths are handed on as typed -- not made absolute, an empty middle one
@@ -712,7 +741,7 @@ integration.test-trb-qemu" ""
 # A pytest root of its own (as test-runner-selftest.sh builds one).
 PY="$W/pyst"; mkdir -p "$PY"
 printf '[pytest]\nstrict = true\n' > "$PY/pytest.ini"
-printf 'import sys\nsys.path[:0] = ["%s/py", "%s/../pool", "%s/lib"]\npytest_plugins = ("axltest.plugin",)\n' \
+printf 'import sys\nsys.path[:0] = ["%s/..", "%s/../pool", "%s/lib"]\npytest_plugins = ("axltest.plugin",)\n' \
     "$HERE" "$HERE" "$HERE" > "$PY/conftest.py"
 printf 'import pytest\npytestmark = pytest.mark.module("tools")\ndef test_a(): pass\n' > "$PY/test_p.py"
 printf '1:pytest.test_p.py::test_a\n2:integration.test-trb-qemu\n' > "$LTF"
@@ -795,7 +824,7 @@ same "an UNJUDGED test with ctest exit 8: exit 1, and no 'although every test pa
 ri "${RUNENV[@]}" CHAR_CTEST=noreport -- -j2 --no-cache --logdir "$L" "${ONLY2[@]}"
 expect "ctest left no report: the report's error, the runner's line, the last 12 lines indented 4; exit 1" 1 \
     "$(ctline "$L" 2)" \
-    "ctest-report: cannot read $L/ctest-junit.xml: [Errno 2] No such file or directory: '$L/ctest-junit.xml'
+    "ctest-report: cannot read $L/ctest-junit.xml: No such file or directory
 run-integration: ctest left no report it could read (ctest exit 5) -- see $L/_ctest.txt
     ctest line 3
     ctest line 4

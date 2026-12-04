@@ -482,6 +482,11 @@ if(NOT _stub_env)
         # ...nor the suite's FORCED -delay 0 launcher: the unit runs boot as
         # test-axl.sh's one-boot run (verify.sh's arch jobs) boots them.
         list(FILTER _unit_env EXCLUDE REGEX "^AXL_SHELL_LAUNCHER=")
+        # ...and a caller's exported TEST_LOOP_JUDGE_TIMING cannot reach them:
+        # CTest's ENVIRONMENT adds to the caller's, so it is set EMPTY here.
+        # Only the quiet slot judges AxlTestLoop's timing bounds; it sets the
+        # variable itself (scripts/qloop-verdict.sh), after this.
+        list(APPEND _unit_env "TEST_LOOP_JUDGE_TIMING=")
         if("@AXL_IT_ARCH@" STREQUAL "X64")
             set(_write 1)
         else()
@@ -761,6 +766,10 @@ if(NOT _stub_env)
             --manifest "${_src}/scripts/uefi-manifest.json5"
             --extra-header "${_src}/include/uefi/axl-uefi-extra.h")
         _axl_gate(check-tautology lint "${_src}/scripts/check-tautology.sh")
+        # The tests laid out module first (port design §17); the snapshot of
+        # test/integration/ is named so an edit to it routes this gate.
+        _axl_gate(check-test-layout lint "${_py}" "${_src}/scripts/check-test-layout.py"
+            --frozen "${_src}/scripts/check-test-layout.frozen")
         _axl_gate(check-version lint "${_src}/scripts/check-version.sh")
         _axl_gate(check-fuzz-link lint "${_src}/scripts/check-fuzz-link.sh")
     endif()
@@ -1055,7 +1064,7 @@ if(_unit_apps AND NOT DEFINED _units_pooled)
 endif()
 
 # ---------------------------------------------------------------------------
-# The integration tests written in Python (test/integration/py, axltest):
+# The integration tests written in Python (under test/, axltest):
 # registered by cmake/AxlPytest.cmake from what was resolved above -- the
 # pool (_pool_mode, _sock, _pool_said), the test limit, the log directories,
 # AXL_IT_COSTED. A stub run (AXL_IT_DIR) registers only its stubs -- and the

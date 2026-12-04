@@ -65,9 +65,9 @@ r_code()    {   # the client library's --socket default, as `code` names it
     (cd "$POOL_DIR" && python3 -m poolclient code 2>&1) | sed -n 's/^poolclient code: no pool service on \(.*\): \[Errno 2\].*/\1/p'
 }
 r_axltest() {   # axltest's pool_socket with no --axl-pool and no CTest pool
-    (cd "$PROJECT_DIR/test/integration/py" && python3 -c '
+    (cd "$PROJECT_DIR/test" && python3 -c '
 import sys
-sys.path[:0] = ["../../pool", "../lib", "."]
+sys.path[:0] = ["pool", "integration/lib", "."]
 from axltest.plugin import pool_socket
 class Config:
     def getoption(self, name: str) -> None:

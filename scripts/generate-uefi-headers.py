@@ -847,12 +847,29 @@ def clean_guid_value(val: str) -> str | None:
     if m:
         val = f"{m.group(1)}, {{{m.group(2)},{m.group(3)}" + val[m.end():]
 
+    # Flat: all eleven parts in one pair of braces, the inner pair dropped
+    # (UEFI 2.11 37.7.1, EFI_MEMORY_ATTRIBUTE_PROTOCOL_GUID). Only exactly
+    # eleven hex parts are rebuilt; anything else stays refused below.
+    if val.count("{") == 1 and val.count("}") == 1:
+        parts = val.strip().strip("{}").replace(",", " ").split()
+        if len(parts) == 11 and all(re.match(r"^0x[0-9A-Fa-f]+$", p) for p in parts):
+            val = (f"{{{parts[0]}, {parts[1]}, {parts[2]}, "
+                   f"{{{', '.join(parts[3:])}}}}}")
+
     if val.count("{") != 2 or val.count("}") != 2:
         return None
     inner = val.replace("{", "").replace("}", "").replace(",", " ")
-    for token in inner.split():
+    tokens = inner.split()
+    for token in tokens:
         if not re.match(r"^0x[0-9A-Fa-f]+$", token):
             return None
+    # Each part must fit its field (UINT32, UINT16, UINT16, then 8 x UINT8):
+    # a typo that merges two bytes into one token is refused, not truncated.
+    widths = [0xFFFFFFFF, 0xFFFF, 0xFFFF] + [0xFF] * 8
+    if len(tokens) != len(widths):
+        return None
+    if any(int(t, 16) > w for t, w in zip(tokens, widths)):
+        return None
     return val
 
 
@@ -924,7 +941,12 @@ def extract_guids(blocks: list[str]) -> list[tuple[str, str]]:
     for block in blocks:
         text = clean_text(block)
         for m in re.finditer(
-                r"#define\s+(\w+_GUID)\s*\\?\s*(\{.+?\}\s*[}\)])",
+                # Nested ({a, b, c, {d...}}, closed with `}` or a `)` the spec
+                # used, a line-continuation `\` allowed before it) when a `{`
+                # comes before the first `}`; else flat -- one pair (or a `)`
+                # closer), which clean_guid_value rebuilds or refuses.
+                r"#define\s+(\w+_GUID)\s*\\?\s*"
+                r"(\{[^{}]*\{.+?\}\s*\\?\s*[}\)]|\{[^{}()]*[})])",
                 text, re.DOTALL):
             gname = m.group(1)
             if gname in seen:

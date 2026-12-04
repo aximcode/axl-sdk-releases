@@ -141,11 +141,11 @@ want "a tree with no registry is exit 2, named -- never an empty map" "$out rc=$
 
 # --- the real tree -----------------------------------------------------------
 TREE="$PROJECT_DIR/build/x64-debug"
-real=$(python3 "$TI" --tree "$TREE" --arch X64 test-console-mirror-https-qemu.sh test-sshd-qemu.sh test-pkg-outage-verdict.sh 2>&1); rc=$?
+real=$(python3 "$TI" --tree "$TREE" --arch X64 test-console-mirror-https-qemu.sh test-sshd-remote-exit-qemu.sh test-pkg-outage-verdict.sh 2>&1); rc=$?
 want "real tree: a test_add_efi with no builds= maps to its image" \
     "$(grep -c "^test-console-mirror-https-qemu.sh	AxlTestNet.efi$" <<< "$real") rc=$rc" "1 rc=0"
 want "real tree: builds=sshd maps to the sshd image" \
-    "$(grep -c "^test-sshd-qemu.sh	tools/sshd.efi$" <<< "$real")" "1"
+    "$(grep -c "^test-sshd-remote-exit-qemu.sh	tools/sshd.efi$" <<< "$real")" "1"
 want "real tree: a host-only test is checked and stages nothing" \
     "$(grep "^test-pkg-outage-verdict.sh	" <<< "$real")" "test-pkg-outage-verdict.sh	-"
 out=$(python3 "$TI" --tree "$TREE" --arch X64 test-no-such-qemu.sh 2>&1); rc=$?

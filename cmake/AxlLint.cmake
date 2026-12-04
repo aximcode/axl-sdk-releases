@@ -151,15 +151,17 @@ set_property(SOURCE ${_skip} TARGET_DIRECTORY axl PROPERTY SKIP_LINTING ON)
 
 # COVERAGE, checked here so the lint preset cannot even configure with a file
 # it would not lint: every .c lint.sh linted (src/ minus the exclusions,
-# test/unit/, tools/, test/integration/), every host tool's C under scripts/,
+# the unit tests under test/, tools/, test/integration/), every host tool's C under scripts/,
 # and every C++ TU under src/ must be a source of a target (or host tool)
 # above. So a new scripts/*.c that is not a host tool's fails this configure. A file in no such target is never analysed and
 # would report clean.
 file(GLOB_RECURSE _want RELATIVE ${CMAKE_SOURCE_DIR} CONFIGURE_DEPENDS
      ${CMAKE_SOURCE_DIR}/src/*.c ${CMAKE_SOURCE_DIR}/src/*.cpp
-     ${CMAKE_SOURCE_DIR}/test/unit/*.c ${CMAKE_SOURCE_DIR}/tools/*.c
-     ${CMAKE_SOURCE_DIR}/test/integration/*.c ${CMAKE_SOURCE_DIR}/scripts/*.c)
+     ${CMAKE_SOURCE_DIR}/test/*.c ${CMAKE_SOURCE_DIR}/tools/*.c
+     ${CMAKE_SOURCE_DIR}/scripts/*.c)
 list(FILTER _want EXCLUDE REGEX "^src/backend/")
+# test/fuzz is its own host build (the fuzz preset), not the firmware's.
+list(FILTER _want EXCLUDE REGEX "^test/fuzz/")
 list(REMOVE_ITEM _want src/net/axl-mbedtls-platform.c)
 set(_have "")
 foreach(_t IN LISTS AXL_LINT_SRC_TARGETS AXL_LINT_BUGPRONE_TARGETS AXL_LINT_CXX_TARGETS)

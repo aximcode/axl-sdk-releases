@@ -59,7 +59,8 @@ axl_objects(BUGPRONE
     sysinfo.c
     tar.c
     timetest.c
-    tr.c)
+    tr.c
+    which.c)
 
 # The shipped tools, in TOOL_NAMES order (scripts/axl-lists.conf) -- the order
 # axl.efi links its applets in, so it is part of that image.

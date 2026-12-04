@@ -155,6 +155,21 @@ test_meta_get() {
     esac
 }
 
+# test_meta_has_header <script> -- 0 when the script's HEADER block (the
+# block test_meta_get reads) holds a `# test-meta:` line. A heredoc's line
+# further down is a fixture's, not this test's (§6 S3 of
+# docs/AXL-Test-Runner-Port-Design.md): a whole-file grep passed a test
+# with no header, every field then read as its default.
+test_meta_has_header() {
+    local l
+    [[ -f "$1" && -r "$1" ]] || return 1
+    while IFS= read -r l || [[ -n "$l" ]]; do
+        [[ "$l" =~ ^[[:space:]]*($|#) ]] || return 1
+        [[ "$l" == "# test-meta:"* ]] && return 0
+    done < "$1"
+    return 1
+}
+
 # test_meta_pool_class <script> -- the pool class the test runs on, or
 # nothing: no guest= at all, or `guest=none` (the test boots its own guest on
 # purpose). Every consumer that leases, labels or registers by class asks
@@ -392,17 +407,16 @@ test_meta_builds() {
 # transitively, one path per line.
 #
 # What a test sources, it builds: three ssh tests reach their fixture
-# only through lib/ssh-hostile-lib.sh, and four console-device tests only
-# through lib/console-device-lib.sh. SOURCES -- a `source` or `.` line,
+# only through lib/ssh-hostile-lib.sh. SOURCES -- a `source` or `.` line,
 # not a comment -- and nothing else: a lib a test only names, or runs as
 # the subject under test (test-ctest-integration.sh runs
 # lib/suite-prep.sh), builds nothing on its behalf, and reading its make
 # lines demanded builds= the test never performs.
 #
 # TRANSITIVELY: a lib a sourced lib sources builds for the test too. The
-# split ssh idle suites are one-line wrappers over lib/ssh-idle-cases.sh,
-# which reaches the fixture through lib/ssh-hostile-lib.sh; read one level
-# deep, their builds= read as stale. Each file is read once, so a lib
+# split ssh idle-hostile suites are one-line wrappers over
+# lib/ssh-idle-hostile-cases.sh, which reaches the fixture through
+# lib/ssh-hostile-lib.sh; read one level deep, their builds= read as stale. Each file is read once, so a lib
 # that sources itself, or two that source each other, still ends.
 test_sourced_files() {
     local script="$1" d dir files=() f i=0 lf
@@ -942,7 +956,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--lint" ]]; then
         case "$_b" in
             test-axl.sh|test-all.sh|test-*-selftest.sh) continue ;;
         esac
-        grep -q '^# test-meta:' "$_f" || { echo "missing test-meta: $_f"; _miss=1; }
+        test_meta_has_header "$_f" || { echo "missing test-meta: $_f"; _miss=1; }
         _cbad=$(test_meta_cpu_bad "$_f")
         [[ -z "$_cbad" ]] || {
             echo "$_b: cpu=$_cbad is not a whole number from 1 to $TEST_META_CPU_MAX"
@@ -1048,8 +1062,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--lint" ]]; then
             # A GENERATED script counts when the test REACHES test_use_nsh_text:
             # called at the top level of the test or of a lib/*.sh it sources
             # (transitively), or inside a function of one that the test or its
-            # libs call -- lib/ssh-hostile-lib.sh's hostile_boot, for the twenty
-            # tests that reach it, some through lib/ssh-idle-cases.sh. Merely
+            # libs call -- lib/ssh-hostile-lib.sh's hostile_boot, for the
+            # tests that reach it, some through lib/ssh-idle-hostile-cases.sh. Merely
             # sourcing that lib for its helpers does not count.
             if grep -qE '^[[:space:]]*test_use_nsh([[:space:]]|$)' "$_f"; then
                 [[ -f "${_f%.sh}.nsh" ]] \
@@ -1057,8 +1071,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--lint" ]]; then
             elif _discover_reaches_nsh_text "${_srcs[@]}"; then
                 :
             elif ! grep -qE '^[^#]*(scripts/run-qemu\.sh|\$\{?RUN_QEMU)' "${_srcs[@]}"; then
-                # The test or a lib/*.sh it sources (console-device-lib.sh's
-                # run_scenario) runs run-qemu.sh.
+                # The test or a lib/*.sh it sources runs run-qemu.sh.
                 echo "$_b: guest=$_g but runs no guest the pool can take (no test_use_nsh, no call reaching test_use_nsh_text, no scripts/run-qemu.sh call)"
                 _miss=1
             fi

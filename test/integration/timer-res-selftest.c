@@ -17,7 +17,7 @@
  *   relax-hold <us>        hold, with axl_timer_resolution_relax
  *   relax-child <us> <self> child, with the parent's request a relax
  *
- * Driven by test/integration/test-timer-resolution-qemu.sh. UEFI is used
+ * Driven by test/util/test_time.py. UEFI is used
  * directly for what no AXL API does on purpose: leaving through gBS->Exit,
  * and changing the tick without AXL (AXL_ALLOW_UEFI, as every test in this
  * tree builds with).

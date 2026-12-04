@@ -5,7 +5,7 @@
 #     scripts/axltest select gates|affected ...
 #     scripts/axltest report MODE ...
 #
-# The code is the axltest package's runner (test/integration/py/axltest/
+# The code is the axltest package's runner (test/axltest/
 # runner; its __main__.py is the dispatcher, and each subcommand's module
 # docstring is its contract). test/integration/run-integration.sh is
 # `axltest test --kind integration,pytest`.
@@ -34,4 +34,4 @@ fi
 AXL_RUNNER_ARGV0=$0
 export AXL_RUNNER_PYTHONCOERCECLOCALE AXL_RUNNER_ARGV0
 PYTHONCOERCECLOCALE=0 exec python3 -X utf8 \
-    "$(dirname "$(readlink -f "$0")")/../test/integration/py/axltest/runner/__main__.py" "$@"
+    "$(dirname "$(readlink -f "$0")")/../test/axltest/runner/__main__.py" "$@"

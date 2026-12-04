@@ -1,6 +1,0 @@
-{
-  "include": ["."],
-  "extraPaths": ["../../pool", "../lib"],
-  "typeCheckingMode": "strict",
-  "pythonVersion": "3.12"
-}

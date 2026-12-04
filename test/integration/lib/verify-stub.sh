@@ -13,7 +13,8 @@
 #
 #   vs_make_stub DIR
 #       Build a stub checkout at DIR (any path, spaces and quotes included):
-#       verify.sh and the scripts it sources, copied from the tree; and stubs
+#       verify.sh and the scripts it sources, copied from the tree, and
+#       scripts/axltest (verify.sh's body since the port) linked; and stubs
 #       for everything verify calls out to:
 #         bin/ctest      --show-only prints <tree>/stub-listing.json (fails
 #                        with ctl/list-fail-<tree>); -N -V prints a tmp-setup
@@ -24,7 +25,9 @@
 #                        fails with ctl/cmake.rc or "configures" the tree
 #         bin/python3    scripts/ctest-report.py: records its argv (one per
 #                        line, ctl/report.argv), prints one line, exits
-#                        ctl/report.rc (default 0); anything else: the real one
+#                        ctl/report.rc (default 0) -- with ctl/report.sleep N,
+#                        N s later, its pid in ctl/report.pid; anything else:
+#                        the real one
 #         bin/nproc      prints ctl/nproc (default 8); "fail": exits 1, silent
 #         bin/selector   the AXL_AFFECTED_TESTS seam: prints ctl/sel-<ARCH>.out,
 #                        exits ctl/sel.rc; each call's argv in ctl/sel.calls,
@@ -43,10 +46,20 @@
 #                           argv names BASE; its pid in ctl/<RUN>.guestpid
 #         <RUN>.setup-ran   its JUnit (always written) says integration.tmp-setup
 #                           ran; without it, status="notrun"
+#         <RUN>.junit TXT   its whole JUnit file, instead
 #         <RUN>.verdict TXT write the quiet slot's verdict file (qloop-logs/)
 #         <RUN>.rmout       delete the run's own <RUN>-ctest.txt
 #         <RUN>.rename      exec itself as alt/notctest (comm is not "ctest")
 #         <RUN>.noterm      ignore SIGTERM (a ctest that will not go quietly)
+#         <RUN>.files N     write N files into its log directory (a slow removal)
+#         <RUN>.rmlogs      remove verify's whole log directory under it
+#         <RUN>.handover    once its sleep ends, hand the tree to "another run":
+#                           a detached sleep's pid in the owner record (and in
+#                           ctl/<RUN>.handoverpid)
+#       A tree listing (-N) records its SigBlk in ctl/sigblk-N-<tree>; the
+#       report its own in ctl/report.sigblk, and ctl/report.selfkill SIG kills
+#       it by SIG after its table, ctl/report.killparent "SIG DELAY" signals
+#       its parent (verify) DELAY s after it exits.
 #
 #   vs_run DIR TMP OUT ARGS...
 #       Run DIR's verify.sh with TMPDIR=TMP, stdout to OUT.out, stderr to
@@ -74,6 +87,10 @@ vs_make_stub() {
        "$_VS_SRC/scripts/ci-cmake.sh" "$_VS_SRC/scripts/sdk-prefix.sh" "$d/scripts/" || return 1
     cp "$_VS_SRC/test/integration/lib/ctest-session.sh" \
        "$_VS_SRC/test/integration/lib/sdk-stage.sh" "$d/test/integration/lib/" || return 1
+    # verify.sh is a shim over `scripts/axltest verify` (the runner port, P5):
+    # the command LINKED, so the body is the tree's (a sabotage of it reaches
+    # the stub) and the checkout it works in is the stub, a mirror of links.
+    ln -s "$_VS_SRC/scripts/axltest" "$d/scripts/axltest" || return 1
     echo "/* stub */" > "$d/include/axl/axl.h"
     # Older than every registration below: the trees read as current.
     : > "$d/cmake/AxlIntegrationTests.cmake.in"
@@ -108,6 +125,7 @@ if (( show )); then
     exit 0
 fi
 if (( nmode )); then
+    grep '^SigBlk:' "/proc/$$/status" > "$ctl/sigblk-N-$tn"
     if [[ -f "$ctl/base-$tn" ]]; then
         fx=""; [[ -f "$ctl/foreign-$tn" ]] && fx=' "--foreign"'
         printf '399: Test command: /usr/bin/bash "%s" "setup" "%s" "%s"%s\n' \
@@ -121,6 +139,11 @@ if [[ -f "$ctl/$run.rename" && "$(cat /proc/$$/comm)" == ctest ]]; then
     exec "$root/alt/notctest" "$@"
 fi
 rec="$ctl/$run.rec"
+# TERM ignored BEFORE the record is written: a test that waits for the
+# record's pid= and then TERMs the run (the grace case) must not reach this
+# process before it ignores TERM -- under load it did, and the "will not go
+# quietly" ctest died at once.
+[[ -f "$ctl/$run.noterm" ]] && trap '' TERM
 {
     echo "start=$(date +%s.%N)"
     echo "pid=$$"
@@ -135,7 +158,6 @@ rec="$ctl/$run.rec"
     # The run settings it was handed, by name (what was scrubbed is absent).
     printf 'axlenv=%s\n' "$(compgen -e | grep -E '^(AXL_(IT|PREP|ONE|UNIT)_|AXL_TEST_CACHE$|TEST_)' | sort | paste -sd' ')"
 } > "$rec"
-[[ -f "$ctl/$run.noterm" ]] && trap '' TERM
 [[ -f "$ctl/$run.own" ]] && echo "$$" > "$td/integration-logs/.run-owner"
 if [[ -f "$ctl/$run.guest" ]]; then
     setsid "$root/alt/qemu-system-x86_64" -c 'sleep 60; :' qemu "$(cat "$ctl/$run.guest")/disk.img" \
@@ -145,6 +167,7 @@ fi
 if [[ -n "$junit" ]]; then   # a JUnit always; its tmp-setup ran only when told
     st=notrun; [[ -f "$ctl/$run.setup-ran" ]] && st=run
     printf '<testsuite><testcase name="integration.tmp-setup" status="%s"/></testsuite>\n' "$st" > "$junit"
+    [[ -f "$ctl/$run.junit" ]] && cat "$ctl/$run.junit" > "$junit"
 fi
 if [[ -f "$ctl/$run.verdict" ]]; then
     mkdir -p "$td/qloop-logs"
@@ -153,10 +176,20 @@ fi
 echo "stub ctest output for $run"
 echo "  the second line of $run's output"
 [[ -f "$ctl/$run.rmout" ]] && rm -f "$(dirname "$sel")/$run-ctest.txt"
+if [[ -f "$ctl/$run.files" ]]; then   # N files in its log directory
+    mkdir -p "$AXL_IT_LOGDIR/many"
+    (cd "$AXL_IT_LOGDIR/many" && seq 1 "$(cat "$ctl/$run.files")" | xargs touch)
+fi
+[[ -f "$ctl/$run.rmlogs" ]] && rm -rf "$(dirname "$sel")"
 if [[ -f "$ctl/$run.sleep" ]]; then
     sleep "$(cat "$ctl/$run.sleep")" &
     # A TERM that is ignored must not end the wait either: wait again.
     while ! wait "$!"; do kill -0 "$!" 2>/dev/null || break; done
+fi
+if [[ -f "$ctl/$run.handover" ]]; then   # another run claims the tree now
+    setsid sleep 60 > /dev/null 2>&1 < /dev/null &
+    echo "$!" > "$ctl/$run.handoverpid"
+    echo "$!" > "$td/integration-logs/.run-owner"
 fi
 echo "end=$(date +%s.%N)" >> "$rec"
 exit "$(cat "$ctl/$run.rc" 2>/dev/null || echo 0)"
@@ -190,7 +223,17 @@ if [[ "\${1:-}" == */scripts/ctest-report.py ]]; then
     root="\$(cd "\$(dirname "\$0")/.." && pwd)"
     shift
     printf '%s\n' "\$@" > "\$root/ctl/report.argv"
+    grep '^SigBlk:' "/proc/\$\$/status" > "\$root/ctl/report.sigblk"
+    if [[ -f "\$root/ctl/report.sleep" ]]; then
+        echo "\$\$" > "\$root/ctl/report.pid"
+        sleep "\$(cat "\$root/ctl/report.sleep")"
+    fi
     echo "stub report: the table"
+    if [[ -f "\$root/ctl/report.killparent" ]]; then
+        read -r ksig kdelay < "\$root/ctl/report.killparent"
+        ( sleep "\$kdelay"; kill -"\$ksig" "\$PPID" ) > /dev/null 2>&1 < /dev/null &
+    fi
+    [[ -f "\$root/ctl/report.selfkill" ]] && kill -"\$(cat "\$root/ctl/report.selfkill")" "\$\$"
     exit "\$(cat "\$root/ctl/report.rc" 2>/dev/null || echo 0)"
 fi
 exec "$py" "\$@"

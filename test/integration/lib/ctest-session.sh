@@ -298,7 +298,9 @@ cts_tree_current() {
 cts_tree_busy() {
     local o
     o=$(cat "$1" 2>/dev/null) || return 1
-    [[ "$o" =~ ^[0-9]+$ ]] && kill -0 "$o" 2>/dev/null || return 1
+    # 0 is no owner: `kill -0 0` signals this shell's own process group, so
+    # it read as live and the tree as busy forever (design §5 trap 13).
+    [[ "$o" =~ ^[0-9]+$ && "$o" =~ [1-9] ]] && kill -0 "$o" 2>/dev/null || return 1
     printf '%s' "$o"
 }
 

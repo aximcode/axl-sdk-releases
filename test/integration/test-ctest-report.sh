@@ -422,6 +422,26 @@ cross-arch: both 5  OK (--apps subset only: AxlTestB -- NOT the full suite)
 apps: PARTIAL -- x64/aa64 ran ONLY AxlTestB, not all 2 unit binaries. The total ratchet and the wall-clock budget were NOT applied, and no baseline was written; each row says what the per-binary floors (.last-pass-counts) judged.
 ALL GREEN (partial run -- NOT RUN: lint gates imggates qloop docs; the unit binaries other than AxlTestB; the total ratchet and the wall-clock budget (no baseline written))
 rc=0"
+# --affected, per arch (§6 V3, the review's I1): each arch ran its OWN
+# selector's binaries -- x64 A and B, aa64 B -- so each row is judged by its
+# own list, the cross-arch compare is over the binaries both ran, and the
+# PARTIAL line names each arch's. Handed the union alone, the aa64 row
+# failed "not registered: AxlTestA" and the compare was a MISMATCH.
+out=$(vr --jobs x64,aa64 --apps AxlTestA,AxlTestB --apps-x64 AxlTestA,AxlTestB --apps-aa64 AxlTestB \
+      --x64 "$FX/verify-x64-apps-ab.xml" --aa64 "$FX/verify-aa64-apps.xml")
+check "--apps per arch: each row by its own list, compared over the binaries both ran" "$out" \
+"JOB      RC     TIME DETAIL
+x64      0        0s 2 of 2 --apps unit binaries passed (no per-binary floor judged them; the total ratchet and the wall-clock budget do not judge a subset)
+aa64     0        0s 1 of 1 --apps unit binaries passed (1 of 1 binaries run held their own floors; the total ratchet and the wall-clock budget do not judge a subset)
+cross-arch: both 5  OK (--apps subset only: AxlTestB, which both arches ran -- NOT the full suite)
+apps: PARTIAL -- x64 ran ONLY AxlTestA,AxlTestB and aa64 ONLY AxlTestB, not all 2 unit binaries. The total ratchet and the wall-clock budget were NOT applied, and no baseline was written; each row says what the per-binary floors (.last-pass-counts) judged.
+ALL GREEN (partial run -- NOT RUN: lint gates imggates qloop docs; the unit binaries other than x64's AxlTestA,AxlTestB and aa64's AxlTestB; the total ratchet and the wall-clock budget (no baseline written))
+rc=0"
+out=$(vr --jobs x64,aa64 --apps AxlTestA,AxlTestB --apps-x64 AxlTestA --apps-aa64 AxlTestB \
+      --x64 "$FX/verify-x64-apps-ab.xml" --aa64 "$FX/verify-aa64-apps.xml" | grep -E '^(cross-arch|rc=)')
+check "--apps per arch with no binary in common: not compared, not a MISMATCH" "$out" \
+"cross-arch: not compared (the arches ran no unit binary in common)
+rc=0"
 out=$(vr --jobs x64,aa64 --apps AxlTestB --x64 "$FX/verify-x64-apps-belowfloor.xml" --aa64 "$FX/verify-aa64-apps.xml" | grep -E '^(x64 |rc=)')
 check "--apps with a binary below its own floor: the row fails and quotes the floor" "$out" \
 "x64      1        0s FAILED: unit.ratchet -- FAIL: unit-ratchet: AxlTestB: 5 < floor 6

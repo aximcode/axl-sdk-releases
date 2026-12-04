@@ -101,7 +101,7 @@ main(void)
     /* THE HEAP MUST GROW PAST ONE sbrk CHUNK. Nothing above this point ever
      * asked for more than 4 KiB, so the whole multi-chunk path was untested
      * while the design doc claimed it was "exercised deliberately by the
-     * multi-chunk assertion in test-libc-alloc-qemu.sh". There was no such
+     * multi-chunk assertion in py/cxxrt/test_libc.py". There was no such
      * assertion, and the path was broken: sbrk's chunks come from
      * axl_alloc_pages, which UEFI satisfies DOWNWARD from high memory, so
      * each new chunk landed BELOW the previous one. A break that moves

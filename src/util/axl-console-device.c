@@ -1793,8 +1793,8 @@ axl_console_device_uninstall(AxlConsoleDevice *d)
           RELEASE). Dropping ourselves first means GraphicsConsole is re-added into
           an aggregate that contains only firmware consoles, so a common mode exists.
           (fbcon at 160x50 tripped this on self-restore; the 80x25 restore smokes did
-          not, since 80x25 IS the fallback. Guards: test-console-device-qemu.sh
-          Scenarios 5b wide-restore + 5c cycle, both non-80x25.)
+          not, since 80x25 IS the fallback. Guards: test_console_device.py's
+          rows wide_restore and cycle, both non-80x25.)
 
        2. UAF guard (the original reason). ConSplitter opened our SimpleTextOut /
           SimpleTextInputEx BY_DRIVER and holds raw pointers to them in its fan-out

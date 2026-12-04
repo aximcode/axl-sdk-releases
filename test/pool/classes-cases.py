@@ -65,7 +65,7 @@ def main() -> int:
             t.machine_args("a", "X64"), ("mem-path=/trees/b/d/x.bin,size=1", "/trees/b/y"))
     c.check("...and the repo's spd_eeprom names the canned DDR4 blob in this tree",
             [a for a in repo.machine_args("spd_eeprom", "X64") if "mem-path=" in a],
-            [f"memory-backend-file,id=spd_50,mem-path={here}/test/data/spd-ddr4-micron-8gb.bin,"
+            [f"memory-backend-file,id=spd_50,mem-path={here}/test/spd/fixtures/spd-ddr4-micron-8gb.bin,"
              "size=4096,share=off,readonly=on"])
     s: ClassSet = loads('''
 [defaults]

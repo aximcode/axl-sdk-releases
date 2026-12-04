@@ -2,7 +2,8 @@
 /* Copyright 2026 AximCode */
 /* 9p-server-selftest.c -- the guest half of the Axl9pServer live-socket
  * harness. Seeds a small tree, exports it with axl_9p_server_new, listens on
- * a TCP port QEMU forwards to the host, and pumps the loop until a deadline.
+ * a TCP port QEMU forwards to the host, and pumps the loop until it is
+ * asked to quit, or a deadline.
  * test-9p-server-qemu.sh drives it from the host with p9-client.py; THAT
  * client's assertions are the test. Nothing here asserts anything about the
  * server's behaviour -- a guest that graded its own wire protocol would prove
@@ -38,13 +39,14 @@
  * Output contract (exact lines the harness greps for):
  *   SERVER: ROOT=<path> backing=<ramdisk|fs0>   -- export root + which backing
  *   SERVER: LISTENING port=<n> ro=<n>           -- accepting clients on both
- *   SERVER: REAPING                             -- deadline hit, freeing
+ *   SERVER: QUIT                                -- the QUIT file was seen
+ *   SERVER: REAPING                             -- quit or deadline hit, freeing
  *   SERVER: DONE                                -- axl_9p_server_free returned
  *   SERVER: FAIL <stage>                        -- setup failed; nothing served
  *
  * REAPING/DONE bracket axl_9p_server_free deliberately: the harness holds a
  * SECOND client connection open (with a read view, a write stream and a
- * directory iterator on its fids) across the deadline, so the free reaps a
+ * directory iterator on its fids) across the quit, so the free reaps a
  * LIVE connection rather than an already-drained one. That teardown ordering
  * had never executed before this test existed.
  */
@@ -69,6 +71,28 @@ static bool
 on_deadline(void *data)
 {
     axl_loop_quit((AxlLoop *)data);
+    return AXL_SOURCE_REMOVE;
+}
+
+/* The harness is done: it has created QUIT in the export root (over 9P,
+   `p9-client.py --quit`). The deadline is the bound when it never does. */
+#define QUIT_POLL_MS 250u
+typedef struct {
+    AxlLoop    *loop;
+    const char *path;
+} QuitPoll;
+
+static bool
+on_quit_poll(void *data)
+{
+    const QuitPoll *q = data;
+    AxlFsEntry      entry;
+
+    if (axl_file_info(q->path, &entry) != AXL_OK) {
+        return AXL_SOURCE_CONTINUE;
+    }
+    axl_printf("SERVER: QUIT\n");
+    axl_loop_quit(q->loop);
     return AXL_SOURCE_REMOVE;
 }
 
@@ -215,8 +239,15 @@ main(int argc, char **argv)
        read-only export doubles the number of ways setup can fail, and
        axl_9p_server_free is a documented no-op on NULL, so the single exit
        below is correct however far the chain got. */
+    char        quit_path[sizeof(root) + sizeof("\\QUIT")];
+    QuitPoll    quit  = { loop, quit_path };
     Axl9pServer *srv   = NULL;
     Axl9pServer *ro    = NULL;
+
+    /* A QUIT left on a volume that outlived an earlier run would end this
+       one at once; absent is the usual answer. */
+    axl_snprintf(quit_path, sizeof(quit_path), "%s\\QUIT", root);
+    axl_file_delete(quit_path);
     const char  *stage = NULL;
 
     if (axl_9p_server_new(loop, root, false, &srv) != AXL_OK) {
@@ -229,6 +260,8 @@ main(int argc, char **argv)
         stage = "listen-ro";
     } else if (axl_loop_add_timeout(loop, deadline_ms, on_deadline, loop) == 0) {
         stage = "deadline";
+    } else if (axl_loop_add_timer(loop, QUIT_POLL_MS, on_quit_poll, &quit) == 0) {
+        stage = "quit-poll";
     }
     if (stage != NULL) {
         axl_printf("SERVER: FAIL %s\n", stage);

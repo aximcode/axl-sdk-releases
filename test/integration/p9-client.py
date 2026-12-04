@@ -28,6 +28,8 @@ Usage:
                                             frames, pipelined segments,
                                             hostile offsets, the read-only
                                             gate on <ro-port>).
+    p9-client.py --quit <host> <port>       create QUIT in the export root (the
+                                            guest polls for it and ends)
     p9-client.py --linger <sec> <host> <port>
                                             open a connection, leave a read
                                             view + a write stream + a
@@ -44,6 +46,7 @@ harness's exact-line grep fails and the log says why.
 from __future__ import annotations
 
 import argparse
+import select
 import socket
 import struct
 import sys
@@ -2387,7 +2390,14 @@ def run_linger(host: str, port: int, seconds: float) -> int:
     client.lopen(ffid, O_RDWR)            # AxlFileView + write AxlStream
 
     print("LINGER READY", flush=True)
-    time.sleep(seconds)
+    # Nothing is ever owed to this connection, so a readable socket is its
+    # end (EOF, a reset): exit at once, for the harness's liveness check sees
+    # this process and means the connection.
+    readable, _, _ = select.select([conn.sock], [], [], seconds)
+    if readable:
+        print("LINGER LOST", flush=True)
+        conn.close()
+        return 1
     print("LINGER DONE", flush=True)
     conn.close()
     return 0
@@ -2401,6 +2411,9 @@ def main() -> int:
     parser.add_argument("--linger", type=float, default=0.0,
                         help="hold a connection open for N seconds instead "
                              "of running the assertion suite")
+    parser.add_argument("--quit", action="store_true",
+                        help="create the export root's QUIT file (the guest "
+                             "polls for it and ends its loop), run nothing else")
     parser.add_argument("--ro-port", type=int, default=0,
                         help="port of the guest's READ-ONLY export. Required "
                              "for the ADVERSARIAL suite, all of which is "
@@ -2413,6 +2426,28 @@ def main() -> int:
     port = int(args.port)
     linger = float(args.linger)
     ro_port = int(args.ro_port)
+
+    if args.quit:
+        try:
+            conn = P9Conn(host, port)
+            client = P9Client(conn)
+            client.version()
+            root, _ = client.attach()
+            # Sent, its reply not waited for: the guest may see the file and
+            # reset this connection before its Rlcreate goes out.
+            conn.send(TLCREATE, 1, struct.pack("<I", root) + put_str("QUIT")
+                      + struct.pack("<III", O_RDWR, 0o644, 0))
+            reply = conn.sock.recv(5)         # size[4], then the reply's type
+            conn.close()
+            if len(reply) == 5 and reply[4] == RLERROR:
+                print("CLIENT ERROR quit: the guest refused the Tlcreate", flush=True)
+                return 2
+        except (P9Closed, ConnectionResetError):
+            return 0
+        except (P9Error, P9Protocol, P9Closed, OSError, struct.error) as exc:
+            print(f"CLIENT ERROR quit: {type(exc).__name__}: {exc}", flush=True)
+            return 2
+        return 0
 
     if linger > 0.0:
         try:

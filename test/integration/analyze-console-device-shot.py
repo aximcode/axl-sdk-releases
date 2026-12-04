@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """analyze-console-device-shot.py — the visual discriminator for the
-axl-console-device DEBUG-OVMF smoke (test-console-device-qemu.sh).
+axl-console-device DEBUG-OVMF rows (py/util/test_console_device.py).
 
 Two modes, one per scenario in the smoke:
 
@@ -18,8 +18,8 @@ Two assertions:
 RESTORED (--restored). The restore-variant driver takes over (wiping the frame
 to pure black and rendering NOTHING -- no grid output, no status bars), then
 after a few seconds uninstalls the device, which re-tags + reconnects the
-firmware GraphicsConsole. The test then types `ver` so the restored console has
-something to paint. If the restore worked, GraphicsConsole paints that output and
+firmware GraphicsConsole and prints its RESTORED lines, so the restored console
+has something to paint. If the restore worked, GraphicsConsole paints that output and
 the frame is no longer black; if it FAILED, there is no console to paint it and
 the frame stays black. One assertion:
   RESTORED: the frame has real non-black content -> GraphicsConsole is back and
@@ -255,11 +255,11 @@ def check_wide(img: Image.Image) -> int:
     return 1
 
 
-# INPUT mode geometry: the ver OUTPUT sits below the load-success line (row 0) and
-# the echoed prompt (row 1). If keys never reached the shell (the relay failed) the
-# command never runs and this region stays blank -- so content here is proof the
-# read-loop -> inject -> shell path delivered the keystrokes.
-INPUT_OUT_Y0 = 32    # row 2 (below the load line + the "FS0:\> ver" prompt echo)
+# INPUT mode geometry: the rows ver's output lands in. Content there is not by
+# itself proof the keys arrived -- on a leased guest the load line wraps and the
+# long prompt is in the region too -- so the row also has the typed line write a
+# file (ShotCase.prove_typed).
+INPUT_OUT_Y0 = 32    # row 2
 INPUT_OUT_Y1 = 112   # rows 2..6, covering ver's multi-line output
 
 

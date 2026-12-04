@@ -141,6 +141,15 @@ typedef CONST CHAR16 * (EFIAPI *EFI_SHELL_GET_ALIAS)(
     OUT BOOLEAN       *Volatile OPTIONAL
     );
 
+// Shell 2.2 §2.2.7: the help text of Command (the sections named in the
+// comma-separated Sections, or all of them for NULL) in a callee-allocated
+// *HelpText the caller frees with FreePool. EFI_NOT_FOUND when there is none.
+typedef EFI_STATUS (EFIAPI *EFI_SHELL_GET_HELP_TEXT)(
+    IN  CONST CHAR16  *Command,
+    IN  CONST CHAR16  *Sections OPTIONAL,
+    OUT CHAR16       **HelpText
+    );
+
 typedef EFI_STATUS (EFIAPI *EFI_SHELL_SET_ENV)(
     IN CONST CHAR16  *Name,
     IN CONST CHAR16  *Value,
@@ -285,7 +294,7 @@ struct _EFI_SHELL_PROTOCOL {
     EFI_SHELL_SET_ENV              SetEnv;               // 2.2.4 (USED)
     EFI_SHELL_GET_ALIAS            GetAlias;             // 2.2.5 (USED)
     void                          *SetAlias;             // 2.2.6
-    void                          *GetHelpText;          // 2.2.7
+    EFI_SHELL_GET_HELP_TEXT        GetHelpText;          // 2.2.7 (USED)
     EFI_SHELL_GET_DEVICE_PATH_FROM_MAP GetDevicePathFromMap; // 2.2.8 (USED)
     EFI_SHELL_GET_MAP_FROM_DEVICE_PATH GetMapFromDevicePath; // 2.2.9 (USED)
     EFI_SHELL_GET_DEVICE_PATH_FROM_FILE_PATH GetDevicePathFromFilePath; // 2.2.10 (USED)
@@ -454,15 +463,6 @@ static __attribute__((unused)) EFI_GUID gEfiFileSystemVolumeLabelInfoIdGuid =
     { 0xdb47d7d3, 0xfe81, 0x11d3,
       {0x9a, 0x35, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d} };
 
-static __attribute__((unused)) EFI_GUID gEfiCpuArchProtocolGuid =
-    { 0x26baccb1, 0x6f42, 0x11d4,
-      {0xbc, 0xe7, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81} };
-
-// PI Vol 2 §12.10 (generated/timer-arch.h): the firmware's periodic tick.
-static __attribute__((unused)) EFI_GUID gEfiTimerArchProtocolGuid =
-    { 0x26baccb3, 0x6f42, 0x11d4,
-      {0xbc, 0xe7, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81} };
-
 // Console-device marker GUIDs (EDK2 MdeModulePkg.dec, NOT UEFI/PI spec, so the
 // spec-HTML manifest generator can't emit them — hand-written here). ConSplitter's
 // ConOut/ConIn DriverBinding.Supported binds a controller handle on the presence
@@ -497,19 +497,16 @@ static __attribute__((unused)) EFI_GUID gEfiUgaDrawProtocolGuid =
     { 0x982c298b, 0xf4fa, 0x41cb,
       {0xb8, 0x38, 0x77, 0xaa, 0x68, 0x8f, 0xb8, 0x39} };
 
-// DXE Services Table GUID (PI spec DXE_SERVICES_TABLE_GUID). The spec macro
-// uses a flat 11-field initializer that the generator's GUID auto-extractor
-// (which expects the nested EFI_GUID form) skips, so it is defined by hand
-// here. AxlMemRegion looks this up in the EFI configuration table to reach
-// gDS->GetMemorySpaceMap (the GCD memory-space map).
-static __attribute__((unused)) EFI_GUID gEfiDxeServicesTableGuid =
-    { 0x05ad34ba, 0x6f02, 0x4214,
-      {0x95, 0x2e, 0x4d, 0xa0, 0x39, 0x8e, 0x2b, 0xb9} };
+// DXE Services Table GUID: generated (guids.h, DXE_SERVICES_TABLE_GUID, from
+// the PI spec's flat 11-field initializer). Its name does not start with
+// EFI_, so the generator makes no gEfi alias; this is that alias, under the
+// EDK2 name AxlMemRegion uses to find gDS->GetMemorySpaceMap (the GCD
+// memory-space map) in the EFI configuration table.
+#define gEfiDxeServicesTableGuid  DXE_SERVICES_TABLE_GUID
 
 // Before-ExitBootServices event group (UEFI 2.9, EFI_EVENT_GROUP_BEFORE_EXIT_
 // BOOT_SERVICES). The spec macro name does not end in "_GUID", so the
-// generator's auto-extractor skips it -- same situation as the DXE Services
-// table GUID above. Signalled BEFORE EFI_EVENT_GROUP_EXIT_BOOT_SERVICES, while
+// generator's auto-extractor skips it. Signalled BEFORE EFI_EVENT_GROUP_EXIT_BOOT_SERVICES, while
 // Boot Services are still fully usable, which is what makes it the correct hook
 // for quiescing AP workers: an ExitBootServices-group handler races the
 // firmware's own AP-relocation callback, and losing that race is a hang.
@@ -533,6 +530,20 @@ static __attribute__((unused)) EFI_GUID gEfiShellProtocolGuid =
 static __attribute__((unused)) EFI_GUID gEfiShellParametersProtocolGuid =
     { 0x752f3136, 0x4e16, 0x4fdc,
       {0xa2, 0x2a, 0xe5, 0xf4, 0x68, 0x12, 0xf4, 0xca} };
+
+// Shell 2.2 §2.4: a command a driver adds to the Shell. The Shell's command
+// lookup treats every installed instance as a built-in, matching CommandName
+// case-insensitively (EDK2 UefiShellCommandLib ShellCommandFindDynamicCommand);
+// only CommandName is read here, so the two functions stay untyped.
+typedef struct {
+    CONST CHAR16  *CommandName;
+    void          *Handler;
+    void          *GetHelp;
+} EFI_SHELL_DYNAMIC_COMMAND_PROTOCOL;
+
+static __attribute__((unused)) EFI_GUID gEfiShellDynamicCommandProtocolGuid =
+    { 0x3c7200e9, 0x005f, 0x4ea4,
+      {0x87, 0xde, 0xa3, 0xdf, 0xac, 0x8a, 0x27, 0xc3} };
 
 // The vendor GUID under which the EDK2 Shell mirrors its environment into
 // UEFI variables (ShellPkg.dec gShellVariableGuid; not in the Shell spec). A
@@ -558,6 +569,14 @@ static __attribute__((unused)) EFI_GUID gEfiShellEnvironmentGuid =
 
 static __attribute__((unused)) EFI_GUID gEfiShellInterfaceGuid =
     { 0x47c7b223, 0xc42a, 0x11d2,
+      {0x8e, 0x57, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b} };
+
+// The EFI 1.x shell's aliases are UEFI variables under this vendor GUID
+// (EdkShellPkg shellenv/shelle.h ALIAS_ID; var.c SEnvAddVar), each named
+// for its alias and holding its value as a NUL-terminated CHAR16 string.
+// SHELL_ENVIRONMENT has no GetAlias, so they are read from the variables.
+static __attribute__((unused)) EFI_GUID gEfiShellAliasIdGuid =
+    { 0x47c7b227, 0xc42a, 0x11d2,
       {0x8e, 0x57, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b} };
 
 // EFI 1.x SHELL_ENVIRONMENT protocol — MINIMAL prefix, declared only as far as
@@ -627,13 +646,6 @@ struct _IPMI_PROTOCOL {
 static __attribute__((unused)) EFI_GUID gIpmiProtocolGuid =
     { 0xdbc6381f, 0x5554, 0x4d14,
       {0x8f, 0xfd, 0x76, 0xd7, 0x87, 0xb8, 0xac, 0xbf} };
-
-// EFI_SMBUS_HC_PROTOCOL GUID — appears in the PI spec HTML but the
-// generator doesn't lift it into guids.h (its macro formatting
-// doesn't match the extractor's GUID regex), so mirror it here.
-static __attribute__((unused)) EFI_GUID gEfiSmbusHcProtocolGuid =
-    { 0xe49d33ed, 0x513d, 0x4634,
-      {0xb6, 0x98, 0x6f, 0x55, 0xaa, 0x75, 0x1c, 0x1b} };
 
 // EFI_NETWORK_INTERFACE_IDENTIFIER_PROTOCOL GUIDs — not lifted into
 // guids.h. UEFI driver-model NIC drivers (iPXE, vendor UNDI) install
@@ -1259,8 +1271,8 @@ typedef struct _EFI_BLOCK_IO_PROTOCOL {
 // GetVolumeAttributes (FV attribute bits), GetNextFile + KeySize (file
 // enumeration), and ReadSection (pull a file's section, e.g. the UI name);
 // the remaining service entry points are kept opaque as VOID * — correctly
-// pointer-sized without their funcptr typedefs. The GUID is not in
-// generated/guids.h and is defined locally in axl-fv.c.
+// pointer-sized without their funcptr typedefs. The GUID is generated
+// (guids.h, EFI_FIRMWARE_VOLUME2_PROTOCOL_GUID).
 // ===================================================================
 
 typedef UINT64 EFI_FV_ATTRIBUTES;

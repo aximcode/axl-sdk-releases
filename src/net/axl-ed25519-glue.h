@@ -18,7 +18,7 @@
     whatever ref10 returned.
 
     Internal: not installed, not public API. The two hooks below exist
-    for test/unit/axl-test-ed25519.c, because the shipped configuration
+    for test/net/crypto/axl-test-ed25519.c, because the shipped configuration
     has no way to make the hash fail (the glue #errors on the mbedTLS
     options that would give it one) -- a check that can never fire is
     one nobody can show works.

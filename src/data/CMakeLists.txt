@@ -22,6 +22,7 @@ target_sources(axl PRIVATE
     axl-json-print.c
     axl-xml-writer.c
     axl-xml-parse.c
+    axl-xml-reformat.c
     axl-cache.c
     axl-page-cache.c
     axl-text-buffer.c

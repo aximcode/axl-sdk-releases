@@ -16,6 +16,7 @@
 #include <axl/axl-fs.h>
 #include <axl/axl-debug.h>   /* AXL_DEBUG_ASSERT (axl_setvbuf buf==NULL guard) */
 #include "axl-console-decode.h"   /* raw bytes bound for the console */
+#include "axl-console-transcode.h"   /* UTF-8 text bound for the console */
 #include "axl-stream-internal.h"
 #include "axl-stream-eof.h"
 #include <axl/axl-format.h>
@@ -166,94 +167,6 @@ sink_flush(AxlStream *s)
 // Console backend
 // ---------------------------------------------------------------------------
 
-/* UTF-8 → UCS-2 transcode with inline CRLF expansion. Writes up to
-   dst_cap-1 code units (reserving one slot for the trailing NUL).
-   Returns the number of code units written excluding the NUL.
-   Sets *overflowed = true if input couldn't fully fit (count of
-   code units written hits the cap before input exhausts); the
-   trailing NUL is still placed.
-
-   Above-BMP UTF-8 sequences (4-byte) and invalid bytes are silently
-   skipped — matches axl_utf8_to_ucs2's behavior so existing callers
-   see no change in what reaches the console.
-
-   CRLF state is per-call only: a bare '\n' picks up a preceding '\r'
-   if the immediately-prior emitted UCS-2 unit in this same call is
-   not '\r'. (Callers splitting a logical line across two
-   console_write calls accept that the second call's leading '\n'
-   gets its own '\r' — same as the old console_expand_newlines path.) */
-static size_t
-console_transcode_crlf(
-    const uint8_t  *in,
-    size_t          count,
-    unsigned short *dst,
-    size_t          dst_cap,
-    bool           *overflowed
-    )
-{
-    #define IS_CONT(b) (((b) & 0xC0) == 0x80)
-
-    *overflowed = false;
-    if (dst_cap == 0) {
-        return 0;
-    }
-    const size_t out_cap = dst_cap - 1;  /* reserve NUL slot */
-
-    size_t   i = 0;
-    size_t   j = 0;
-    uint16_t last_cu = 0;
-
-    while (i < count) {
-        uint32_t cp;
-        uint8_t  b = in[i];
-
-        if ((b & 0x80) == 0) {
-            cp = b;
-            i += 1;
-        } else if ((b & 0xE0) == 0xC0 && i + 1 < count && IS_CONT(in[i + 1])) {
-            cp = ((uint32_t)(in[i + 0] & 0x1F) << 6)
-               |  (uint32_t)(in[i + 1] & 0x3F);
-            i += 2;
-        } else if ((b & 0xF0) == 0xE0 && i + 2 < count
-                   && IS_CONT(in[i + 1]) && IS_CONT(in[i + 2])) {
-            cp = ((uint32_t)(in[i + 0] & 0x0F) << 12)
-               | ((uint32_t)(in[i + 1] & 0x3F) << 6)
-               |  (uint32_t)(in[i + 2] & 0x3F);
-            i += 3;
-        } else if ((b & 0xF8) == 0xF0 && i + 3 < count
-                   && IS_CONT(in[i + 1]) && IS_CONT(in[i + 2])
-                   && IS_CONT(in[i + 3])) {
-            /* Above-BMP — UCS-2 can't represent; skip. */
-            i += 4;
-            continue;
-        } else {
-            /* Invalid lead. Skip one byte and rescan. */
-            i += 1;
-            continue;
-        }
-
-        if (cp == '\n' && last_cu != '\r') {
-            if (j >= out_cap) { *overflowed = true; break; }
-            dst[j++] = '\r';
-            /* No `last_cu = '\r'` here — the assignment is unread
-             * (line below immediately sets `last_cu = '\n'`), and
-             * clang-tidy's dead-store check is a hard CI gate. The
-             * CRLF-state contract is preserved via that next-line
-             * assignment: subsequent bare-LF input still triggers
-             * the `last_cu != '\r'` branch, subsequent `\r\n` input
-             * still suppresses the expansion. */
-        }
-        if (j >= out_cap) { *overflowed = true; break; }
-        dst[j++] = (unsigned short)cp;
-        last_cu = (uint16_t)cp;
-    }
-
-    dst[j] = 0;
-
-    #undef IS_CONT
-    return j;
-}
-
 /* Stack budget covers every flush from the buffered-printf family.
    2 * AXL_PRINTF_STACK_BUFFER + 1 UCS-2 units handles the worst case
    (every input byte expands to '\r' + '\n' — all-bare-\n input);
@@ -267,29 +180,37 @@ console_transcode_crlf(
    backend function receives the transcoded buffer, so @p emit carries
    that difference in. Returns @p count on success, or -1 on heap
    allocation failure servicing an oversized single call. */
-/* Transcode UTF-8(+CRLF) into a UCS-2 buffer. On success @p *out points at the
-   NUL-terminated result (the caller's @p stack_buf, or a heap buffer returned
-   in @p *heap to free) and @p *out_len is the UCS-2 unit count before the NUL.
-   Returns false only on heap-allocation failure servicing an oversized call. */
+/* Transcode UTF-8(+CRLF) into a UCS-2 buffer, carrying @p state from the
+   sink's previous write and on to its next (axl-console-transcode.h). On
+   success @p *out points at the NUL-terminated result (the caller's
+   @p stack_buf, or a heap buffer returned in @p *heap to free) and
+   @p *out_len is the UCS-2 unit count before the NUL. Returns false only on
+   heap-allocation failure servicing an oversized call, leaving @p state as
+   it was. */
 static bool
 console_transcode_alloc(
-    const void      *data,
-    size_t           count,
-    unsigned short  *stack_buf,
-    size_t           stack_cap,
-    unsigned short **out,
-    size_t          *out_len,
-    unsigned short **heap
+    AxlConsoleTextState  *state,
+    const void           *data,
+    size_t                count,
+    unsigned short       *stack_buf,
+    size_t                stack_cap,
+    unsigned short      **out,
+    size_t               *out_len,
+    unsigned short      **heap
     )
 {
-    bool   overflowed = false;
-    size_t n = console_transcode_crlf((const uint8_t *)data, count,
-                                      stack_buf, stack_cap, &overflowed);
+    AxlConsoleTextState next;
+    bool                overflowed = false;
+    size_t n = axl_console_transcode(state, &next, (const uint8_t *)data, count,
+                                     stack_buf, stack_cap, &overflowed);
     *heap = NULL;
     if (overflowed) {
-        /* Single oversized call (e.g. raw axl_fwrite of a large buffer).
-           Worst case: every input byte becomes "\r\n" — 2*count units + NUL. */
-        size_t          heap_cap = count * 2 + 1;
+        /* Single oversized call (e.g. raw axl_fwrite of a large buffer):
+           run it again from the same state into a buffer of the worst case. */
+        if (count > (SIZE_MAX / sizeof(unsigned short) - 1u) / 2u - 3u) {
+            return false;
+        }
+        size_t          heap_cap = AXL_CONSOLE_TRANSCODE_BOUND(count);
         unsigned short *hb = (unsigned short *)axl_malloc(heap_cap
                                                           * sizeof(unsigned short));
         if (hb == NULL) {
@@ -299,22 +220,25 @@ console_transcode_alloc(
         }
         /* heap_cap is the absolute worst case — a second overflow is
            unreachable; ignore the flag. */
-        n     = console_transcode_crlf((const uint8_t *)data, count,
-                                       hb, heap_cap, &overflowed);
+        n     = axl_console_transcode(state, &next, (const uint8_t *)data,
+                                      count, hb, heap_cap, &overflowed);
         *heap = hb;
         *out  = hb;
     } else {
         *out = stack_buf;
     }
+    *state   = next;
     *out_len = n;
     return true;
 }
 
 static axl_ssize_t
 console_write_via(
-    const void  *data,
-    size_t       count,
-    void       (*emit)(const unsigned short *)
+    AxlConsoleTextState  *state,
+    bool                  keep_cr,
+    const void           *data,
+    size_t                count,
+    void                (*emit)(const unsigned short *)
     )
 {
     unsigned short  stack_buf[CONSOLE_WRITE_STACK_UCS2];
@@ -322,7 +246,16 @@ console_write_via(
     unsigned short *heap = NULL;
     size_t          len  = 0;
 
-    if (!console_transcode_alloc(data, count, stack_buf,
+    /* On the screen (@p keep_cr false) carry a cut character, not a pending
+       '\r'. Other writers share it (stderr, the raw sinks, a readline echo,
+       the Shell), so the '\r' this sink wrote last may no longer be where the
+       cursor is, and a '\n' written bare would then not return to column 0.
+       A doubled '\r' is invisible on a screen; a missing one is not. Into a
+       file (a `2>` redirect) the sink is the only writer, and keeps it. */
+    if (!keep_cr) {
+        state->last_cr = false;
+    }
+    if (!console_transcode_alloc(state, data, count, stack_buf,
                                  CONSOLE_WRITE_STACK_UCS2, &out, &len, &heap)) {
         return -1;
     }
@@ -343,9 +276,10 @@ console_write_via(
    which writes UNTRANSCODED bytes for binary payloads. */
 static axl_ssize_t
 console_write_shell_ucs2(
-    AxlFileHandle  h,
-    const void    *data,
-    size_t         count
+    AxlConsoleTextState  *state,
+    AxlFileHandle         h,
+    const void           *data,
+    size_t                count
     )
 {
     unsigned short  stack_buf[CONSOLE_WRITE_STACK_UCS2];
@@ -353,7 +287,7 @@ console_write_shell_ucs2(
     unsigned short *heap = NULL;
     size_t          len  = 0;
 
-    if (!console_transcode_alloc(data, count, stack_buf,
+    if (!console_transcode_alloc(state, data, count, stack_buf,
                                  CONSOLE_WRITE_STACK_UCS2, &out, &len, &heap)) {
         return -1;
     }
@@ -395,6 +329,37 @@ stdout_interactive_for(AxlFileHandle h)
     return mStdoutVerdictInteractive;
 }
 
+/* What axl_stdout's or axl_stderr's text carries from one write to the next
+   (axl-console-transcode.h), and whose stream it was carried for: the Shell
+   handle and the launcher dispatch lending it, as RawConsoleSink keys its
+   decoder -- a resident driver's launchers all hand it the same console
+   file, so the handle alone would let one launcher's held bytes or pending
+   '\r' reach the next. */
+typedef struct {
+    AxlFileHandle        h;
+    uint64_t             owner;
+    AxlConsoleTextState  st;
+} TextConsoleSink;
+
+static TextConsoleSink mStdoutText;
+static TextConsoleSink mStderrText;
+
+/* @p sink's state, started afresh if it was carried for another stream. */
+static AxlConsoleTextState *
+text_sink_state(
+    TextConsoleSink  *sink,
+    AxlFileHandle     h,
+    uint64_t          owner
+    )
+{
+    if (sink->h != h || sink->owner != owner) {
+        sink->h     = h;
+        sink->owner = owner;
+        sink->st    = (AxlConsoleTextState){ 0 };
+    }
+    return &sink->st;
+}
+
 static axl_ssize_t
 console_write(void *ctx, const void *data, size_t count)
 {
@@ -414,11 +379,13 @@ console_write(void *ctx, const void *data, size_t count)
        a console handle is not mangled) but bypasses the tap/mirror/device
        subsystem — a display-only degradation, never lost output. OVMF/EDK2
        always provide GetFileSize, so this is a theoretical edge. */
-    AxlFileHandle h = axl_backend_shell_stdout();
+    uint64_t             owner = 0;
+    AxlFileHandle        h     = axl_backend_shell_stdout_owned(&owner);
+    AxlConsoleTextState *st    = text_sink_state(&mStdoutText, h, owner);
     if (h != NULL && !stdout_interactive_for(h)) {
-        return console_write_shell_ucs2(h, data, count);
+        return console_write_shell_ucs2(st, h, data, count);
     }
-    return console_write_via(data, count, axl_backend_console_write);
+    return console_write_via(st, false, data, count, axl_backend_console_write);
 }
 
 /* stderr text sink — identical transcode to console_write but emits to
@@ -430,7 +397,13 @@ console_write_err(void *ctx, const void *data, size_t count)
     if (count == 0) {
         return 0;
     }
-    return console_write_via(data, count, axl_backend_console_write_err);
+    uint64_t      owner = 0;
+    AxlFileHandle h     = axl_backend_shell_stderr_owned(&owner);
+    /* A `2>` file keeps a pending '\r' as stdout's `>` route does; the
+       screen (or no handle: a driver between launchers) does not. */
+    bool          to_file = h != NULL && !axl_backend_shell_handle_is_console(h, true);
+    return console_write_via(text_sink_state(&mStderrText, h, owner), to_file,
+                             data, count, axl_backend_console_write_err);
 }
 
 static AxlStream mStdout = {
@@ -618,9 +591,10 @@ console_write_raw_to(
    it the same Shell console file, so the handle alone would let one
    launcher's mode and held bytes reach the next. */
 typedef struct {
-    AxlFileHandle      h;
-    uint64_t           owner;
-    AxlConsoleDecoder  d;
+    AxlFileHandle        h;
+    uint64_t             owner;
+    AxlConsoleDecoder    d;
+    AxlConsoleTextState  text;   ///< the decoded text's own carry
 } RawConsoleSink;
 
 static RawConsoleSink mRawOutConsole;
@@ -654,6 +628,7 @@ console_write_raw_as_text(
         sink->h     = h;
         sink->owner = owner;
         axl_console_decoder_reset(&sink->d);
+        sink->text = (AxlConsoleTextState){ 0 };
     }
     if (count > SIZE_MAX / 3u - 3u) {
         return -1;
@@ -666,7 +641,9 @@ console_write_raw_as_text(
         }
     }
     size_t      len = axl_console_decode(&sink->d, data, count, text);
-    axl_ssize_t n   = (len == 0) ? 0 : console_write_via(text, len, emit);
+    axl_ssize_t n   = (len == 0) ? 0
+                                 : console_write_via(&sink->text, false, text,
+                                                     len, emit);
     if (text != stack_text) {
         axl_free(text);
     }
@@ -772,6 +749,8 @@ axl_stream_init(void)
     stream_reset_to_ground(&mStdin);
     stream_reset_to_ground(&mStdoutRaw);
     stream_reset_to_ground(&mStderrRaw);
+    mStdoutText = (TextConsoleSink){ 0 };
+    mStderrText = (TextConsoleSink){ 0 };
 
     /* The console standard error belongs to, as this image starts. */
     axl_backend_console_err_init();

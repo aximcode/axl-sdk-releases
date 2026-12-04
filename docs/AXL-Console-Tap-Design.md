@@ -296,7 +296,7 @@ modifier parameter (`ESC[1;5F` = Ctrl-End), ESC + a key (Alt), CSI-u and
 modifyOtherKeys become the same modifier bits; Shift is dropped where it
 only changed the character, as the USB driver does. The full rule is the
 `axl_console_tap_inject_text` docstring; the table it is tested against
-is `test_console_input_modifiers` in `test/unit/axl-test-util.c`.
+is `test_console_input_modifiers` in `test/util/axl-test-util.c`.
 
 ---
 

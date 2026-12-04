@@ -1,7 +1,7 @@
 #!/bin/bash
 # test-meta: arch=none needs=python3 est=1 local-only=0
 # test-ssh-pcap-syns.sh -- lib/ssh-pcap-syns.py, the per-login wire evidence
-# behind test-ssh-live-flood-qemu.sh's excuse for a lost login, and
+# behind test_ssh_live_flood.py's excuse for a lost login, and
 # lib/pcap_tcp.py, the capture reader it shares with upload-gaps.py, against
 # synthetic captures (lib/ssh-pcap-syns-cases.py): a lost login's
 # retransmitted, unanswered SYNs; a served login beside a lost neighbour; a

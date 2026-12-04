@@ -89,6 +89,25 @@ if [[ "$rawsplit" != "$want_rawsplit" ]]; then
   echo "IO redirect test: FAIL"; exit 1
 fi
 echo "Raw UTF-16 in two writes: exact"
+# The hex columns of the file's dump (hexdump.c: "OFFSET: " then 40 columns
+# of hex), spaces dropped: the Shell's UCS-2 mark, then a CR LF b U+00E9 CR LF.
+crlf_hex=$(win CRLF | grep -E '^[0-9a-f]{8}: ' | cut -c11-50 | tr -d ' \n')
+want_crlf_hex='fffe61000d000a006200e9000d000a00'
+if [[ "$crlf_hex" != "$want_crlf_hex" ]]; then
+  echo "Text cut across writes: want $want_crlf_hex"
+  echo "  got $crlf_hex"; win CRLF | cat -v | sed 's/^/    | /'
+  echo "IO redirect test: FAIL"; exit 1
+fi
+echo "Text cut across writes: exact"
+# The same writes to stderr under `2>`: the file's first 16 bytes (the leak
+# verdict line follows them, as a log line goes to stderr).
+crlferr_hex=$(win CRLFERR | grep -E '^[0-9a-f]{8}: ' | head -1 | cut -c11-50 | tr -d ' \n')
+if [[ "$crlferr_hex" != "$want_crlf_hex" ]]; then
+  echo "Stderr text cut across writes: want $want_crlf_hex"
+  echo "  got $crlferr_hex"; win CRLFERR | cat -v | sed 's/^/    | /'
+  echo "IO redirect test: FAIL"; exit 1
+fi
+echo "Stderr text cut across writes: exact"
 if [[ "$sinks" != "$want_sinks" ]]; then
   echo "  want: $want_sinks"
   echo "IO redirect test: FAIL"; exit 1

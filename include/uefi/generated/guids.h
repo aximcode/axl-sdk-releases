@@ -252,6 +252,9 @@ static __attribute__((unused)) EFI_GUID EFI_SD_MMC_PASS_THRU_PROTOCOL_GUID =
 static __attribute__((unused)) EFI_GUID EFI_RAM_DISK_PROTOCOL_GUID =
     { 0xab38a0df, 0x6873, 0x44a9, { 0x87, 0xe6, 0xd4, 0xeb, 0x56, 0x14, 0x84, 0x49 }};
 
+static __attribute__((unused)) EFI_GUID EFI_PARTITION_INFO_PROTOCOL_GUID =
+    { 0x8cf2f62c, 0xbc9b, 0x4821, {0x80, 0x8d, 0xec, 0x9e, 0xc4, 0x21, 0xa1, 0xa0} };
+
 static __attribute__((unused)) EFI_GUID EFI_NVDIMM_LABEL_PROTOCOL_GUID =
     {0xd40b6b80,0x97d5,0x4282, {0xbb,0x1d,0x22,0x3a,0x16,0x91,0x80,0x58}};
 
@@ -372,6 +375,9 @@ static __attribute__((unused)) EFI_GUID EFI_BLUETOOTH_CONFIG_PROTOCOL_GUID =
 static __attribute__((unused)) EFI_GUID EFI_BLUETOOTH_ATTRIBUTE_PROTOCOL_GUID =
     { 0x898890e9, 0x84b2, 0x4f3a, { 0x8c, 0x58, 0xd8, 0x57, 0x78, 0x13, 0xe0, 0xac }};
 
+static __attribute__((unused)) EFI_GUID EFI_BLUETOOTH_ATTRIBUTE_SERVICE_BINDING_PROTOCOL_GUID =
+    {0x5639867a, 0x8c8e, 0x408d, {0xac, 0x2f, 0x4b, 0x61, 0xbd, 0xc0, 0xbb, 0xbb}};
+
 static __attribute__((unused)) EFI_GUID EFI_BLUETOOTH_LE_CONFIG_PROTOCOL_GUID =
     { 0x8f76da58, 0x1f99, 0x4275, { 0xa4, 0xec, 0x47, 0x56, 0x51, 0x5b, 0x1c, 0xe8 }};
 
@@ -437,6 +443,9 @@ static __attribute__((unused)) EFI_GUID EFI_FTP4_SERVICE_BINDING_PROTOCOL_GUID =
 
 static __attribute__((unused)) EFI_GUID EFI_FTP4_PROTOCOL_GUID =
     {0xeb338826, 0x681b, 0x4295, {0xb3, 0x56, 0x2b, 0x36, 0x4c, 0x75, 0x7b, 0x09}};
+
+static __attribute__((unused)) EFI_GUID EFI_TLS_SERVICE_BINDING_PROTOCOL_GUID =
+    {0x952cb795, 0xff36, 0x48cf, {0xa2, 0x49, 0x4d, 0xf4, 0x86, 0xd6, 0xab, 0x8d}};
 
 static __attribute__((unused)) EFI_GUID EFI_TLS_PROTOCOL_GUID =
     { 0xca959f, 0x6cfa, 0x4db1, {0x95, 0xbc, 0xe4, 0x6c, 0x47, 0x51, 0x43, 0x90 }};
@@ -513,6 +522,9 @@ static __attribute__((unused)) EFI_GUID EFI_MTFTP4_PROTOCOL_GUID =
 static __attribute__((unused)) EFI_GUID EFI_MTFTP6_SERVICE_BINDING_PROTOCOL_GUID =
     {0xd9760ff3,0x3cca,0x4267, {0x80,0xf9,0x75,0x27,0xfa,0xfa,0x42,0x23}};
 
+static __attribute__((unused)) EFI_GUID EFI_MTFTP6_PROTOCOL_GUID =
+    {0xbf0a78ba, 0xec29, 0x49cf, {0xa1, 0xc9, 0x7a, 0xe5, 0x4e, 0xab, 0x6a, 0x51}};
+
 static __attribute__((unused)) EFI_GUID EFI_REDFISH_DISCOVER_PROTOCOL_GUID =
     {0x5db12509, 0x4550, 0x4347, {0x96, 0xb3, 0x73, 0xc0, 0xff, 0x6e, 0x86, 0x9f}};
 
@@ -578,6 +590,9 @@ static __attribute__((unused)) EFI_GUID EFI_CERT_EXTERNAL_MANAGEMENT_GUID =
 
 static __attribute__((unused)) EFI_GUID EFI_IMAGE_SECURITY_DATABASE_GUID =
     { 0xd719b2cb, 0x3d3a, 0x4596, { 0xa3, 0xbc, 0xda, 0xd0, 0x0e, 0x67, 0x65, 0x6f }};
+
+static __attribute__((unused)) EFI_GUID EFI_DEVICE_SECURITY_DATABASE_GUID =
+    {0xb9c2b4f4, 0xbf5f, 0x462d, {0x8a, 0xdf, 0xc5, 0xc7, 0xa, 0xc3, 0x5d, 0xad}};
 
 static __attribute__((unused)) EFI_GUID EFI_HII_STANDARD_FORM_GUID =
     { 0x3bd2f4ec, 0xe524, 0x46e4, { 0xa9, 0xd8, 0x51, 0x01, 0x17, 0x42, 0x55, 0x62 } };
@@ -665,6 +680,12 @@ static __attribute__((unused)) EFI_GUID EFI_HASH_SERVICE_BINDING_PROTOCOL_GUID =
 
 static __attribute__((unused)) EFI_GUID EFI_HASH_PROTOCOL_GUID =
     {0xc5184932,0xdba5,0x46db, {0xa5,0xba,0xcc,0x0b,0xda,0x9c,0x14,0x35}};
+
+static __attribute__((unused)) EFI_GUID EFI_HASH2_SERVICE_BINDING_PROTOCOL_GUID =
+    {0xda836f8d, 0x217f, 0x4ca0, {0x99, 0xc2, 0x1c, 0xa4, 0xe1, 0x60, 0x77, 0xea}};
+
+static __attribute__((unused)) EFI_GUID EFI_HASH2_PROTOCOL_GUID =
+    {0x55b1d734, 0xc5e1, 0x49db, {0x96, 0x47, 0xb1, 0x6a, 0xfb, 0xe, 0x30, 0x5b}};
 
 static __attribute__((unused)) EFI_GUID EFI_KMS_PROTOCOL_GUID =
     {0xEC3A978D,0x7C4E, 0x48FA, {0x9A,0xBE,0x6A,0xD9,0x1C,0xC8,0xF8,0x11}};
@@ -783,6 +804,9 @@ static __attribute__((unused)) EFI_GUID EFI_PADDING_RSAES_PKCS1V1P5_GUID =
 static __attribute__((unused)) EFI_GUID EFI_PADDING_RSAES_OAEP_GUID =
     {0xc1e63ac4,0xd0cf,0x4ce6, {0x83,0x5b,0xee,0xd0,0xe6,0xa8,0xa4,0x5b}};
 
+static __attribute__((unused)) EFI_GUID EFI_MEMORY_ATTRIBUTE_PROTOCOL_GUID =
+    {0xf4560cf6, 0x40ec, 0x4b4a, {0xa1, 0x92, 0xbf, 0x1d, 0x57, 0xd0, 0xb1, 0x89}};
+
 static __attribute__((unused)) EFI_GUID EFI_CC_MEASUREMENT_PROTOCOL_GUID =
     {0x96751a3d, 0x72f4, 0x41a6, {0xa7, 0x94, 0xed, 0x5d, 0xe, 0x67, 0xae, 0x6b }};
 
@@ -798,11 +822,29 @@ static __attribute__((unused)) EFI_GUID EFI_RESET_NOTIFICATION_PROTOCOL_GUID =
 static __attribute__((unused)) EFI_GUID EFI_PEI_STALL_PPI_GUID =
     { 0x1f4c6f90, 0xb06b, 0x48d8, {0xa2, 0x01, 0xba, 0xe5, 0xf1, 0xcd, 0x7d, 0x56} };
 
+static __attribute__((unused)) EFI_GUID EFI_PEI_READ_ONLY_VARIABLE2_PPI_GUID =
+    {0x2ab86ef5, 0xecb5, 0x4134, {0xb5, 0x56, 0x38, 0x54, 0xca, 0x1f, 0xe1, 0xb4}};
+
+static __attribute__((unused)) EFI_GUID EFI_SEC_PLATFORM_INFORMATION_GUID =
+    {0x6f8c2b35, 0xfef4, 0x448d, {0x82, 0x56, 0xe1, 0x1b, 0x19, 0xd6, 0x10, 0x77}};
+
 static __attribute__((unused)) EFI_GUID EFI_SEC_PLATFORM_INFORMATION2_GUID =
     {0x9e9f374b, 0x8f16, 0x4230, { 0x98, 0x24, 0x58, 0x46, 0xee, 0x76, 0x6a, 0x97}};
 
+static __attribute__((unused)) EFI_GUID EFI_PEI_LOADED_IMAGE_PPI_GUID =
+    {0xc1fcd448, 0x6300, 0x4458, {0xb8, 0x64, 0x28, 0xdf, 0x1, 0x53, 0x64, 0xbc}};
+
 static __attribute__((unused)) EFI_GUID EFI_SEC_HOB_DATA_PPI_GUID =
     {0x3ebdaf20, 0x6667, 0x40d8, {0xb4, 0xee, 0xf5, 0x99, 0x9a, 0xc1, 0xb7, 0x1f}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_RECOVERY_MODULE_PPI_GUID =
+    {0xFB6D9542, 0x612D, 0x4f45, {0x87, 0x2F, 0x5C, 0xFF, 0x52, 0xE9, 0x3D, 0xCF}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_DEVICE_RECOVERY_MODULE_PPI_GUID =
+    {0x0DE2CE25, 0x446A, 0x45a7, {0xBF, 0xC9, 0x37, 0xDA, 0x26, 0x34, 0x4B, 0x37}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_RECOVERY_BLOCK_IO_PPI_GUID =
+    {0x695d8aa1, 0x42ee, 0x4c46, {0x80, 0x5c, 0x6e, 0xa6, 0xbc, 0xe7, 0x99, 0xe3}};
 
 static __attribute__((unused)) EFI_GUID EFI_PEI_RECOVERY_BLOCK_IO2_PPI_GUID =
     { 0x26cc0fad, 0xbeb3, 0x478a, { 0x91, 0xb2, 0xc, 0x18, 0x8f, 0x72, 0x61, 0x98 } };
@@ -812,6 +854,9 @@ static __attribute__((unused)) EFI_GUID EFI_PEI_VECTOR_HANDOFF_INFO_PPI_GUID =
 
 static __attribute__((unused)) EFI_GUID EFI_VECTOR_HANDOFF_TABLE_GUID =
     {0x996ec11c, 0x5397, 0x4e73, {0xb5, 0x8f, 0x82, 0x7e, 0x52, 0x90, 0x6d, 0xef}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_CPU_IO_PPI_INSTALLED_GUID =
+    {0xe6af1f7b, 0xfc3f, 0x46da, {0xa8, 0x28, 0xa3, 0xb4, 0x57, 0xa4, 0x42, 0x82}};
 
 static __attribute__((unused)) EFI_GUID EFI_PEI_CAPSULE_PPI_GUID =
     {0x3acf33ee, 0xd892, 0x40f4, {0xa2, 0xfc, 0x38, 0x54, 0xd2, 0xe1, 0x32, 0x3d } };
@@ -831,8 +876,23 @@ static __attribute__((unused)) EFI_GUID EFI_PEI_GRAPHICS_INFO_HOB_GUID =
 static __attribute__((unused)) EFI_GUID EFI_PEI_GRAPHICS_DEVICE_INFO_HOB_GUID =
     { 0xe5cb2ac9, 0xd35d, 0x4430, { 0x93, 0x6e, 0x1d, 0xe3, 0x32, 0x47, 0x8d, 0xe7 }};
 
+static __attribute__((unused)) EFI_GUID EFI_DXE_IPL_PPI_GUID =
+    {0xae8ce5d, 0xe448, 0x4437, {0xa8, 0xd7, 0xeb, 0xf5, 0xf1, 0x94, 0xf7, 0x31}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_END_OF_PEI_PHASE_PPI_GUID =
+    {0x605EA650, 0xC65C, 0x42e1, {0xBA, 0x80, 0x91, 0xA5, 0x2A, 0xB6, 0x18, 0xC6}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_RESET_PPI_GUID =
+    {0xef398d58, 0x9dfd, 0x4103, {0xbf, 0x94, 0x78, 0xc6, 0xf4, 0xfe, 0x71, 0x2f}};
+
 static __attribute__((unused)) EFI_GUID EFI_PEI_RESET2_PPI_GUID =
     {0x6cc45765, 0xcce4, 0x42fd, {0xbc, 0x56, 0x1, 0x1a,0xaa, 0xc6, 0xc9, 0xa8}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_REPORT_PROGRESS_CODE_PPI_GUID =
+    {0x229832d3, 0x7a30, 0x4b36, {0xb8, 0x27, 0xf4, 0xc, 0xb7, 0xd4, 0x54, 0x36}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_SECURITY2_PPI_GUID =
+    {0xdcd0be23, 0x9586, 0x40f4, {0xb6, 0x43, 0x6, 0x52, 0x2c, 0xed, 0x4e, 0xde}};
 
 static __attribute__((unused)) EFI_GUID EFI_PEI_TEMPORARY_RAM_DONE_PPI_GUID =
     { 0xceab683c, 0xec56, 0x4a2d, { 0xa9, 0x6, 0x40, 0x53, 0xfa, 0x4e, 0x9c, 0x16 } };
@@ -840,17 +900,119 @@ static __attribute__((unused)) EFI_GUID EFI_PEI_TEMPORARY_RAM_DONE_PPI_GUID =
 static __attribute__((unused)) EFI_GUID EFI_PEI_CORE_FV_LOCATION_GUID =
     {0x52888eae, 0x5b10, 0x47d0, {0xa8, 0x7f, 0xb8, 0x22, 0xab, 0xa0, 0xca, 0xf4}};
 
+static __attribute__((unused)) EFI_GUID DXE_SERVICES_TABLE_GUID =
+    {0x5ad34ba, 0x6f02, 0x4214, {0x95, 0x2e, 0x4d, 0xa0, 0x39, 0x8e, 0x2b, 0xb9}};
+
+static __attribute__((unused)) EFI_GUID HOB_LIST_GUID =
+    {0x7739f24c, 0x93d7, 0x11d4, {0x9a, 0x3a, 0x0, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
+
+static __attribute__((unused)) EFI_GUID EFI_BDS_ARCH_PROTOCOL_GUID =
+    {0x665E3FF6, 0x46CC, 0x11d4, {0x9A, 0x38, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
+
+static __attribute__((unused)) EFI_GUID EFI_CPU_ARCH_PROTOCOL_GUID =
+    {0x26baccb1, 0x6f42, 0x11d4, {0xbc, 0xe7, 0x0, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
+
+static __attribute__((unused)) EFI_GUID EFI_METRONOME_ARCH_PROTOCOL_GUID =
+    {0x26baccb2, 0x6f42, 0x11d4, {0xbc, 0xe7, 0x0, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
+
+static __attribute__((unused)) EFI_GUID EFI_MONOTONIC_COUNTER_ARCH_PROTOCOL_GUID =
+    {0x1da97072, 0xbddc, 0x4b30, {0x99, 0xf1, 0x72, 0xa0, 0xb5, 0x6f, 0xff, 0x2a}};
+
+static __attribute__((unused)) EFI_GUID EFI_REAL_TIME_CLOCK_ARCH_PROTOCOL_GUID =
+    {0x27CFAC87, 0x46CC, 0x11d4, {0x9A, 0x38, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
+
+static __attribute__((unused)) EFI_GUID EFI_RESET_ARCH_PROTOCOL_GUID =
+    {0x27CFAC88, 0x46CC, 0x11d4, {0x9A, 0x38, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
+
+static __attribute__((unused)) EFI_GUID EFI_RUNTIME_ARCH_PROTOCOL_GUID =
+    {0xb7dfb4e1, 0x52f, 0x449f, {0x87, 0xbe, 0x98, 0x18, 0xfc, 0x91, 0xb7, 0x33}};
+
+static __attribute__((unused)) EFI_GUID EFI_SECURITY_ARCH_PROTOCOL_GUID =
+    {0xA46423E3, 0x4617, 0x49f1, {0xB9, 0xFF, 0xD1, 0xBF, 0xA9, 0x11, 0x58, 0x39}};
+
+static __attribute__((unused)) EFI_GUID EFI_SECURITY_POLICY_PROTOCOL_GUID =
+    {0x78E4D245, 0xCD4D, 0x4a05, {0xA2, 0xBA, 0x47, 0x43, 0xE8, 0x6C, 0xFC, 0xAB}};
+
+static __attribute__((unused)) EFI_GUID EFI_SECURITY2_ARCH_PROTOCOL_GUID =
+    {0x94ab2f58, 0x1438, 0x4ef1, {0x91, 0x52, 0x18, 0x94, 0x1a, 0x3a, 0xe, 0x68}};
+
+static __attribute__((unused)) EFI_GUID EFI_TIMER_ARCH_PROTOCOL_GUID =
+    {0x26baccb3, 0x6f42, 0x11d4, {0xbc, 0xe7, 0x0, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
+
+static __attribute__((unused)) EFI_GUID EFI_VARIABLE_ARCH_PROTOCOL_GUID =
+    {0x1e5668e2, 0x8481, 0x11d4, {0xbc, 0xf1, 0x0, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
+
+static __attribute__((unused)) EFI_GUID EFI_VARIABLE_WRITE_ARCH_PROTOCOL_GUID =
+    {0x6441f818, 0x6362, 0x4e44, {0xb5, 0x70, 0x7d, 0xba, 0x31, 0xdd, 0x24, 0x53}};
+
+static __attribute__((unused)) EFI_GUID EFI_CAPSULE_ARCH_PROTOCOL_GUID =
+    {0x5053697e, 0x2cbc, 0x4819, {0x90, 0xd9, 0x5, 0x80, 0xde, 0xee, 0x57, 0x54}};
+
+static __attribute__((unused)) EFI_GUID EFI_WATCHDOG_TIMER_ARCH_PROTOCOL_GUID =
+    {0x665E3FF5, 0x46CC, 0x11d4, {0x9A, 0x38, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
+
 static __attribute__((unused)) EFI_GUID EFI_MP_SERVICES_PROTOCOL_GUID =
     {0x3fdda605,0xa76e,0x4f46,{0xad,0x29,0x12,0xf4, 0x53,0x1b,0x3d,0x08}};
+
+static __attribute__((unused)) EFI_GUID EFI_APRIORI_GUID =
+    {0xfc510ee7, 0xffdc, 0x11d4, {0xbd, 0x41, 0x0, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
+
+static __attribute__((unused)) EFI_GUID EFI_STATUS_CODE_RUNTIME_PROTOCOL_GUID =
+    {0xd2b2b828, 0x826, 0x48a7, {0xb3, 0xdf, 0x98, 0x3c, 0x0, 0x60, 0x24, 0xf0}};
+
+static __attribute__((unused)) EFI_GUID EFI_EVENT_LEGACY_BOOT_GUID =
+    {0x2a571201, 0x4966, 0x47f6, {0x8b, 0x86, 0xf3, 0x1e, 0x41, 0xf3, 0x2f, 0x10}};
+
+static __attribute__((unused)) EFI_GUID EFI_EVENT_GROUP_DXE_DISPATCH_GUID =
+    { 0x7081e22f, 0xcac6, 0x4053, { 0x94, 0x68, 0x67, 0x57, 0x82, 0xcf, 0x88, 0xe5 } };
 
 static __attribute__((unused)) EFI_GUID EFI_END_OF_DXE_EVENT_GROUP_GUID =
     { 0x2ce967a, 0xdd7e, 0x4ffc, { 0x9e, 0xe7, 0x81, 0xc, 0xf0, 0x47, 0x8, 0x80 } };
 
+static __attribute__((unused)) EFI_GUID EFI_FIRMWARE_FILE_SYSTEM2_GUID =
+    {0x8c8ce578, 0x8a3d, 0x4f1c, {0x99, 0x35, 0x89, 0x61, 0x85, 0xc3, 0x2d, 0xd3}};
+
 static __attribute__((unused)) EFI_GUID EFI_FIRMWARE_FILE_SYSTEM3_GUID =
     { 0x5473c07a, 0x3dcb, 0x4dca, { 0xbd, 0x6f, 0x1e, 0x96, 0x89, 0xe7, 0x34, 0x9a } };
 
+static __attribute__((unused)) EFI_GUID EFI_FFS_VOLUME_TOP_FILE_GUID =
+    {0x1BA0062E, 0xC779, 0x4582, {0x85, 0x66, 0x33, 0x6A, 0xE8, 0xF7, 0x8F, 0x9}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_FIRMWARE_VOLUME_INFO_PPI_GUID =
+    {0x49edb1c1, 0xbf21, 0x4761, {0xbb, 0x12, 0xeb, 0x0, 0x31, 0xaa, 0xbb, 0x39}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_FIRMWARE_VOLUME_INFO_PPI2_GUID =
+    {0xea7ca24b, 0xded5, 0x4dad, {0xa3, 0x89, 0xbf, 0x82, 0x7e, 0x8f, 0x9b, 0x38}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_LOAD_FILE_PPI_GUID =
+    {0xb9e0abfe, 0x5979, 0x4914, {0x97, 0x7f, 0x6d, 0xee, 0x78, 0xc2, 0x78, 0xa6}};
+
 static __attribute__((unused)) EFI_GUID EFI_PEI_DECOMPRESS_PPI_GUID =
     { 0x1a36e4e7, 0xfab6, 0x476a, { 0x8e, 0x75, 0x69, 0x5a, 0x5, 0x76, 0xfd, 0xd7 } };
+
+static __attribute__((unused)) EFI_GUID EFI_FIRMWARE_VOLUME2_PROTOCOL_GUID =
+    {0x220e73b6, 0x6bdb, 0x4413, {0x84, 0x5, 0xb9, 0x74, 0xb1, 0x8, 0x61, 0x9a}};
+
+static __attribute__((unused)) EFI_GUID EFI_FIRMWARE_VOLUME_BLOCK2_PROTOCOL_GUID =
+    {0x8f644fa9, 0xe850, 0x4db1, {0x9c, 0xe2, 0xb, 0x44, 0x69, 0x8e, 0x8d, 0xa4}};
+
+static __attribute__((unused)) EFI_GUID EFI_SMM_FIRMWARE_VOLUME_PROTOCOL_GUID =
+    {0x19e9da84, 0x72b, 0x4274, {0xb3, 0x2e, 0xc, 0x8, 0x2, 0xe7, 0x17, 0xa5}};
+
+static __attribute__((unused)) EFI_GUID EFI_SMM_FIRMWARE_VOLUME_BLOCK_PROTOCOL_GUID =
+    {0xd326d041, 0xbd31, 0x4c01, {0xb5, 0xa8, 0x62, 0x8b, 0xe8, 0x7f, 0x06, 0x53}};
+
+static __attribute__((unused)) EFI_GUID EFI_HOB_MEMORY_ALLOC_STACK_GUID =
+    {0x4ed4bf27, 0x4092, 0x42e9, {0x80, 0x7d, 0x52, 0x7b, 0x1d, 0x0, 0xc9, 0xbd}};
+
+static __attribute__((unused)) EFI_GUID EFI_HOB_MEMORY_ALLOC_BSP_STORE_GUID =
+    {0x564b33cd, 0xc92a, 0x4593, {0x90, 0xbf, 0x24, 0x73, 0xe4, 0x3c, 0x63, 0x22}};
+
+static __attribute__((unused)) EFI_GUID EFI_HOB_MEMORY_ALLOC_MODULE_GUID =
+    {0xf8e21975, 0x899, 0x4f58, {0xa4, 0xbe, 0x55, 0x25, 0xa9, 0xc6, 0xd7, 0x7a}};
+
+static __attribute__((unused)) EFI_GUID EFI_SMM_SMRAM_MEMORY_GUID =
+    {0x6dadf1d1, 0xd4cc, 0x4910, {0xbb, 0x6e, 0x82, 0xb1, 0xfd, 0x80, 0xff, 0x3d}};
 
 static __attribute__((unused)) EFI_GUID EFI_PCD_PROTOCOL_GUID =
     { 0x13a3f0f6, 0x264a, 0x3ef0, { 0xf2, 0xe0, 0xde, 0xc5, 0x12, 0x34, 0x2f, 0x34 } };
@@ -864,8 +1026,62 @@ static __attribute__((unused)) EFI_GUID EFI_PEI_PCD_PPI_GUID =
 static __attribute__((unused)) EFI_GUID EFI_GET_PCD_INFO_PPI_GUID =
     { 0xa60c6b59, 0xe459, 0x425d, { 0x9c, 0x69, 0xb, 0xcc, 0x9c, 0xb2, 0x7d, 0x81 } };
 
+static __attribute__((unused)) EFI_GUID EFI_RSC_HANDLER_PROTOCOL_GUID =
+    {0x86212936, 0xe76, 0x41c8, {0xa0, 0x3a, 0x2a, 0xf2, 0xfc, 0x1c, 0x39, 0xe2}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_RSC_HANDLER_PPI_GUID =
+    {0x65d394, 0x9951, 0x4144, {0x82, 0xa3, 0xa, 0xfc, 0x85, 0x79, 0xc2, 0x51}};
+
+static __attribute__((unused)) EFI_GUID EFI_SMM_RSC_HANDLER_PROTOCOL_GUID =
+    {0x2ff29fa7, 0x5e80, 0x4ed9, {0xb3, 0x80, 0x1, 0x7d, 0x3c, 0x55, 0x4f, 0xf4}};
+
+static __attribute__((unused)) EFI_GUID EFI_STATUS_CODE_DATA_TYPE_STRING_GUID =
+    {0x92D11080, 0x496F, 0x4D95, {0xBE, 0x7E, 0x03, 0x74, 0x88, 0x38, 0x2B, 0x0A}};
+
+static __attribute__((unused)) EFI_GUID EFI_STATUS_CODE_SPECIFIC_DATA_GUID =
+    {0x335984bd, 0xe805, 0x409a, {0xb8, 0xf8, 0xd2, 0x7e, 0xce, 0x5f, 0xf7, 0xa6}};
+
+static __attribute__((unused)) EFI_GUID EFI_SAL_MCA_INIT_PMI_PROTOCOL_GUID =
+    {0xb60dc6e8, 0x3b6f, 0x11d5, {0xaf, 0x9, 0x0, 0xa0, 0xc9, 0x44, 0xa0, 0x5b}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_SW_DISPATCH_PROTOCOL_GUID =
+    {0x18a3c6dc, 0x5eea, 0x48c8, {0xa1, 0xc1, 0xb5, 0x33, 0x89, 0xf9, 0x89, 0x99}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_SX_DISPATCH_PROTOCOL_GUID =
+    {0x456d2859, 0xa84b, 0x4e47, {0xa2, 0xee, 0x32, 0x76, 0xd8, 0x86, 0x99, 0x7d}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_PERIODIC_TIMER_DISPATCH_PROTOCOL_GUID =
+    {0x4cec368e, 0x8e8e, 0x4d71, {0x8b, 0xe1, 0x95, 0x8c, 0x45, 0xfc, 0x8a, 0x53}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_USB_DISPATCH_PROTOCOL_GUID =
+    {0xee9b8d90, 0xc5a6, 0x40a2, {0xbd, 0xe2, 0x52, 0x55, 0x8d, 0x33, 0xcc, 0xa1}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_GPI_DISPATCH_PROTOCOL_GUID =
+    {0x25566b03, 0xb577, 0x4cbf, {0x95, 0x8c, 0xed, 0x66, 0x3e, 0xa2, 0x43, 0x80}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_STANDBY_BUTTON_DISPATCH_PROTOCOL_GUID =
+    {0x7300c4a1, 0x43f2, 0x4017, {0xa5, 0x1b, 0xc8, 0x1a, 0x7f, 0x40, 0x58, 0x5b}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_POWER_BUTTON_DISPATCH_PROTOCOL_GUID =
+    {0x1b1183fa, 0x1823, 0x46a7, {0x88, 0x72, 0x9c, 0x57, 0x87, 0x55, 0x40, 0x9d}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_IO_TRAP_DISPATCH_PROTOCOL_GUID =
+    {0x58dc368d, 0x7bfa, 0x4e77, {0xab, 0xbc, 0xe, 0x29, 0x41, 0x8d, 0xf9, 0x30}};
+
 static __attribute__((unused)) EFI_GUID EFI_PEI_MM_CORE_GUID =
     {0x8d1b3618, 0x111b, 0x4cba, {0xb7, 0x9a, 0x55, 0xb3, 0x2f, 0x60, 0xf0, 0x29} };
+
+static __attribute__((unused)) EFI_GUID EFI_MM_STATUS_CODE_PROTOCOL_GUID =
+    {0x6afd2b77, 0x98c1, 0x4acd, {0xa6, 0xf9, 0x8a, 0x94, 0x39, 0xde, 0xf, 0xb1}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_CPU_PROTOCOL_GUID =
+    {0xeb346b97, 0x975f, 0x4a9f, {0x8b, 0x22, 0xf8, 0xe9, 0x2b, 0xb3, 0xd5, 0x69}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_CPU_IO_PROTOCOL_GUID =
+    {0x3242a9d8, 0xce70, 0x4aa0, {0x95, 0x5d, 0x5e, 0x7b, 0x14, 0xd, 0xe4, 0xd2}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_PCI_ROOT_BRIDGE_IO_PROTOCOL_GUID =
+    {0x8bc1714d, 0xffcb, 0x41c3, {0x89, 0xdc, 0x6c, 0x74, 0xd0, 0x6d, 0x98, 0xea}};
 
 static __attribute__((unused)) EFI_GUID EFI_MM_READY_TO_LOCK_PROTOCOL_GUID =
     { 0x47b7fa8c, 0xf4bd, 0x4af6, {0x82, 0x0, 0x33, 0x30, 0x86, 0xf0, 0xd2, 0xc8 } };
@@ -873,14 +1089,44 @@ static __attribute__((unused)) EFI_GUID EFI_MM_READY_TO_LOCK_PROTOCOL_GUID =
 static __attribute__((unused)) EFI_GUID EFI_MM_MP_PROTOCOL_GUID =
     { 0x5d5450d7, 0x990c, 0x4180, { 0xa8, 0x3, 0x8e, 0x63, 0xf0, 0x60, 0x83, 0x7 } };
 
+static __attribute__((unused)) EFI_GUID EFI_MM_CONFIGURATION_PROTOCOL_GUID =
+    {0x26eeb3de, 0xb689, 0x492e, {0x80, 0xf0, 0xbe, 0x8b, 0xd7, 0xda, 0x4b, 0xa7}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_END_OF_PEI_PROTOCOL_GUID =
+    {0xf33e1bf3, 0x980b, 0x4bfb, {0xa2, 0x9a, 0xb2, 0x9c, 0x86, 0x45, 0x37, 0x32}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_UEFI_READY_PROTOCOL_GUID =
+    {0xc63a953b, 0x73b0, 0x482f, {0x8d, 0xa6, 0x76, 0x65, 0x66, 0xf6, 0x5a, 0x82}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_READY_TO_BOOT_PROTOCOL_GUID =
+    {0x6e057ecf, 0xfa99, 0x4f39, {0x95, 0xbc, 0x59, 0xf9, 0x92, 0x1d, 0x17, 0xe4}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_EXIT_BOOT_SERVICES_PROTOCOL_GUID =
+    {0x296eb418, 0xc4c8, 0x4e05, {0xab, 0x59, 0x39, 0xe8, 0xaf, 0x56, 0xf0, 0xa}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_SECURITY_ARCH_PROTOCOL_GUID =
+    {0xb48e70a3, 0x476f, 0x486d, {0xb9, 0xc0, 0xc2, 0xd0, 0xf8, 0xb9, 0x44, 0xd9}};
+
 static __attribute__((unused)) EFI_GUID EFI_MM_END_OF_DXE_PROTOCOL_GUID =
     { 0x24e70042, 0xd5c5, 0x4260, { 0x8c, 0x39, 0xa, 0xd3, 0xaa, 0x32, 0xe9, 0x3d } };
 
 static __attribute__((unused)) EFI_GUID EFI_MM_HANDLER_STATE_NOTIFICATION_PROTOCOL_GUID =
     {0x30c8340f, 0x4c30, 0x41d9, {0xbf, 0xae, 0x44, 0x4a, 0xcb, 0x2c, 0x1f, 0x76}};
 
+static __attribute__((unused)) EFI_GUID EFI_PEI_MM_ACCESS_PROTOCOL_GUID =
+    { 0x268f33a9, 0xcccd, 0x48be, { 0x88, 0x17, 0x86, 0x5, 0x3a, 0xc3, 0x2e, 0xd6 } };
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_MM_CONTROL_PPI_GUID =
+    { 0x61c68702, 0x4d7e, 0x4f43, { 0x8d, 0xef, 0xa7, 0x43, 0x5, 0xce, 0x74, 0xc5 } };
+
 static __attribute__((unused)) EFI_GUID EFI_DELAYED_DISPATCH_PPI_GUID =
     { 0x869c711d, 0x649c, 0x44fe, { 0x8b, 0x9e, 0x2c, 0xbb, 0x29, 0x11, 0xc3, 0xe6} };
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_MM_CONFIGURATION_PPI_GUID =
+    {0xc109319, 0xc149, 0x450e, {0xa3, 0xe3, 0xb9, 0xba, 0xdd, 0x9d, 0xc3, 0xa4}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_MM_COMMUNICATION_PPI_GUID =
+    { 0xae933e1c, 0xcc47, 0x4e38, { 0x8f, 0xe, 0xe2, 0xf6, 0x1d, 0x26, 0x5, 0xdf } };
 
 static __attribute__((unused)) EFI_GUID EFI_LEGACY_SPI_SMM_CONTROLLER_GUID =
     { 0x62331b78, 0xd8d0, 0x4c8c, { 0x8c, 0xcb, 0xd2, 0x7d, 0xfe, 0x32, 0xdb, 0x9b }};
@@ -930,8 +1176,29 @@ static __attribute__((unused)) EFI_GUID EFI_EXTENDED_SAL_MP_SERVICES_PROTOCOL_GU
 static __attribute__((unused)) EFI_GUID EFI_EXTENDED_SAL_MCA_SERVICES_PROTOCOL_GUID =
     {0x2a591128,0x6cc7,0x42b1, {0x8a,0xf0,0x58,0x93,0x3b,0x68,0x2d,0xbb}};
 
+static __attribute__((unused)) EFI_GUID EFI_MM_BASE_PROTOCOL_GUID =
+    {0xf4ccbfb7, 0xf6e0, 0x47fd, {0x9d, 0xd4, 0x10, 0xa8, 0xf1, 0x50, 0xc1, 0x91}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_ACCESS_PROTOCOL_GUID =
+    {0xc2702b74, 0x800c, 0x4131, {0x87, 0x46, 0x8f, 0xb5, 0xb8, 0x9c, 0xe4, 0xac}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_CONTROL_PROTOCOL_GUID =
+    {0x843dc720, 0xab1e, 0x42cb, {0x93, 0x57, 0x8a, 0x0, 0x78, 0xf3, 0x56, 0x1b}};
+
+static __attribute__((unused)) EFI_GUID EFI_DXE_MM_READY_TO_LOCK_PROTOCOL_GUID =
+    {0x60ff8964, 0xe906, 0x41d0, {0xaf, 0xed, 0xf2, 0x41, 0xe9, 0x74, 0xe0, 0x8e}};
+
+static __attribute__((unused)) EFI_GUID EFI_MM_COMMUNICATION2_PROTOCOL_GUID =
+    {0x378daedc, 0xf06b, 0x4446, {0x83, 0x14, 0x40, 0xab, 0x93, 0x3c, 0x87, 0xa3}};
+
 static __attribute__((unused)) EFI_GUID EFI_ACPI_SDT_PROTOCOL_GUID =
     { 0xeb97088e, 0xcfdf, 0x49c6, { 0xbe, 0x4b, 0xd9, 0x6, 0xa5, 0xb2, 0xe, 0x86 } };
+
+static __attribute__((unused)) EFI_GUID EFI_CPU_IO2_PROTOCOL_GUID =
+    {0xad61f191, 0xae5f, 0x4c0e, {0xb9, 0xfa, 0xe8, 0x69, 0xd2, 0x88, 0xc6, 0x4f}};
+
+static __attribute__((unused)) EFI_GUID EFI_SMBUS_HC_PROTOCOL_GUID =
+    {0xe49d33ed, 0x513d, 0x4634, {0xb6, 0x98, 0x6f, 0x55, 0xaa, 0x75, 0x1c, 0x1b}};
 
 static __attribute__((unused)) EFI_GUID EFI_I2C_MASTER_PROTOCOL_GUID =
     { 0xcd72881f, 0x45b5, 0x4feb, { 0x98, 0xc8, 0x31, 0x3d, 0xa8, 0x11, 0x74, 0x62 }};
@@ -951,8 +1218,71 @@ static __attribute__((unused)) EFI_GUID EFI_I2C_ENUMERATE_PROTOCOL_GUID =
 static __attribute__((unused)) EFI_GUID EFI_PEI_I2C_MASTER_PPI_GUID =
     { 0xb3bfab9b, 0x9f9c, 0x4e8b, { 0xad, 0x37, 0x7f, 0x8c, 0x51, 0xfc, 0x62, 0x80 }};
 
+static __attribute__((unused)) EFI_GUID EFI_PEI_I2C_HOST_GUID =
+    {0x3a12e52d, 0x3bd2, 0x482c, {0xa6, 0x80, 0x0f, 0xeb, 0x61, 0x9a, 0xeb, 0xef}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_I2C_BUS_CONFIGURED_GUID =
+    {0x9eade134, 0x6bb1, 0x421d, {0xac, 0xaf, 0x59, 0x0a, 0x5d, 0x2e, 0xa6, 0x3a}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_I2C_IO_GUID =
+    {0x42179ed0, 0x2fa2, 0x47c0, {0x85, 0x7e, 0x8b, 0xc0, 0x18, 0x81, 0xea, 0x97}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_I2C_BUS_CONFIGURATION_MANAGEMENT_GUID =
+    {0xe721de6f, 0x145b, 0x4532, {0xbd, 0x78, 0x9b, 0x40, 0x95, 0xc7, 0x46, 0x97}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_I2C_ENUMERATE_GUID =
+    {0xbe83f6f4, 0xe286, 0x4e70, {0xb4, 0x51, 0x1a, 0x2e, 0x42, 0xdf, 0x31, 0x03}};
+
+static __attribute__((unused)) EFI_GUID EFI_IDE_CONTROLLER_INIT_PROTOCOL_GUID =
+    {0xa1e37052, 0x80d9, 0x4e65, {0xa3, 0x17, 0x3e, 0x9a, 0x55, 0xc4, 0x3e, 0xc9}};
+
+static __attribute__((unused)) EFI_GUID EFI_DISK_INFO_PROTOCOL_GUID =
+    {0xd432a67f, 0x14dc, 0x484b, {0xb3, 0xbb, 0x3f, 0x02, 0x91, 0x84, 0x93, 0x27}};
+
+static __attribute__((unused)) EFI_GUID EFI_DISK_INFO_IDE_INTERFACE_GUID =
+    {0x5e948fe3, 0x26d3, 0x42b5, {0xaf, 0x17, 0x61, 0x2, 0x87, 0x18, 0x8d, 0xec}};
+
+static __attribute__((unused)) EFI_GUID EFI_DISK_INFO_SCSI_INTERFACE_GUID =
+    {0x8f74baa, 0xea36, 0x41d9, {0x95, 0x21, 0x21, 0xa7, 0xf, 0x87, 0x80, 0xbc}};
+
+static __attribute__((unused)) EFI_GUID EFI_DISK_INFO_USB_INTERFACE_GUID =
+    {0xcb871572, 0xc11a, 0x47b5, {0xb4, 0x92, 0x67, 0x5e, 0xaf, 0xa7, 0x77, 0x27}};
+
+static __attribute__((unused)) EFI_GUID EFI_DISK_INFO_AHCI_INTERFACE_GUID =
+    {0x9e498932, 0x4abc, 0x45af, {0xa3, 0x4d, 0x2, 0x47, 0x78, 0x7b, 0xe7, 0xc6}};
+
+static __attribute__((unused)) EFI_GUID EFI_DISK_INFO_NVME_INTERFACE_GUID =
+    {0x3ab14680, 0x5d3f, 0x4a4d, {0xbc, 0xdc, 0xcc, 0x38, 0x0, 0x18, 0xc7, 0xf7}};
+
+static __attribute__((unused)) EFI_GUID EFI_DISK_INFO_UFS_INTERFACE_GUID =
+    {0x4b3029cc, 0x6b98, 0x47fb, {0xbc, 0x96, 0x76, 0xdc, 0xb8, 0x4, 0x41, 0xf0}};
+
+static __attribute__((unused)) EFI_GUID EFI_LEGACY_REGION2_PROTOCOL_GUID =
+    {0x70101eaf, 0x85, 0x440c, {0xb3, 0x56, 0x8e, 0xe3, 0x6f, 0xef, 0x24, 0xf0}};
+
+static __attribute__((unused)) EFI_GUID EFI_PCI_HOST_BRIDGE_RESOURCE_ALLOCATION_PROTOCOL_GUID =
+    {0xCF8034BE, 0x6768, 0x4d8b, {0xB7, 0x39, 0x7C, 0xCE, 0x68, 0x3A, 0x9F, 0xBE}};
+
+static __attribute__((unused)) EFI_GUID EFI_PCI_ENUMERATION_COMPLETE_GUID =
+    { 0x30cfe3e7, 0x3de1, 0x4586, { 0xbe, 0x20, 0xde, 0xab, 0xa1, 0xb3, 0xb7, 0x93 } };
+
+static __attribute__((unused)) EFI_GUID EFI_PCI_HOT_PLUG_INIT_PROTOCOL_GUID =
+    {0xaa0e8bc1, 0xdabc, 0x46b0, {0xa8, 0x44, 0x37, 0xb8, 0x16, 0x9b, 0x2b, 0xea}};
+
+static __attribute__((unused)) EFI_GUID EFI_PCI_HOTPLUG_REQUEST_PROTOCOL_GUID =
+    {0x19cb87ab, 0x2cb9, 0x4665, {0x83, 0x60, 0xdd, 0xcf, 0x60, 0x54, 0xf7, 0x9d}};
+
+static __attribute__((unused)) EFI_GUID EFI_PCI_PLATFORM_PROTOCOL_GUID =
+    {0x7d75280, 0x27d4, 0x4d69, {0x90, 0xd0, 0x56, 0x43, 0xe2, 0x38, 0xb3, 0x41}};
+
 static __attribute__((unused)) EFI_GUID EFI_PCI_OVERRIDE_GUID =
     { 0xb5b35764, 0x460c, 0x4a06, { 0x99, 0xfc, 0x77, 0xa1, 0x7c, 0x1b, 0x5c, 0xeb } };
+
+static __attribute__((unused)) EFI_GUID EFI_INCOMPATIBLE_PCI_DEVICE_SUPPORT_PROTOCOL_GUID =
+    {0xeb23f55a, 0x7863, 0x4ac2, {0x8d, 0x3d, 0x95, 0x65, 0x35, 0xde, 0x3, 0x75}};
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_S3_RESUME2_PPI_GUID =
+    {0x6d582dbc, 0xdb85, 0x4514, {0x8f, 0xcc, 0x5a, 0xdf, 0x62, 0x27, 0xb1, 0x47}};
 
 static __attribute__((unused)) EFI_GUID EFI_S3_SAVE_STATE_PROTOCOL_GUID =
     { 0xe857caf6, 0xc046, 0x45dc, { 0xbe, 0x3f, 0xee, 0x7, 0x65, 0xfb, 0xa8, 0x87 } };
@@ -962,6 +1292,9 @@ static __attribute__((unused)) EFI_GUID EFI_S3_SMM_SAVE_STATE_PROTOCOL_GUID =
 
 static __attribute__((unused)) EFI_GUID EFI_SMBIOS_PROTOCOL_GUID =
     { 0x3583ff6, 0xcb36, 0x4940, { 0x94, 0x7e, 0xb9, 0xb3, 0x9f, 0x4a, 0xfa, 0xf7 } };
+
+static __attribute__((unused)) EFI_GUID EFI_PEI_SMBUS2_PPI_GUID =
+    {0x9ca93627, 0xb65b, 0x4324, {0xa2, 0x2, 0xc0, 0xb4, 0x61, 0x76, 0x45, 0x43}};
 
 static __attribute__((unused)) EFI_GUID EFI_SPI_CONFIGURATION_GUID =
     { 0x85a6d3e6, 0xb65b, 0x4afc, { 0xb3, 0x8f, 0xc6, 0xd5, 0x4a, 0xf6, 0xdd, 0xc8 }};
@@ -1070,6 +1403,7 @@ static __attribute__((unused)) EFI_GUID EFI_SIO_CONTROL_PROTOCOL_GUID =
 #define gEfiNvmExpressPassThruProtocolGuid  EFI_NVM_EXPRESS_PASS_THRU_PROTOCOL_GUID
 #define gEfiSdMmcPassThruProtocolGuid  EFI_SD_MMC_PASS_THRU_PROTOCOL_GUID
 #define gEfiRamDiskProtocolGuid  EFI_RAM_DISK_PROTOCOL_GUID
+#define gEfiPartitionInfoProtocolGuid  EFI_PARTITION_INFO_PROTOCOL_GUID
 #define gEfiNvdimmLabelProtocolGuid  EFI_NVDIMM_LABEL_PROTOCOL_GUID
 #define gEfiUfsDeviceConfigGuid  EFI_UFS_DEVICE_CONFIG_GUID
 #define gEfiPciRootBridgeIoProtocolGuid  EFI_PCI_ROOT_BRIDGE_IO_PROTOCOL_GUID
@@ -1109,6 +1443,7 @@ static __attribute__((unused)) EFI_GUID EFI_SIO_CONTROL_PROTOCOL_GUID =
 #define gEfiBluetoothIoProtocolGuid  EFI_BLUETOOTH_IO_PROTOCOL_GUID
 #define gEfiBluetoothConfigProtocolGuid  EFI_BLUETOOTH_CONFIG_PROTOCOL_GUID
 #define gEfiBluetoothAttributeProtocolGuid  EFI_BLUETOOTH_ATTRIBUTE_PROTOCOL_GUID
+#define gEfiBluetoothAttributeServiceBindingProtocolGuid  EFI_BLUETOOTH_ATTRIBUTE_SERVICE_BINDING_PROTOCOL_GUID
 #define gEfiBluetoothLeConfigProtocolGuid  EFI_BLUETOOTH_LE_CONFIG_PROTOCOL_GUID
 #define gEfiVlanConfigProtocolGuid  EFI_VLAN_CONFIG_PROTOCOL_GUID
 #define gEfiEapProtocolGuid  EFI_EAP_PROTOCOL_GUID
@@ -1131,6 +1466,7 @@ static __attribute__((unused)) EFI_GUID EFI_SIO_CONTROL_PROTOCOL_GUID =
 #define gEfiIpsec2ProtocolGuid  EFI_IPSEC2_PROTOCOL_GUID
 #define gEfiFtp4ServiceBindingProtocolGuid  EFI_FTP4_SERVICE_BINDING_PROTOCOL_GUID
 #define gEfiFtp4ProtocolGuid  EFI_FTP4_PROTOCOL_GUID
+#define gEfiTlsServiceBindingProtocolGuid  EFI_TLS_SERVICE_BINDING_PROTOCOL_GUID
 #define gEfiTlsProtocolGuid  EFI_TLS_PROTOCOL_GUID
 #define gEfiTlsConfigurationProtocolGuid  EFI_TLS_CONFIGURATION_PROTOCOL_GUID
 #define gEfiArpServiceBindingProtocolGuid  EFI_ARP_SERVICE_BINDING_PROTOCOL_GUID
@@ -1156,6 +1492,7 @@ static __attribute__((unused)) EFI_GUID EFI_SIO_CONTROL_PROTOCOL_GUID =
 #define gEfiMtftp4ServiceBindingProtocolGuid  EFI_MTFTP4_SERVICE_BINDING_PROTOCOL_GUID
 #define gEfiMtftp4ProtocolGuid  EFI_MTFTP4_PROTOCOL_GUID
 #define gEfiMtftp6ServiceBindingProtocolGuid  EFI_MTFTP6_SERVICE_BINDING_PROTOCOL_GUID
+#define gEfiMtftp6ProtocolGuid  EFI_MTFTP6_PROTOCOL_GUID
 #define gEfiRedfishDiscoverProtocolGuid  EFI_REDFISH_DISCOVER_PROTOCOL_GUID
 #define gEfiAuthenticationInfoProtocolGuid  EFI_AUTHENTICATION_INFO_PROTOCOL_GUID
 #define gEfiAuthenticationChapRadiusGuid  EFI_AUTHENTICATION_CHAP_RADIUS_GUID
@@ -1178,6 +1515,7 @@ static __attribute__((unused)) EFI_GUID EFI_SIO_CONTROL_PROTOCOL_GUID =
 #define gEfiCertX509Sm3Guid  EFI_CERT_X509_SM3_GUID
 #define gEfiCertExternalManagementGuid  EFI_CERT_EXTERNAL_MANAGEMENT_GUID
 #define gEfiImageSecurityDatabaseGuid  EFI_IMAGE_SECURITY_DATABASE_GUID
+#define gEfiDeviceSecurityDatabaseGuid  EFI_DEVICE_SECURITY_DATABASE_GUID
 #define gEfiHiiStandardFormGuid  EFI_HII_STANDARD_FORM_GUID
 #define gEfiHiiFontProtocolGuid  EFI_HII_FONT_PROTOCOL_GUID
 #define gEfiHiiFontExProtocolGuid  EFI_HII_FONT_EX_PROTOCOL_GUID
@@ -1207,6 +1545,8 @@ static __attribute__((unused)) EFI_GUID EFI_SIO_CONTROL_PROTOCOL_GUID =
 #define gEfiUserInfoAccessSetupRestrictedGuid  EFI_USER_INFO_ACCESS_SETUP_RESTRICTED_GUID
 #define gEfiHashServiceBindingProtocolGuid  EFI_HASH_SERVICE_BINDING_PROTOCOL_GUID
 #define gEfiHashProtocolGuid  EFI_HASH_PROTOCOL_GUID
+#define gEfiHash2ServiceBindingProtocolGuid  EFI_HASH2_SERVICE_BINDING_PROTOCOL_GUID
+#define gEfiHash2ProtocolGuid  EFI_HASH2_PROTOCOL_GUID
 #define gEfiKmsProtocolGuid  EFI_KMS_PROTOCOL_GUID
 #define gEfiKmsFormatGeneric128Guid  EFI_KMS_FORMAT_GENERIC_128_GUID
 #define gEfiKmsFormatGeneric160Guid  EFI_KMS_FORMAT_GENERIC_160_GUID
@@ -1246,38 +1586,111 @@ static __attribute__((unused)) EFI_GUID EFI_SIO_CONTROL_PROTOCOL_GUID =
 #define gEfiPaddingNoneGuid  EFI_PADDING_NONE_GUID
 #define gEfiPaddingRsaesPkcs1v1p5Guid  EFI_PADDING_RSAES_PKCS1V1P5_GUID
 #define gEfiPaddingRsaesOaepGuid  EFI_PADDING_RSAES_OAEP_GUID
+#define gEfiMemoryAttributeProtocolGuid  EFI_MEMORY_ATTRIBUTE_PROTOCOL_GUID
 #define gEfiCcMeasurementProtocolGuid  EFI_CC_MEASUREMENT_PROTOCOL_GUID
 #define gEfiCcFinalEventsTableGuid  EFI_CC_FINAL_EVENTS_TABLE_GUID
 #define gEfiTimestampProtocolGuid  EFI_TIMESTAMP_PROTOCOL_GUID
 #define gEfiResetNotificationProtocolGuid  EFI_RESET_NOTIFICATION_PROTOCOL_GUID
 #define gEfiPeiStallPpiGuid  EFI_PEI_STALL_PPI_GUID
+#define gEfiPeiReadOnlyVariable2PpiGuid  EFI_PEI_READ_ONLY_VARIABLE2_PPI_GUID
+#define gEfiSecPlatformInformationGuid  EFI_SEC_PLATFORM_INFORMATION_GUID
 #define gEfiSecPlatformInformation2Guid  EFI_SEC_PLATFORM_INFORMATION2_GUID
+#define gEfiPeiLoadedImagePpiGuid  EFI_PEI_LOADED_IMAGE_PPI_GUID
 #define gEfiSecHobDataPpiGuid  EFI_SEC_HOB_DATA_PPI_GUID
+#define gEfiPeiRecoveryModulePpiGuid  EFI_PEI_RECOVERY_MODULE_PPI_GUID
+#define gEfiPeiDeviceRecoveryModulePpiGuid  EFI_PEI_DEVICE_RECOVERY_MODULE_PPI_GUID
+#define gEfiPeiRecoveryBlockIoPpiGuid  EFI_PEI_RECOVERY_BLOCK_IO_PPI_GUID
 #define gEfiPeiRecoveryBlockIo2PpiGuid  EFI_PEI_RECOVERY_BLOCK_IO2_PPI_GUID
 #define gEfiPeiVectorHandoffInfoPpiGuid  EFI_PEI_VECTOR_HANDOFF_INFO_PPI_GUID
 #define gEfiVectorHandoffTableGuid  EFI_VECTOR_HANDOFF_TABLE_GUID
+#define gEfiPeiCpuIoPpiInstalledGuid  EFI_PEI_CPU_IO_PPI_INSTALLED_GUID
 #define gEfiPeiCapsulePpiGuid  EFI_PEI_CAPSULE_PPI_GUID
 #define gEfiPeiMpServicesPpiGuid  EFI_PEI_MP_SERVICES_PPI_GUID
 #define gEfiPeiGraphicsPpiGuid  EFI_PEI_GRAPHICS_PPI_GUID
 #define gEfiPeiGraphicsInfoHobGuid  EFI_PEI_GRAPHICS_INFO_HOB_GUID
 #define gEfiPeiGraphicsDeviceInfoHobGuid  EFI_PEI_GRAPHICS_DEVICE_INFO_HOB_GUID
+#define gEfiDxeIplPpiGuid  EFI_DXE_IPL_PPI_GUID
+#define gEfiPeiEndOfPeiPhasePpiGuid  EFI_PEI_END_OF_PEI_PHASE_PPI_GUID
+#define gEfiPeiResetPpiGuid  EFI_PEI_RESET_PPI_GUID
 #define gEfiPeiReset2PpiGuid  EFI_PEI_RESET2_PPI_GUID
+#define gEfiPeiReportProgressCodePpiGuid  EFI_PEI_REPORT_PROGRESS_CODE_PPI_GUID
+#define gEfiPeiSecurity2PpiGuid  EFI_PEI_SECURITY2_PPI_GUID
 #define gEfiPeiTemporaryRamDonePpiGuid  EFI_PEI_TEMPORARY_RAM_DONE_PPI_GUID
 #define gEfiPeiCoreFvLocationGuid  EFI_PEI_CORE_FV_LOCATION_GUID
+#define gEfiBdsArchProtocolGuid  EFI_BDS_ARCH_PROTOCOL_GUID
+#define gEfiCpuArchProtocolGuid  EFI_CPU_ARCH_PROTOCOL_GUID
+#define gEfiMetronomeArchProtocolGuid  EFI_METRONOME_ARCH_PROTOCOL_GUID
+#define gEfiMonotonicCounterArchProtocolGuid  EFI_MONOTONIC_COUNTER_ARCH_PROTOCOL_GUID
+#define gEfiRealTimeClockArchProtocolGuid  EFI_REAL_TIME_CLOCK_ARCH_PROTOCOL_GUID
+#define gEfiResetArchProtocolGuid  EFI_RESET_ARCH_PROTOCOL_GUID
+#define gEfiRuntimeArchProtocolGuid  EFI_RUNTIME_ARCH_PROTOCOL_GUID
+#define gEfiSecurityArchProtocolGuid  EFI_SECURITY_ARCH_PROTOCOL_GUID
+#define gEfiSecurityPolicyProtocolGuid  EFI_SECURITY_POLICY_PROTOCOL_GUID
+#define gEfiSecurity2ArchProtocolGuid  EFI_SECURITY2_ARCH_PROTOCOL_GUID
+#define gEfiTimerArchProtocolGuid  EFI_TIMER_ARCH_PROTOCOL_GUID
+#define gEfiVariableArchProtocolGuid  EFI_VARIABLE_ARCH_PROTOCOL_GUID
+#define gEfiVariableWriteArchProtocolGuid  EFI_VARIABLE_WRITE_ARCH_PROTOCOL_GUID
+#define gEfiCapsuleArchProtocolGuid  EFI_CAPSULE_ARCH_PROTOCOL_GUID
+#define gEfiWatchdogTimerArchProtocolGuid  EFI_WATCHDOG_TIMER_ARCH_PROTOCOL_GUID
 #define gEfiMpServicesProtocolGuid  EFI_MP_SERVICES_PROTOCOL_GUID
+#define gEfiAprioriGuid  EFI_APRIORI_GUID
+#define gEfiStatusCodeRuntimeProtocolGuid  EFI_STATUS_CODE_RUNTIME_PROTOCOL_GUID
+#define gEfiEventLegacyBootGuid  EFI_EVENT_LEGACY_BOOT_GUID
+#define gEfiEventGroupDxeDispatchGuid  EFI_EVENT_GROUP_DXE_DISPATCH_GUID
 #define gEfiEndOfDxeEventGroupGuid  EFI_END_OF_DXE_EVENT_GROUP_GUID
+#define gEfiFirmwareFileSystem2Guid  EFI_FIRMWARE_FILE_SYSTEM2_GUID
 #define gEfiFirmwareFileSystem3Guid  EFI_FIRMWARE_FILE_SYSTEM3_GUID
+#define gEfiFfsVolumeTopFileGuid  EFI_FFS_VOLUME_TOP_FILE_GUID
+#define gEfiPeiFirmwareVolumeInfoPpiGuid  EFI_PEI_FIRMWARE_VOLUME_INFO_PPI_GUID
+#define gEfiPeiFirmwareVolumeInfoPpi2Guid  EFI_PEI_FIRMWARE_VOLUME_INFO_PPI2_GUID
+#define gEfiPeiLoadFilePpiGuid  EFI_PEI_LOAD_FILE_PPI_GUID
 #define gEfiPeiDecompressPpiGuid  EFI_PEI_DECOMPRESS_PPI_GUID
+#define gEfiFirmwareVolume2ProtocolGuid  EFI_FIRMWARE_VOLUME2_PROTOCOL_GUID
+#define gEfiFirmwareVolumeBlock2ProtocolGuid  EFI_FIRMWARE_VOLUME_BLOCK2_PROTOCOL_GUID
+#define gEfiSmmFirmwareVolumeProtocolGuid  EFI_SMM_FIRMWARE_VOLUME_PROTOCOL_GUID
+#define gEfiSmmFirmwareVolumeBlockProtocolGuid  EFI_SMM_FIRMWARE_VOLUME_BLOCK_PROTOCOL_GUID
+#define gEfiHobMemoryAllocStackGuid  EFI_HOB_MEMORY_ALLOC_STACK_GUID
+#define gEfiHobMemoryAllocBspStoreGuid  EFI_HOB_MEMORY_ALLOC_BSP_STORE_GUID
+#define gEfiHobMemoryAllocModuleGuid  EFI_HOB_MEMORY_ALLOC_MODULE_GUID
+#define gEfiSmmSmramMemoryGuid  EFI_SMM_SMRAM_MEMORY_GUID
 #define gEfiPcdProtocolGuid  EFI_PCD_PROTOCOL_GUID
 #define gEfiGetPcdInfoProtocolGuid  EFI_GET_PCD_INFO_PROTOCOL_GUID
 #define gEfiPeiPcdPpiGuid  EFI_PEI_PCD_PPI_GUID
 #define gEfiGetPcdInfoPpiGuid  EFI_GET_PCD_INFO_PPI_GUID
+#define gEfiRscHandlerProtocolGuid  EFI_RSC_HANDLER_PROTOCOL_GUID
+#define gEfiPeiRscHandlerPpiGuid  EFI_PEI_RSC_HANDLER_PPI_GUID
+#define gEfiSmmRscHandlerProtocolGuid  EFI_SMM_RSC_HANDLER_PROTOCOL_GUID
+#define gEfiStatusCodeDataTypeStringGuid  EFI_STATUS_CODE_DATA_TYPE_STRING_GUID
+#define gEfiStatusCodeSpecificDataGuid  EFI_STATUS_CODE_SPECIFIC_DATA_GUID
+#define gEfiSalMcaInitPmiProtocolGuid  EFI_SAL_MCA_INIT_PMI_PROTOCOL_GUID
+#define gEfiMmSwDispatchProtocolGuid  EFI_MM_SW_DISPATCH_PROTOCOL_GUID
+#define gEfiMmSxDispatchProtocolGuid  EFI_MM_SX_DISPATCH_PROTOCOL_GUID
+#define gEfiMmPeriodicTimerDispatchProtocolGuid  EFI_MM_PERIODIC_TIMER_DISPATCH_PROTOCOL_GUID
+#define gEfiMmUsbDispatchProtocolGuid  EFI_MM_USB_DISPATCH_PROTOCOL_GUID
+#define gEfiMmGpiDispatchProtocolGuid  EFI_MM_GPI_DISPATCH_PROTOCOL_GUID
+#define gEfiMmStandbyButtonDispatchProtocolGuid  EFI_MM_STANDBY_BUTTON_DISPATCH_PROTOCOL_GUID
+#define gEfiMmPowerButtonDispatchProtocolGuid  EFI_MM_POWER_BUTTON_DISPATCH_PROTOCOL_GUID
+#define gEfiMmIoTrapDispatchProtocolGuid  EFI_MM_IO_TRAP_DISPATCH_PROTOCOL_GUID
 #define gEfiPeiMmCoreGuid  EFI_PEI_MM_CORE_GUID
+#define gEfiMmStatusCodeProtocolGuid  EFI_MM_STATUS_CODE_PROTOCOL_GUID
+#define gEfiMmCpuProtocolGuid  EFI_MM_CPU_PROTOCOL_GUID
+#define gEfiMmCpuIoProtocolGuid  EFI_MM_CPU_IO_PROTOCOL_GUID
+#define gEfiMmPciRootBridgeIoProtocolGuid  EFI_MM_PCI_ROOT_BRIDGE_IO_PROTOCOL_GUID
 #define gEfiMmReadyToLockProtocolGuid  EFI_MM_READY_TO_LOCK_PROTOCOL_GUID
 #define gEfiMmMpProtocolGuid  EFI_MM_MP_PROTOCOL_GUID
+#define gEfiMmConfigurationProtocolGuid  EFI_MM_CONFIGURATION_PROTOCOL_GUID
+#define gEfiMmEndOfPeiProtocolGuid  EFI_MM_END_OF_PEI_PROTOCOL_GUID
+#define gEfiMmUefiReadyProtocolGuid  EFI_MM_UEFI_READY_PROTOCOL_GUID
+#define gEfiMmReadyToBootProtocolGuid  EFI_MM_READY_TO_BOOT_PROTOCOL_GUID
+#define gEfiMmExitBootServicesProtocolGuid  EFI_MM_EXIT_BOOT_SERVICES_PROTOCOL_GUID
+#define gEfiMmSecurityArchProtocolGuid  EFI_MM_SECURITY_ARCH_PROTOCOL_GUID
 #define gEfiMmEndOfDxeProtocolGuid  EFI_MM_END_OF_DXE_PROTOCOL_GUID
 #define gEfiMmHandlerStateNotificationProtocolGuid  EFI_MM_HANDLER_STATE_NOTIFICATION_PROTOCOL_GUID
+#define gEfiPeiMmAccessProtocolGuid  EFI_PEI_MM_ACCESS_PROTOCOL_GUID
+#define gEfiPeiMmControlPpiGuid  EFI_PEI_MM_CONTROL_PPI_GUID
 #define gEfiDelayedDispatchPpiGuid  EFI_DELAYED_DISPATCH_PPI_GUID
+#define gEfiPeiMmConfigurationPpiGuid  EFI_PEI_MM_CONFIGURATION_PPI_GUID
+#define gEfiPeiMmCommunicationPpiGuid  EFI_PEI_MM_COMMUNICATION_PPI_GUID
 #define gEfiLegacySpiSmmControllerGuid  EFI_LEGACY_SPI_SMM_CONTROLLER_GUID
 #define gEfiExtendedSalBaseIoServicesProtocolGuid  EFI_EXTENDED_SAL_BASE_IO_SERVICES_PROTOCOL_GUID
 #define gEfiExtendedSalStallServicesProtocolGuid  EFI_EXTENDED_SAL_STALL_SERVICES_PROTOCOL_GUID
@@ -1293,17 +1706,46 @@ static __attribute__((unused)) EFI_GUID EFI_SIO_CONTROL_PROTOCOL_GUID =
 #define gEfiExtendedSalBaseServicesProtocolGuid  EFI_EXTENDED_SAL_BASE_SERVICES_PROTOCOL_GUID
 #define gEfiExtendedSalMpServicesProtocolGuid  EFI_EXTENDED_SAL_MP_SERVICES_PROTOCOL_GUID
 #define gEfiExtendedSalMcaServicesProtocolGuid  EFI_EXTENDED_SAL_MCA_SERVICES_PROTOCOL_GUID
+#define gEfiMmBaseProtocolGuid  EFI_MM_BASE_PROTOCOL_GUID
+#define gEfiMmAccessProtocolGuid  EFI_MM_ACCESS_PROTOCOL_GUID
+#define gEfiMmControlProtocolGuid  EFI_MM_CONTROL_PROTOCOL_GUID
+#define gEfiDxeMmReadyToLockProtocolGuid  EFI_DXE_MM_READY_TO_LOCK_PROTOCOL_GUID
+#define gEfiMmCommunication2ProtocolGuid  EFI_MM_COMMUNICATION2_PROTOCOL_GUID
 #define gEfiAcpiSdtProtocolGuid  EFI_ACPI_SDT_PROTOCOL_GUID
+#define gEfiCpuIo2ProtocolGuid  EFI_CPU_IO2_PROTOCOL_GUID
+#define gEfiSmbusHcProtocolGuid  EFI_SMBUS_HC_PROTOCOL_GUID
 #define gEfiI2cMasterProtocolGuid  EFI_I2C_MASTER_PROTOCOL_GUID
 #define gEfiI2cHostProtocolGuid  EFI_I2C_HOST_PROTOCOL_GUID
 #define gEfiI2cIoProtocolGuid  EFI_I2C_IO_PROTOCOL_GUID
 #define gEfiI2cBusConfigurationManagementProtocolGuid  EFI_I2C_BUS_CONFIGURATION_MANAGEMENT_PROTOCOL_GUID
 #define gEfiI2cEnumerateProtocolGuid  EFI_I2C_ENUMERATE_PROTOCOL_GUID
 #define gEfiPeiI2cMasterPpiGuid  EFI_PEI_I2C_MASTER_PPI_GUID
+#define gEfiPeiI2cHostGuid  EFI_PEI_I2C_HOST_GUID
+#define gEfiPeiI2cBusConfiguredGuid  EFI_PEI_I2C_BUS_CONFIGURED_GUID
+#define gEfiPeiI2cIoGuid  EFI_PEI_I2C_IO_GUID
+#define gEfiPeiI2cBusConfigurationManagementGuid  EFI_PEI_I2C_BUS_CONFIGURATION_MANAGEMENT_GUID
+#define gEfiPeiI2cEnumerateGuid  EFI_PEI_I2C_ENUMERATE_GUID
+#define gEfiIdeControllerInitProtocolGuid  EFI_IDE_CONTROLLER_INIT_PROTOCOL_GUID
+#define gEfiDiskInfoProtocolGuid  EFI_DISK_INFO_PROTOCOL_GUID
+#define gEfiDiskInfoIdeInterfaceGuid  EFI_DISK_INFO_IDE_INTERFACE_GUID
+#define gEfiDiskInfoScsiInterfaceGuid  EFI_DISK_INFO_SCSI_INTERFACE_GUID
+#define gEfiDiskInfoUsbInterfaceGuid  EFI_DISK_INFO_USB_INTERFACE_GUID
+#define gEfiDiskInfoAhciInterfaceGuid  EFI_DISK_INFO_AHCI_INTERFACE_GUID
+#define gEfiDiskInfoNvmeInterfaceGuid  EFI_DISK_INFO_NVME_INTERFACE_GUID
+#define gEfiDiskInfoUfsInterfaceGuid  EFI_DISK_INFO_UFS_INTERFACE_GUID
+#define gEfiLegacyRegion2ProtocolGuid  EFI_LEGACY_REGION2_PROTOCOL_GUID
+#define gEfiPciHostBridgeResourceAllocationProtocolGuid  EFI_PCI_HOST_BRIDGE_RESOURCE_ALLOCATION_PROTOCOL_GUID
+#define gEfiPciEnumerationCompleteGuid  EFI_PCI_ENUMERATION_COMPLETE_GUID
+#define gEfiPciHotPlugInitProtocolGuid  EFI_PCI_HOT_PLUG_INIT_PROTOCOL_GUID
+#define gEfiPciHotplugRequestProtocolGuid  EFI_PCI_HOTPLUG_REQUEST_PROTOCOL_GUID
+#define gEfiPciPlatformProtocolGuid  EFI_PCI_PLATFORM_PROTOCOL_GUID
 #define gEfiPciOverrideGuid  EFI_PCI_OVERRIDE_GUID
+#define gEfiIncompatiblePciDeviceSupportProtocolGuid  EFI_INCOMPATIBLE_PCI_DEVICE_SUPPORT_PROTOCOL_GUID
+#define gEfiPeiS3Resume2PpiGuid  EFI_PEI_S3_RESUME2_PPI_GUID
 #define gEfiS3SaveStateProtocolGuid  EFI_S3_SAVE_STATE_PROTOCOL_GUID
 #define gEfiS3SmmSaveStateProtocolGuid  EFI_S3_SMM_SAVE_STATE_PROTOCOL_GUID
 #define gEfiSmbiosProtocolGuid  EFI_SMBIOS_PROTOCOL_GUID
+#define gEfiPeiSmbus2PpiGuid  EFI_PEI_SMBUS2_PPI_GUID
 #define gEfiSpiConfigurationGuid  EFI_SPI_CONFIGURATION_GUID
 #define gEfiSpiNorFlashProtocolGuid  EFI_SPI_NOR_FLASH_PROTOCOL_GUID
 #define gEfiLegacySpiFlashProtocolGuid  EFI_LEGACY_SPI_FLASH_PROTOCOL_GUID

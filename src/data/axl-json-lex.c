@@ -21,7 +21,7 @@
 
     With every AXL_JSON_ALLOW_* bit clear this is RFC 8259, verified
     against the JSONTestSuite conformance corpus
-    (test/unit/axl-test-json-conformance.c). Each bit opens exactly one
+    (test/data/axl-test-json-conformance.c). Each bit opens exactly one
     json5.org extension on top of that:
       - line comments (//) and block comments
       - trailing commas in objects and arrays

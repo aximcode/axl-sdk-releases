@@ -179,6 +179,14 @@ after verifying the file is byte-identical again.
 
 ### Build gates (all must be green before commit)
 
+The implementation is in `test/axltest/runner/`; the shell
+scripts (`scripts/verify.sh`, `test/integration/run-integration.sh`,
+`scripts/which-gates.sh`, `scripts/affected-tests.py`,
+`scripts/ctest-report.py`) are shims to `axltest verify`, `axltest test`,
+`axltest select which-gates`, `axltest select affected`, and
+`axltest report` respectively (P2–P5 of the runner port,
+docs/AXL-Test-Runner-Port-Design.md §7).
+
 `./scripts/verify.sh` runs every gate below concurrently and prints one
 table (with `--affected`, also the integration and pytest tests the change
 reaches); prefer it over hand-running these individually.
@@ -210,12 +218,13 @@ covering tests and the doc gates per file, and greps for consumers of strings
 your diff removed; the table below is what it encodes, kept here to be argued
 with, not to be typed from memory.
 
-`verify.sh` has SEVEN jobs (`x64 aa64 lint gates imggates qloop docs`; the two
+`verify.sh` (`axltest verify`) has SEVEN jobs (`x64 aa64 lint gates imggates qloop docs`; the two
 gate jobs were `make` and `makeimg` until 5.0.0, and those names are refused
 with the new one), each the tests the registration labels `verify:<job>`,
 plus an eighth, `tests` -- the integration and pytest tests, which only
 `--affected` selects -- and takes
-`--affected[=REF]`, `--only=<csv>`, `--no-docs`, `--apps=<csv>` (one unit
+`--affected[=REF]`, `--only=<csv>`, `--no-docs` (refused beside `--only`, which
+names the jobs itself), `--apps=<csv>` (one unit
 binary) and `--print-ctest` (the ctest calls it would make; runs nothing). It is a CTest
 front end: ONE ctest call per tree -- x64 (units, lint, gates, imggates, docs,
 and its share of `tests`) and aa64 (units, its own gates and imggates, and its
@@ -247,7 +256,9 @@ every measurement line carries its window's `cpu_wait_ms=` (or
 `cpu_wait=unmeasured`). `lib/run-one.sh` RETRIES an UNJUDGED test (the
 retry's verdict stands) and reads UNJUDGED only when no attempt judged;
 `run-integration.sh` names and counts it apart and exits 3; ctest sees the 77
-skip. `release-suite.sh` (CI's dispatched suite too) then re-runs it ALONE and
+skip. `verify.sh` re-runs its own UNJUDGED tests alone once everything else has
+ended and reports that verdict (named; still UNJUDGED alone is exit 3).
+`release-suite.sh` (CI's dispatched suite too) re-runs the suite's ALONE and
 certifies only a judged PASS -- still UNJUDGED alone is exit 3 and no stamp,
 because that run IS the release certificate (`docs/RELEASING.md`).
 **`test-consumer-install.sh` is UNJUDGED the same way** when a package install
@@ -267,7 +278,7 @@ gates finish under it; cut the guest before optimising the gates.
 
 | what changed | the gate |
 |---|---|
-| **anything** -- the default | `verify.sh --affected` (above): the units, integration and pytest tests and gates the change reaches, both arches. Each ran unit binary is held to its own floor (`.last-pass-counts`); the TOTAL ratchet and the budget need a whole run. The pytest tests are skip-cached like the bash ones (`test/integration/py/README.md`). Commit harness edits first: a dirty `scripts/` is a harness change and selects everything (`docs/AXL-Test-Selection-Design.md`) |
+| **anything** -- the default | `verify.sh --affected` (above): the units, integration and pytest tests and gates the change reaches, both arches. Each ran unit binary is held to its own floor (`.last-pass-counts`); the TOTAL ratchet and the budget need a whole run. The pytest tests are skip-cached like the bash ones (`test/README.md`). Commit harness edits first: a dirty `scripts/` is a harness change and selects everything (`docs/AXL-Test-Selection-Design.md`) |
 | the pytest tests by name, or a narrower look | `run-integration.sh --for=<the paths>` (and `--arch AARCH64`): which-gates.sh names them by CTest name (`ctest=<ARCH>:<name>`); `run-integration.sh --affected` runs only the integration and pytest half on one arch |
 | one unit binary's C code, by name | `verify.sh --only=x64,aa64 --apps=AxlTestFoo` — **~20s against 173s**. It does NOT check the total ratchet, the wall-clock budget, or most of the cross-arch equality, and says so in its own output; each binary is held to its own floor |
 | one or a few source files, for lint only | `verify.sh --only=lint` (or `scripts/lint.sh`). INCREMENTAL: the x64-lint CMake preset re-checks exactly the TUs a change reaches, headers included -- ~2s for one file, ~60s from a cold `build/x64-lint`. There is no file-scoped form any more; it proved less than this does |
@@ -275,7 +286,7 @@ gates finish under it; cut the guest before optimising the gates.
 | a doc Sphinx BUILDS — the root `README.md`, `src/*/README.md`, or one of the twelve `docs/*.md` its guides include (`AXL-Design.md`, `AXL-SDK-Design.md`, `AXL-Coding-Style.md`, `ROADMAP.md`, `RELEASING.md`, …) | `verify.sh --only=docs` — it is a ZERO-WARNING gate |
 | prose no `.rst` includes (a handoff, `deps/*/README.md`) | **nothing** — ask `which-gates.sh`, which greps `docs/sphinx/` rather than guessing from the path. Read it yourself; that is the review prose gets |
 | `docs/sphinx/**`, the root `README.md`, `src/*/README.md` | `verify.sh --only=docs` |
-| a narrower look at C/C++, internal headers, `include/uefi/*`, `tools/`, `test/unit/`, `sdk/examples/` (the gate jobs alone) | `verify.sh --only=x64,aa64,lint,gates,imggates` — Doxygen reads only `include/axl/*.h`, so docs cannot see it |
+| a narrower look at C/C++, internal headers, `include/uefi/*`, `tools/`, the unit tests' C (`test/<module>/`), `sdk/examples/` (the gate jobs alone) | `verify.sh --only=x64,aa64,lint,gates,imggates` — Doxygen reads only `include/axl/*.h`, so docs cannot see it |
 | a PUBLIC header (`include/axl/*.h`, `*.hpp`) | `verify.sh --affected` -- which-gates routes every job (Doxygen renders it) and the selector the `@sdk` tests; a bare `verify.sh` runs no integration test |
 | a narrower look at shell tooling (`axl`, `axl-cc`, `install.sh`) | the covering integration test(s) DIRECTLY — not the suite |
 | before a push | `verify.sh --affected=@{upstream}` (everything not pushed) |
@@ -311,10 +322,10 @@ separately pays for Sphinx TWICE. `verify.sh`'s own header says so, at the
 `--only` rationale near the top.
 
 **Run ONE test by executing it directly** — `./test/integration/test-foo.sh`;
-a pytest one from `test/integration/py`: `pytest "tools/test_tools.py::test_tool[grep_match]"`,
+a pytest one from `test/`: `pytest "tools/test_tools.py::test_tool[grep_match]"`,
 a group `pytest tools`, or through CTest `ctest --test-dir build/x64-debug -R grep_match`
 / `-L module:tools -j4` (the per-test form; `-L bundle:tools` one lease per file).
-`run-integration.sh` is a **thin wrapper** (`docs/AXL-Test-Phase2-Design.md`
+`run-integration.sh` (shim: `axltest test`) is a **thin wrapper** (`docs/AXL-Test-Phase2-Design.md`
 §4.2.1): it names a list, checks it against the tree's own CTest listing,
 makes ONE `ctest` call and renders the JUnit (`scripts/ctest-report.py`). The
 list is the whole `integration` label (every bash test and each pytest file's
@@ -322,7 +333,7 @@ bundle) or one of **`--only=a.sh,b.sh`** -- an EXPLICIT list, bash tests by
 script name and pytest tests by CTest name (`pytest.tools/test_tools.py`,
 `pytest.tools/test_tools.py::test_tool[grep_match]`) -- `--for=<paths>`
 (which-gates.sh's covering tests), `--affected[=REF]` (`affected-tests.py
---format=ctest`, so a `py/` edit selects the pytest tests) or `--rerun-failed`
+--format=ctest`, so an edit in the pytest tree selects the pytest tests) or `--rerun-failed`
 (the tree's `Testing/Temporary/LastTestsFailed.log`, narrowed to integration
 and pytest tests; ctest rewrites that record only when a run fails something).
 A name the tree does not register is refused, and a filtered run is
@@ -391,7 +402,8 @@ check-build-mode).
 | `gate.check-py-shebang` | a tracked `.py` with a `__main__` entry point that does not start `#!/usr/bin/env python3` or is not committed mode 100755 (a package's `__main__.py` excepted: it runs as `-m`) |
 | `gate.check-exit-trap` | a bare `trap <cmd> EXIT` in any tracked shell (`*.sh` or a bash/sh `#!` line, extensionless entry points too): a child bash forks runs its parent's EXIT trap if a signal lands before it resets its traps, so a set command goes through `axl_trap_exit` (`scripts/axl-trap.sh`). Also a call to `axl_trap_exit`/`axl_trap_cleanup` in a file that sources nothing defining it -- `command not found` installs no trap, and the cleanup silently never runs. A shell lexer, not a grep; a bare site needs `# exit-trap: bare -- <why>`, a POSIX-sh one an entry in the gate's `EXCLUSIONS` |
 | `gate.check-pipefail-sigpipe` | a shell value or a `<` file piped into an early-exit reader -- `echo "$R" \| grep -q PAT`, `printf '%s\n' "$out" \| head -5`, `cat f \| head`, any here-string/heredoc reader feeding one (`tr <<< "$X" \| grep -q`), or any command reading a FILE through `<` feeding one (`tr -d '\r' < log \| grep -q`, which failed test-shell-status-qemu.sh in CI; a loop's `done < f \|` too). grep -q/-l/-m, head and sed `q` / awk `exit` stop reading early; the writer dies of SIGPIPE and under pipefail its 141 is the pipeline's status, so a MATCH reads as a failure and `! ... \| grep -q` reads it as absent (test-http.sh:491 once failed a correct 207 that way). Read the value directly: `grep -q PAT <<< "$R"`, `head -1 <<< "$R" \| grep -q PAT`; read a file by its name (`grep -q PAT FILE`), or `tr < FILE > COPY` first. Every tracked shell file, pipefail or not (it is inherited from whoever sources a file). Shares check-exit-trap's lexer (`scripts/axl_shell_lex.py`); other producers (`cmd \| grep -q`, `grep pat FILE \| head`) are the same trap and NOT checked. A safe site needs `# pipefail-sigpipe: ok -- <why>` |
-| `gate.check-test-registered` | a `test_*` defined in `test/unit/` that nothing calls |
+| `gate.check-test-layout` | the test tree out of its module-first layout (port design §17): a test outside `test/<module>/` (or `net/<feature>/`, `tools/<tool>/`), data outside a directory's `fixtures/`, a `test_*.py` where pytest never collects, or ANY new file in `test/integration/` -- the bash tree only shrinks: `scripts/check-test-layout.frozen` is its snapshot at the move, a deletion needs no edit, and adding a file means adding its line there in plain sight. Counts what it saw; counting nothing (or no snapshot, `test/`, `src/`) is a refusal |
+| `gate.check-test-registered` | a `test_*` defined in a unit test (`test/<module>/axl-test-*.c`) that nothing calls |
 | `gate.check-cxx-entry` | a mangled C++ firmware entry point |
 | `gate.check-examples` | an `sdk/examples/` source that no longer compiles — they ship in the distro packages, and 20 of 51 were reachable by no build rule at all |
 | `gate.check-json-dialect` | JSON parsed with a non-strict dialect in `src/`/`tools/` without a `/* json-dialect: local-file */` justification (design decision 40) |
@@ -403,22 +415,36 @@ check-build-mode).
 | `gate.check-flag-parity` | the build paths (the CMake build and its pack wrap, `axl-cc`, the CMake package `cmake/axl-config.cmake.in` installs -- which must delegate to axl-cc) disagreeing on an ABI/safety flag, a link flag, or an `objcopy -j` section. Both drifted in one afternoon: the stack protector reached 2 of 3, and a renamed relocation section reached 2 of 3 `-j` lists |
 | `gate.check-libc-overlap` | a name BOTH `libaxl.a` and newlib define where AXL's is STRONG. Two strong providers inside `axl-cc`'s `--start-group` resolve by whichever reference happens to be outstanding when each archive is scanned — adding one object once turned an uncaught `throw 42;` into five `multiple definition` errors. The line falls where the RUNTIME DEPENDENCY falls: leaf functions (`memcpy`, `strlen`) are weak so newlib's better version wins; hooks that need AXL's own init/teardown (`__cxa_atexit`, `__stack_chk_fail`, `__stack_chk_guard`) stay strong because newlib's are inert under UEFI. Checks BOTH directions |
 | `gate.check-pack-optin` | the LZMA decoder (`Lzma*`, `axl_pack_unpack`) linked into an image that never called `axl_driver_support_packed()`: probes that call only `axl_driver_load`, only `axl_image_load`, and every public loader must carry the pack DETECTION but no decoder, and two controls that opt in must carry it -- so the gate is shown able to see. A missing probe or an `nm` that cannot run is a FAIL, never "no symbols" |
-| `test-cxx-hosted-qemu.sh` (ctor fixture) | `--gc-sections` eating `.init_array`. Nothing REFERENCES an `.init_array` entry, so without `KEEP()` in the linker scripts it is collected and NO C++ global constructor runs -- silently, for as long as the C++ layer existed |
+| `test/cxxrt/test_cxx_hosted.py` (ctor fixture) | `--gc-sections` eating `.init_array`. Nothing REFERENCES an `.init_array` entry, so without `KEEP()` in the linker scripts it is collected and NO C++ global constructor runs -- silently, for as long as the C++ layer existed |
 | `gate.check-reloc-coverage` | a `DT_RELA` relocation table SPLIT across two sections (the crt0 walks `DT_RELASZ` bytes and reads past the end), or dropped by `objcopy -j`, which takes EXACT section names. A latent aa64 bug for years; `-frtti` was the first workload to trigger it |
-| `test-stack-guard-qemu.sh` | the stack protector silently not applying. `-fstack-protector-strong -mstack-protector-guard=global` is ON by default; the `guard=global` half is load-bearing on x64, where GCC otherwise reads the canary from `%fs:0x28` (glibc TLS) that UEFI never sets up |
-| `scripts/lint.sh` | clang `-Wall -Wextra` diagnostics gcc never emits, plus clang-tidy over `src/` (full config) and, bugprone-only, `test/unit/`, `tools/` and `test/integration/`, plus the C++ TUs. A wrapper over the **x64-lint CMake preset** (`cmake/AxlLint.cmake`): clang-tidy runs beside each compile and Ninja re-checks only the TUs whose source, headers, `.clang-tidy` or clang-tidy changed. It takes no file arguments. **A source in no linted target is a CONFIGURE FAILURE, not a skip** -- the preset refuses to configure and names it. That is the old "in the `find` but not the database" rule made structural: a file in no target is never analysed and would read clean (`tools/axl.c` and 60 `test/integration/*.c` once sat exactly there). The host tools (pe-set-debug, axl-efi-pack, fwtool-host), built by the host compiler, get the bugprone pass too. The preset's CTest test adds the clang warnings pass |
+| `test/runtime/test_stack_guard.py` | the stack protector silently not applying. `-fstack-protector-strong -mstack-protector-guard=global` is ON by default (asserted on every library compile command); the `guard=global` half is load-bearing for any x64 GCC whose default canary read is `%fs:0x28` (glibc TLS) that UEFI never sets up -- the hermetic bare-metal GCC's default is already global, so no disassembly can show the flag missing |
+| `scripts/lint.sh` | clang `-Wall -Wextra` diagnostics gcc never emits, plus clang-tidy over `src/` (full config) and, bugprone-only, the unit tests under `test/`, `tools/` and `test/integration/`, plus the C++ TUs. A wrapper over the **x64-lint CMake preset** (`cmake/AxlLint.cmake`): clang-tidy runs beside each compile and Ninja re-checks only the TUs whose source, headers, `.clang-tidy` or clang-tidy changed. It takes no file arguments. **A source in no linted target is a CONFIGURE FAILURE, not a skip** -- the preset refuses to configure and names it. That is the old "in the `find` but not the database" rule made structural: a file in no target is never analysed and would read clean (`tools/axl.c` and 60 `test/integration/*.c` once sat exactly there). The host tools (pe-set-debug, axl-efi-pack, fwtool-host), built by the host compiler, get the bugprone pass too. The preset's CTest test adds the clang warnings pass |
 | `scripts/build-docs.sh` | any Doxygen/Sphinx warning |
 | `test_check_leaks` (in every `test_count_results` run) | a teardown memory leak, or a test binary that printed no leak verdict at all |
 
 ### Test buckets
 
-- `test/unit/axl-test-*.c` for library code (runs in QEMU under
-  `test-axl.sh`, ratcheted).
+**Which tests run a file:** `scripts/axltest covers src/net/axl-ssh-kex.c` --
+the tests whose observed images link it, in any module (the selector's own
+upper bound, no build; `--tree build/aa64-debug` for aa64).
+
+**Laid out module first** (`docs/AXL-Test-Runner-Port-Design.md` §17): a
+module's tests live in ONE directory, `test/<module>/` (one per `src/`
+directory; `test/net/<feature>/` for `net`, `test/net/` for a test spanning
+features; `test/tools/` for the tools, `test/tools/sshd/` for sshd), holding
+its unit C, its pytest files and its `fixtures/`. A new test goes there. The
+framework is `test/axltest/` (pytest) and `test/axl-test.h` (C); the
+runner's own tests are `test/harness/`. Only the bash tests still sit in
+`test/integration/`, until P9 converts them.
+
+- `test/<module>/axl-test-*.c` for library code (runs in QEMU under
+  `test-axl.sh`, ratcheted). Each is listed by name and path in
+  `test/CMakeLists.txt`; a source no entry names fails the configure.
 - `test/integration/test-*-qemu.sh` for end-to-end tool/network
   scenarios (opt out of ratchet via `TEST_SKIP_RATCHET=1`).
-- `test/integration/py/<module>/test_*.py` -- pytest (axltest), where every
+- `test/<module>/test_*.py` -- pytest (axltest), where every
   test is headed (`docs/AXL-Pytest-Test-Framework-Design.md`; how-to in
-  `test/integration/py/README.md`). Requirements are markers, a table of
+  `test/README.md`). Requirements are markers, a table of
   `Case` rows is the test, the `guest` fixture leases a pool guest (no pool is
   a FAIL, never a skip -- except on a GitHub-hosted CI runner, which sets
   `AXL_PYTEST_HOSTED_RUNNER=1` and skips guest tests until the booted
@@ -433,7 +459,9 @@ check-build-mode).
   **`scripts/run-selftests.sh`** (~265s wall for ~355s of work over ten
   files, 2026-11-08 — 444s serial in CI before; each file declares what it
   cannot share with `# selftest-schedule: exclusive|tree`, the rest run in
-  parallel; each verdict line prints its file's time; the
+  parallel; each verdict line prints its file's time, and a failed file's
+  report prints EVERY line of its log that says FAIL (numbered), then its
+  tail (`test-run-selftests.sh`); the
   `11 passed` counts an extra stray-guest assertion — led by
   `test-runner-selftest.sh` (~140s), `test-duration-budget-selftest.sh`
   (~72s of real sleeps) and `test-gate-scoping-selftest.sh` (~50s);
@@ -506,7 +534,7 @@ Test runner has ratchet check (fails if count drops below baseline).
 | AxlService | src/service/ | axl/axl-service.h, axl-embed.h (lifecycle wrapper over AxlLoop; composes axl-loop + axl-config + axl-driver; AXL_SERVICE_DRIVER macro in axl.h) |
 | AxlSharedDriver | src/util/axl-shared-driver.c | axl/axl-shared-driver.h (thin wrappers over axl-driver + axl-protocol for the synchronous-RPC "thin launcher + resident driver" pattern; no event loop; see docs/AXL-Shared-Driver-Recipe.md + sdk/examples/shared-driver-demo/) |
 | AxlTask | src/task/ | axl/axl-task.h, axl-buf-pool.h, axl-async.h |
-| C++ layer | src/cxxrt/axl-cxxrt-terminate.cpp (the only .cpp left in src/) | axl/axl-cxx.hpp (`axl::result`), axl-arena-allocator.hpp (`axl::arena_allocator`), axl-handle.hpp (`axl::unique_handle`, opt-in per type via `AXL_DEFINE_AUTOPTR_CLEANUP`). **C0-C7 ALL SHIPPED as of 2026-08-17** — the seam headers are axl-cstr.hpp (`axl::view`/`adopt`), axl-array.hpp (`array_span` over the new `axl_array_data()`), axl-ntree.hpp (four lazy ranges), axl-radix-tree.hpp, axl-gfx-surface.hpp (`gfx_target_scope`), and axl-json.hpp (`json_document`/`json_writer`/`json_scanner`, chaining `operator[]`). Every one is HEADER-ONLY; the layer compiles no .cpp beyond the runtime glue. Exceptions WORK (`axl-c++ -fexceptions`), but are a per-TU opt-in with `-fno-exceptions` the default, so every header must be usable in both modes — which is why errors are `axl::result` and nothing throws. The standard containers are the default and need no flag -- `std::vector`/`string`/`map`/`unordered_map` work on both arches (`--hosted` is removed; passing it is an error). **ONE C++ LINK SHAPE since P4 (2026-08-17):** every C++ link carries the toolchain's `libstdc++`/`libsupc++`, the four `axl-cxxrt-*.o` glue objects and the EXCEPTIONS linker script -- `libaxl-cxx.a` and its 7 substitute sources are DELETED. That is what makes `<iostream>`/`<sstream>`/`<fstream>` work (booted both arches, `test-cxx-iostreams-qemu.sh`); it costs +46,928 `.text` on a containers image -- but quote the **`.efi`**, +100,339 (58,758 -> 159,097), and note a fixture UNDERSTATES it: a consumer measured **+153,886 to +178,118 (+28-36%)** on four real x64 tools. An iostreams image is ~734 KB of `.text`, which is why `axl::cout` (~700 B over `axl_printf`) stays the default. `axl_mem_fail_next_alloc()` NO LONGER reaches `operator new` -- that is libstdc++'s and calls newlib `malloc`, so C++ OOM fixtures must request an unsatisfiable size instead. **`axl::string` is KEPT** (decided 2026-08-16, design §9c): `std::string` HALTS on OOM under `-fno-exceptions` while `axl::string` sets `bad()`, which `axl::cin` reads to report `AXL_NO_RESOURCES` -- and it measures 564 B against `std::string`'s 1045 B. This was an "open T5 question" for a while; T5 was a doc-restructure task that closed 2026-08-14, so that phrasing was always wrong. See docs/AXL-Cxx-Design.md |
+| C++ layer | src/cxxrt/axl-cxxrt-terminate.cpp (the only .cpp left in src/) | axl/axl-cxx.hpp (`axl::result`), axl-arena-allocator.hpp (`axl::arena_allocator`), axl-handle.hpp (`axl::unique_handle`, opt-in per type via `AXL_DEFINE_AUTOPTR_CLEANUP`). **C0-C7 ALL SHIPPED as of 2026-08-17** — the seam headers are axl-cstr.hpp (`axl::view`/`adopt`), axl-array.hpp (`array_span` over the new `axl_array_data()`), axl-ntree.hpp (four lazy ranges), axl-radix-tree.hpp, axl-gfx-surface.hpp (`gfx_target_scope`), and axl-json.hpp (`json_document`/`json_writer`/`json_scanner`, chaining `operator[]`). Every one is HEADER-ONLY; the layer compiles no .cpp beyond the runtime glue. Exceptions WORK (`axl-c++ -fexceptions`), but are a per-TU opt-in with `-fno-exceptions` the default, so every header must be usable in both modes — which is why errors are `axl::result` and nothing throws. The standard containers are the default and need no flag -- `std::vector`/`string`/`map`/`unordered_map` work on both arches (`--hosted` is removed; passing it is an error). **ONE C++ LINK SHAPE since P4 (2026-08-17):** every C++ link carries the toolchain's `libstdc++`/`libsupc++`, the four `axl-cxxrt-*.o` glue objects and the EXCEPTIONS linker script -- `libaxl-cxx.a` and its 7 substitute sources are DELETED. That is what makes `<iostream>`/`<sstream>`/`<fstream>` work (booted both arches, `test/cxxrt/test_cxx_iostreams.py`); it costs +46,928 `.text` on a containers image -- but quote the **`.efi`**, +100,339 (58,758 -> 159,097), and note a fixture UNDERSTATES it: a consumer measured **+153,886 to +178,118 (+28-36%)** on four real x64 tools. An iostreams image is ~734 KB of `.text`, which is why `axl::cout` (~700 B over `axl_printf`) stays the default. `axl_mem_fail_next_alloc()` NO LONGER reaches `operator new` -- that is libstdc++'s and calls newlib `malloc`, so C++ OOM fixtures must request an unsatisfiable size instead. **`axl::string` is KEPT** (decided 2026-08-16, design §9c): `std::string` HALTS on OOM under `-fno-exceptions` while `axl::string` sets `bad()`, which `axl::cin` reads to report `AXL_NO_RESOURCES` -- and it measures 564 B against `std::string`'s 1045 B. This was an "open T5 question" for a while; T5 was a doc-restructure task that closed 2026-08-14, so that phrasing was always wrong. See docs/AXL-Cxx-Design.md |
 | AxlNet | src/net/ | axl/axl-tcp.h, axl-udp.h, axl-url.h, axl-http-server.h, axl-http-client.h, axl-inet-address.h, axl-socket.h, axl-socket-client.h, axl-net.h (umbrella) |
 | AxlTls | src/net/ | axl/axl-tls.h (mbedTLS is always compiled in; `--gc-sections` keeps it out of any image that never calls `axl_tls_init`) |
 | AxlCrypto | src/net/ | axl/axl-crypto.h (PK sign/verify, AEAD, ECDH, AES-CTR). **`AXL_PK_ED25519` is RESERVED and unimplemented** — mbedTLS 3.6.3 has no twisted-Edwards curve at all, so it is a vendoring project, not a config flag (`docs/superpowers/specs/2026-08-21-ed25519-design.md`) |
@@ -593,9 +621,13 @@ src/
   backend/                     axl-backend.h (internal API)
     native/                    axl-backend-native.c (core backend), axl-backend-native-event.c (events + timers + close-debug ring), axl-backend-native-mp.c (MP services)
   crt0/                        axl-crt0-native.c (UEFI entry point stub, bridges int main → _AxlEntry)
-test/
-  unit/                        52 test binaries (AXL_UNIT_TESTS in test/unit/CMakeLists.txt)
-  integration/                 QEMU test runner + HTTP integration tests
+test/                          module first (docs/AXL-Test-Runner-Port-Design.md §17)
+  <module>/                    one per src/ dir: axl-test-*.c, test_*.py, fixtures/
+  net/<feature>/  tools/       net by feature (ssh, crypto, jose, ...); the tools' tests
+  CMakeLists.txt               the 52 unit binaries (AXL_UNIT_TESTS: name + path)
+  axl-test.h  axltest/         the C and the pytest frameworks (axltest.runner is the runner)
+  harness/                     the runner's own tests
+  integration/                 the bash tests + their harness, until P9 converts them
     test-axl.sh                QEMU test runner (ratchet: fails if count drops)
     common-test.sh             Shared test helpers
 tools/
@@ -662,7 +694,7 @@ but missing from the manifest.
 Shell Spec 2.2 is PDF-only; Shell protocols remain hand-written in
 `axl-uefi-extra.h`.
 
-**Stats:** 275 definitions extracted, 327 GUIDs, 0 compile errors.
+**Stats:** 472 definitions extracted, 438 GUIDs, 0 compile errors.
 
 ## Build
 

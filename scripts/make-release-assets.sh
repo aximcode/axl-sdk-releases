@@ -15,7 +15,7 @@
 # REPRODUCIBLE, and checked (test-release-reproducible.sh): `cpack -G
 # External` stages the components and cmake/AxlPackTar.cmake packs the
 # staged root with `tar --sort=name --owner=0 --group=0 --numeric-owner
-# --mtime=@$SOURCE_DATE_EPOCH | gzip -n`, SOURCE_DATE_EPOCH from the commit.
+# --mtime=@$SOURCE_DATE_EPOCH | gzip -n -6`, SOURCE_DATE_EPOCH from the commit.
 # CPack's own archive writer (TGZ) is not used: it records the builder's user
 # and group NAMES, and lists entries in the staging directory's readdir
 # order, which on ext4 is a per-filesystem hash -- two runners, two archives

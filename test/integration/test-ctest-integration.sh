@@ -35,8 +35,19 @@ source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/axl-trap.sh"   # axl_trap_e
 
 set -uo pipefail
 
+# It deletes and rewrites the tree's resource spec, and reads other files the
+# tree's every ctest listing writes: in the shared trees that raced the rest
+# of the suite (without the spec, ctest runs NO test). So it runs itself in a
+# project of its own, both trees configured.
+# shellcheck source=lib/private-tree.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/private-tree.sh"
+private_reexec "$0" "$@"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
+# The source tree the registration is of: here the project is a private one,
+# a link farm of it, whose trees are configured from the real root.
+SRC_ROOT="$(dirname "$(readlink -f "$PROJECT_DIR/CMakeLists.txt")")"
 # The CMake CI and the release use, run alone or under the suite
 # (scripts/axl-cmake-pin.sh): a local pass must be the one CI would see.
 source "$PROJECT_DIR/scripts/axl-cmake-pin.sh"
@@ -139,7 +150,7 @@ check "it requires the build-once and temp-base fixtures" \
 # build tree's test/integration, where a test's `cmake --preset` found no
 # presets (test-cmake-ccache.sh failed exactly so on the first ctest run).
 check "it runs from the source root, as under the runner" \
-    "$(sed -n 's/^WORKING_DIRECTORY=//p' <<< "$tar")" "$PROJECT_DIR"
+    "$(sed -n 's/^WORKING_DIRECTORY=//p' <<< "$tar")" "$SRC_ROOT"
 check "it runs through lib/run-one.sh" \
     "$(sed -n 's/^COMMAND=//p' <<< "$tar" | grep -c 'lib/run-one.sh .*test-tar-qemu.sh$')" "1"
 check "AXL_IT_TIMEOUT sets TIMEOUT at ctest time (no reconfigure)" \
@@ -680,14 +691,14 @@ pycache() {   # pycache NAME [ENV...] -> its AXL_PYTEST_CACHE entries, |-joined
 }
 check "a pytest test is told the skip cache's directory, once" \
     "$(pycache "$PYT" -u AXL_IT_CACHE -u AXL_IT_CACHE_DIR AXL_PYTEST_CACHE=/stray)" \
-    "AXL_PYTEST_CACHE=$PROJECT_DIR/test/integration/.test-cache"
+    "AXL_PYTEST_CACHE=$SRC_ROOT/test/integration/.test-cache"
 check "...AXL_IT_CACHE_DIR's, when a run names a private one" \
     "$(pycache "$PYT" -u AXL_IT_CACHE AXL_IT_CACHE_DIR="$WORK/pycache")" "AXL_PYTEST_CACHE=$WORK/pycache"
 check "...set EMPTY when the run turned the cache off (AXL_IT_CACHE=0)" \
     "$(pycache "$PYT" AXL_IT_CACHE=0 AXL_PYTEST_CACHE=/stray)" "AXL_PYTEST_CACHE="
 check "...and the bundle too" \
     "$(pycache 'pytest.tools/test_tools.py' -u AXL_IT_CACHE -u AXL_IT_CACHE_DIR)" \
-    "AXL_PYTEST_CACHE=$PROJECT_DIR/test/integration/.test-cache"
+    "AXL_PYTEST_CACHE=$SRC_ROOT/test/integration/.test-cache"
 
 echo "=== verify.sh's jobs are labels: verify:<job> (docs/AXL-Test-Phase2-Design.md §4.2.2) ==="
 # The registration states which tests each verify job runs, so verify.sh

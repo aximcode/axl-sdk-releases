@@ -514,7 +514,7 @@ echo "=== every entry point that runs cmake or ctest asks for the pinned one ===
 # unless it is named below with why. A list of the scripts that should call
 # it would miss the next one.
 NEVER_REAL=(
-    # Sourced libraries: their callers (verify.sh, run-integration.sh) pin.
+    # Sourced libraries: their callers (release-suite.sh; the registration tests) pin.
     test/integration/lib/ctest-session.sh
     test/integration/lib/ctest-registration-lib.sh
     # Drive only stubs of cmake/ctest that the test itself puts on PATH.
@@ -543,8 +543,8 @@ runs_cmake="$(cd "$PROJECT_DIR" && git ls-files '*.sh' | while read -r f; do
         | grep -E '(^|[;&|({`!]|\$\()[[:space:]]*((if|then|do|else|env|exec|timeout[[:space:]]+[0-9]+)[[:space:]]+)*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(cmake|ctest)([[:space:]]|$)' \
         > /dev/null && echo "$f"
 done)"
-check "control: the scan finds the entry points it must (axl-build.sh, lint.sh, verify.sh's ctest)" \
-    "$(grep -cxE 'scripts/(axl-build|lint|verify)\.sh' <<< "$runs_cmake")" "3"
+check "control: the scan finds the entry points it must (axl-build.sh, lint.sh; verify.sh is a shim since P5)" \
+    "$(grep -cxE 'scripts/(axl-build|lint)\.sh' <<< "$runs_cmake")" "2"
 missing="$(while read -r f; do
     [[ -n "$f" ]] || continue
     [[ " ${NEVER_REAL[*]} " == *" $f "* ]] && continue
@@ -554,25 +554,31 @@ done <<< "$runs_cmake")"
 check "every script that runs cmake or ctest calls axl_use_pinned_cmake" "$missing" ""
 
 # AND THE PYTHON ONES: a tracked Python file under scripts/, the test
-# framework (test/integration/py), test/integration/lib or test/pool -- a .py,
+# framework (test/axltest), the pytest tree, test/integration/lib or test/pool -- a .py,
 # or an extensionless one with a python #! line -- that
 # names cmake or ctest as an argv word ("ctest", ...) must ask for the pinned
 # one: use_pinned_cmake (axltest.runner.tree, the helper ported), or the
 # shell's axl_use_pinned_cmake it runs. Inverted as the shell scan is.
 NEVER_REAL_PY=(
-    # A library: its one caller, axltest.runner.test, pins before using it.
-    test/integration/py/axltest/runner/run.py
+    # A library: its callers, axltest.runner.test and .verify, pin before using it.
+    test/axltest/runner/run.py
     # Its "ctest" is a --format choice; it lists with the tree's own ctest.
-    test/integration/py/axltest/runner/select/affected.py
+    test/axltest/runner/select/affected.py
+    # ...and its tests' and `axltest covers`': they ask the preview for
+    # fmt="ctest", running no ctest.
+    test/harness/test_runner_select_preview.py
+    test/axltest/runner/select/covers.py
+    test/harness/test_runner_covers.py
     # The helper itself (use_pinned_cmake is defined here, and runs the
     # binaries it found by path).
-    test/integration/py/axltest/runner/tree.py
+    test/axltest/runner/tree.py
     # Tests of the runner: their "cmake"/"ctest" are stand-ins they write.
-    test/integration/py/harness/test_runner_tree.py
-    test/integration/py/harness/test_runner_test_units.py
+    test/harness/test_runner_tree.py
+    test/harness/test_runner_test_units.py
+    # Its "cmake" is a directory name: the mirror checkout links cmake/ in.
+    test/harness/test_runner_verify.py
 )
-py_runs="$(cd "$PROJECT_DIR" && git ls-files 'scripts/*' 'test/integration/py/*' \
-        'test/integration/lib/*.py' 'test/pool/*' | while read -r f; do
+py_runs="$(cd "$PROJECT_DIR" && git ls-files 'scripts/*' 'test/*.py' 'test/pool/*' | while read -r f; do
     case "$f" in
         *.py) ;;
         *) [[ "$(head -c 200 "$f" | head -1)" == '#!'*python* ]] || continue ;;
@@ -580,8 +586,11 @@ py_runs="$(cd "$PROJECT_DIR" && git ls-files 'scripts/*' 'test/integration/py/*'
     sed -e 's/[[:space:]]#.*$//' -e '/^[[:space:]]*#/d' "$f" \
         | grep -E "[\"'](cmake|ctest)[\"'][[:space:]]*[],)]" > /dev/null && echo "$f"
 done)"
-check "control: the Python scan finds the runner's own (axltest test, which-gates' port)" \
-    "$(grep -cxE 'test/integration/py/axltest/runner/(test|select/gates)\.py' <<< "$py_runs")" "2"
+# (which-gates' port, select/gates.py, ran the PATH's ctest until §6 S4; it
+# lists with the tree's own now, by its CMakeCache.txt path, as affected.py
+# does, so the scan rightly no longer finds it.)
+check "control: the Python scan finds the runner's own (axltest test, axltest verify)" \
+    "$(grep -cxE 'test/axltest/runner/(test|verify|select/gates)\.py' <<< "$py_runs")" "2"
 # The ask is a CALL, read by the parser (lib/py-calls.py): use_pinned_cmake(...)
 # in code, or axl_use_pinned_cmake handed to a shell to run (a `bash -c` argv,
 # an exec call's string). A docstring, a comment, or a message that names it

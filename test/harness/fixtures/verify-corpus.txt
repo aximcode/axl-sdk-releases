@@ -1,0 +1,117 @@
+# verify.sh --print-ctest / refusal corpus (harness/test_runner_verify.py).
+# LOCALES | CHECKOUT | WORDS... -- ARGS: each row runs under each locale named
+# (an LC_ALL value; LANG=C: no other locale variable; ENV-I: `env -i` with a
+# PATH alone), by the shim, from the same cwd ({W}/cwd), and must give its
+# answer in verify-golden.json byte for byte (status, stdout, stderr), once each
+# log directory's random suffix (axl-verify.XXXXXX) and {W} are the same. record_goldens.py
+# records those, held to the bash verify.sh from git history; a real row (below)
+# runs that bash beside the shim instead. After a new row: record_goldens.py.
+# CHECKOUT: stub -- lib/verify-stub.sh's stub checkout ({S}), built fresh for
+# each run: stub ctest, cmake, python3 (for ctest-report.py), nproc, the
+# selector and which-gates, and the stub trees' listings; real -- a mirror of
+# THIS checkout (its scripts, test/, cmake/, include/ and build/ trees linked)
+# with the real ctest, test-axl.sh and the trees' own registrations.
+# WORDS: K=V sets, -K unsets; ctl:NAME=TEXT writes the stub's ctl/NAME;
+# put:PATH=TEXT writes {S}/PATH (a listing, a stage). Words are split on
+# blanks; in a value \n is a newline, \s a space and \q a single quote.
+# Rows never start a run: the characterisation selftests own those.
+# `LOCALES !V1 | ...`: a §6 fix (P6) makes the shim differ from the bash
+# there on purpose; the recording refuses a row where it no longer does.
+#
+# -- every job set's environment and argv (the golden matrix's) --
+C,en_US.UTF-8 | stub | -- --print-ctest
+C,en_US.UTF-8 | stub | -- --print-ctest --no-docs
+C,en_US.UTF-8 | stub | -- --print-ctest --only=x64
+C,en_US.UTF-8 | stub | -- --print-ctest --only=aa64
+C,en_US.UTF-8 | stub | -- --print-ctest --only=lint
+C,en_US.UTF-8 | stub | -- --print-ctest --only=gates
+C,en_US.UTF-8 | stub | -- --print-ctest --only=imggates
+C,en_US.UTF-8 | stub | -- --print-ctest --only=qloop
+C,en_US.UTF-8 | stub | -- --print-ctest --only=docs
+C,en_US.UTF-8 | stub | -- --print-ctest --only=x64,aa64,lint,gates,imggates,qloop,docs
+C,en_US.UTF-8 | stub | -- --print-ctest --only=aa64,gates
+C,en_US.UTF-8 | stub | -- --print-ctest --only=x64,imggates
+LANG=C,ENV-I | stub | -- --print-ctest --only=x64,aa64,qloop
+# -- --apps --
+C,en_US.UTF-8 | stub | -- --print-ctest --only=x64 --apps=AxlTestAlpha
+C,en_US.UTF-8 | stub | -- --print-ctest --only=x64,aa64 --apps=AxlTestAlpha,AxlTestBeta
+C,en_US.UTF-8 | stub | -- --print-ctest --only=aa64 --apps=AxlTestBeta
+C,en_US.UTF-8 | stub | -- --print-ctest --only=x64,gates --apps=AxlTestAlpha
+C,en_US.UTF-8 | stub | -- --print-ctest --only=x64 --apps=AxlTestAlpha,AxlTestAlpha
+C,en_US.UTF-8 !V2 | stub | -- --print-ctest --only=x64 --apps=AxlTestAlpha --apps=AxlTestBeta
+C,en_US.UTF-8 | stub | -- --print-ctest --only=x64 --apps=AxlTestGamma
+C,en_US.UTF-8 | stub | -- --print-ctest --only=aa64 --apps=AxlTestGamma,AxlTestAlpha
+C,en_US.UTF-8 | stub | -- --only=x64 --apps=AxlTestNope
+C,en_US.UTF-8 | stub | -- --only=x64 --apps=AxlTestOmitted
+C,en_US.UTF-8 | stub | -- --only=lint --apps=AxlTestAlpha
+C,en_US.UTF-8 | stub | -- --apps=
+C,en_US.UTF-8 | stub | ctl:listapps.rc=5 -- --only=x64 --apps=AxlTestAlpha
+C,en_US.UTF-8 | stub | ctl:skipped.rc=1 -- --only=x64 --apps=AxlTestAlpha
+C,en_US.UTF-8 | stub | ctl:listapps.empty= -- --only=x64 --apps=AxlTestAlpha
+# -- parsing and refusals --
+C,en_US.UTF-8 | stub | -- --only=
+C,en_US.UTF-8 | stub | -- --only=make
+C,en_US.UTF-8 | stub | -- --only=makeimg
+C,en_US.UTF-8 | stub | -- --only=x64,,aa64
+C,en_US.UTF-8 | stub | -- --only=x64,bogus
+C,en_US.UTF-8 !V2 | stub | -- --print-ctest --only=x64 --only=aa64
+C,en_US.UTF-8 !V1 | stub | -- --print-ctest --no-docs --only=docs
+C,en_US.UTF-8 | stub | -- --only=tests
+C,en_US.UTF-8 | stub | -- --bogus
+C,en_US.UTF-8 | stub | -- --lint-files=src/a.c
+C,LANG=C !V2 !V1 !V3 | stub | -- --help
+C,en_US.UTF-8 | stub | -- --bogus --help
+C,en_US.UTF-8 !V2 !V1 !V3 | stub | -- --help --bogus
+C,en_US.UTF-8 !V2 !V1 !V3 | stub | -- --only=nosuchjob --help
+C,en_US.UTF-8 | stub | ctl:list-fail-x64-debug= -- --print-ctest --only=x64
+C,en_US.UTF-8 !V4 | stub | ctl:list-fail-x64-debug= -- --print-ctest --only=qloop
+C,en_US.UTF-8 | stub | put:build/x64-debug/stub-listing.json={"kind":"ctestInfo","tests":[{"name":"gate.lint","properties":[{"name":"LABELS","value":["verify:lint"]}]}]} -- --print-ctest --only=x64
+# -- the environment: the pool, the agent, the budget, the scrub, nproc --
+C,en_US.UTF-8 | stub | AXL_VERIFY_POOL=0 -- --print-ctest --only=x64,qloop
+C,en_US.UTF-8 | stub | AXL_VERIFY_POOL={W}/pool.sock -- --print-ctest --only=x64,aa64,qloop
+C,en_US.UTF-8 | stub | AXL_VERIFY_POOL_AGENT=stub-agent:4000 -- --print-ctest --only=x64,qloop
+C,en_US.UTF-8 | stub | AXL_VERIFY_UNIT_BUDGET=300 -- --print-ctest --only=x64,lint
+C,en_US.UTF-8 | stub | AXL_VERIFY_UNIT_BUDGET=12s -- --print-ctest --only=x64
+C,en_US.UTF-8 | stub | AXL_IT_Z=1 AXL_IT_A=1 AXL_PREP_X=1 AXL_ONE_Q=1 AXL_UNIT_B=1 AXL_UNIT_A=1 AXL_TEST_CACHE= TEST_MAX_DURATION=9 TEST_SKIP_RATCHET=1 TEST_APPS_ONLY=x TEST_TIMEOUT_SCALE=3 -- --print-ctest --only=qloop
+C,en_US.UTF-8 | stub | ctl:nproc=fail -- --print-ctest --only=x64
+C,en_US.UTF-8 | stub | ctl:nproc=1 -- --print-ctest --only=x64,aa64
+C,en_US.UTF-8 | stub | ctl:nproc=16 -- --print-ctest --only=x64,qloop
+C,en_US.UTF-8 !V4 | stub | put:build/x64-debug/stub-listing.json={"kind":"ctestInfo","tests":[\n{"name":"unit.one-boot","properties":[{"name":"LABELS","value":["unit"]}]},\n{"name":"unit.AxlTestAlpha","properties":[{"name":"LABELS","value":["verify:x64"]},{"name":"ENVIRONMENT","value":["TEST_TIMEOUT_SCALE=2","AXL_ONE_POOL_SOCK=/nonexistent/stub-one.sock"]}]},\n{"name":"unit.AxlTestBeta","properties":[{"name":"LABELS","value":["verify:x64"]},{"name":"ENVIRONMENT","value":["AXL_ONE_POOL_SOCK=/nonexistent/stub-two.sock"]}]},\n{"name":"unit.inventory","properties":[{"name":"LABELS","value":["verify:x64"]}]}]} -- --print-ctest --only=x64,qloop
+C,en_US.UTF-8 | stub | put:build/x64-debug/stub-listing.json={"kind":"ctestInfo","tests":[{"name":"unit.one-boot","properties":[{"name":"LABELS","value":["verify:x64"]}]},{"name":"integration.pool","command":["/usr/bin/bash","-c","echo\s\qthe\spool\sis\soff:\sAXL_IT_POOL=0\q"]}]} -- --print-ctest --only=x64
+C,en_US.UTF-8 | stub | TMPDIR={W}/t\sm\qé$p -- --print-ctest --only=x64
+# -- the stale stage, and a prep user in no job --
+C,en_US.UTF-8 | stub | put:stage-stale/include/axl-sdk/axl/axl.h=/*\solder\s*/ AXL_SDK_PREFIX={S}/stage-stale put:build/x64-debug/stub-listing.json={"kind":"ctestInfo","tests":[\n{"name":"unit.AxlTestAlpha","properties":[{"name":"FIXTURES_REQUIRED","value":["integration.prep"]}]},\n{"name":"unit.inventory","properties":[{"name":"FIXTURES_REQUIRED","value":["integration.prep"]}]},\n{"name":"unit.one-boot","properties":[{"name":"LABELS","value":["verify:x64"]},{"name":"FIXTURES_REQUIRED","value":["integration.prep"]}]},\n{"name":"gate.lint","properties":[{"name":"LABELS","value":["verify:lint"]}]}]} -- --print-ctest --only=x64,lint
+C,en_US.UTF-8 | stub | put:stage-stale/include/axl-sdk/axl/axl.h=/*\solder\s*/ AXL_SDK_PREFIX={S}/stage-stale put:build/x64-debug/stub-listing.json={"kind":"ctestInfo","tests":[{"name":"unit.one-boot","properties":[{"name":"LABELS","value":["verify:x64"]},{"name":"FIXTURES_REQUIRED","value":["integration.prep"]}]}]} -- --print-ctest --only=x64
+C,en_US.UTF-8 | stub | put:stage-same/include/axl-sdk/axl/axl.h=/*\sstub\s*/\n AXL_SDK_PREFIX={S}/stage-same put:build/x64-debug/stub-listing.json={"kind":"ctestInfo","tests":[{"name":"unit.one-boot","properties":[{"name":"LABELS","value":["verify:x64"]},{"name":"FIXTURES_REQUIRED","value":["integration.prep"]}]}]} -- --print-ctest --only=x64
+C,en_US.UTF-8 | stub | put:build/x64-debug/stub-listing.json={"kind":"ctestInfo","tests":[\n{"name":"unit.one-boot","properties":[{"name":"LABELS","value":["verify:x64"]},{"name":"FIXTURES_REQUIRED","value":["integration.prep"]}]},\n{"name":"weird.thing","properties":[{"name":"LABELS","value":["verify:x64"]},{"name":"FIXTURES_REQUIRED","value":["integration.prep"]}]}]} -- --print-ctest --only=x64
+# -- --affected (the selector and which-gates are the stub's) --
+C,en_US.UTF-8 | stub | -- --affected --affected
+C,en_US.UTF-8 | stub | -- --affected=
+C,en_US.UTF-8 | stub | -- --affected --apps=AxlTestAlpha
+C,en_US.UTF-8 | stub | -- --only=lint --affected
+C,en_US.UTF-8 | stub | -- --only=tests --print-ctest
+C,en_US.UTF-8 | stub | ctl:sel-X64.out=unit.AxlTestAlpha -- --print-ctest --only=x64 --affected
+C,en_US.UTF-8 !V3 | stub | ctl:sel-X64.out=unit.AxlTestBeta\nunit.AxlTestAlpha ctl:sel-AARCH64.out=unit.AxlTestAlpha -- --print-ctest --only=x64,aa64 --affected=v1.0
+C,en_US.UTF-8 | stub | ctl:sel-X64.out= -- --print-ctest --only=x64,lint --affected
+C,en_US.UTF-8 | stub | ctl:sel-X64.out=unit.AxlTestOmitted -- --print-ctest --only=x64 --affected
+C,en_US.UTF-8 | stub | ctl:sel-X64.out=unit.AxlTestOmitted\nunit.AxlTestAlpha -- --print-ctest --only=x64 --affected
+C,en_US.UTF-8 !V3 | stub | ctl:sel-X64.out=unit.AxlTestAlpha\nintegration.test-foo\nintegration.test-bar\npytest.tools/test_tools.py ctl:sel-AARCH64.out=unit.AxlTestBeta\nunit-mp.AxlTestBeta\nintegration.test-foo AXL_VERIFY_UNIT_BUDGET=300 -- --print-ctest --only=x64,tests,qloop --affected
+C,en_US.UTF-8 | stub | ctl:sel-X64.out=integration.test-foo -- --print-ctest --only=tests --affected
+C,en_US.UTF-8 | stub | ctl:sel-X64.out= -- --print-ctest --only=x64,tests --affected
+C,en_US.UTF-8 | stub | ctl:sel.rc=3 -- --print-ctest --only=x64 --affected
+C,en_US.UTF-8 | stub | ctl:sel-X64.out=bogus.line -- --print-ctest --only=x64 --affected
+C,en_US.UTF-8 | stub | ctl:sel-X64.out=integration.test-nope -- --print-ctest --only=x64,tests --affected
+C,en_US.UTF-8 | stub | ctl:skipped.rc=1 ctl:sel-X64.out=unit.AxlTestAlpha -- --print-ctest --only=x64 --affected
+C,en_US.UTF-8 !V3 | stub | ctl:wg.jobs=lint,docs ctl:sel-X64.out=unit.AxlTestAlpha\nintegration.test-foo ctl:sel-AARCH64.out=integration.test-foo -- --print-ctest --affected
+C,en_US.UTF-8 | stub | ctl:wg.jobs=lint,docs,qloop -- --print-ctest --affected --no-docs
+C,en_US.UTF-8 | stub | ctl:wg.jobs= -- --print-ctest --affected
+C,en_US.UTF-8 | stub | ctl:wg.jobs=docs -- --print-ctest --affected=v2.0
+C,en_US.UTF-8 !V3 | stub | ctl:wg.jobs=x64,gates,,imggates ctl:sel-AARCH64.out=unit.AxlTestBeta -- --print-ctest --affected
+LANG=C,ENV-I !V3 | stub | ctl:wg.jobs=lint ctl:sel-X64.out=unit.AxlTestAlpha -- --print-ctest --affected
+C,en_US.UTF-8 | stub | AXL_WHICH_GATES={W}/wg-fail.sh -- --print-ctest --affected
+C,en_US.UTF-8 | stub | AXL_WHICH_GATES={W}/wg-nojobs.sh -- --print-ctest --affected
+# -- the real registration (this checkout's trees, the pool off) --
+C,en_US.UTF-8 | real | AXL_VERIFY_POOL=0 -- --print-ctest
+C,en_US.UTF-8 | real | AXL_VERIFY_POOL=0 -- --print-ctest --only=x64,aa64 --apps=AxlTestMem,AxlTestString
+C,en_US.UTF-8 | real | AXL_VERIFY_POOL=0 -- --print-ctest --only=gates,imggates,qloop
+C,en_US.UTF-8 | real | AXL_VERIFY_POOL=0 -- --only=x64 --apps=AxlTestNoSuchThing
