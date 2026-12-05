@@ -38,15 +38,9 @@ void md5_init(Md5State *s);
 void md5_update(Md5State *s, const uint8_t *data, size_t len);
 void md5_final(Md5State *s, uint8_t out[16]);
 
-typedef struct {
-    uint32_t state[5];
-    uint64_t count;
-    uint8_t  buffer[64];
-} Sha1State;
-
-void sha1_init(Sha1State *s);
-void sha1_update(Sha1State *s, const uint8_t *data, size_t len);
-void sha1_final(Sha1State *s, uint8_t out[20]);
+/* SHA-1 has its own header: library code that needs SHA-1 alone includes it
+   rather than this one (axl-sha1.h says why). */
+#include "axl-sha1.h"
 
 typedef struct {
     uint32_t state[8];

@@ -1,6 +1,6 @@
 """guest.py -- one leased pool guest, driven from Python.
 
-A Guest is a lease (axlpool's PoolClient) plus ONE Transport to the guest
+A Guest is a lease (poolclient's PoolClient) plus ONE Transport to the guest
 (axltest.transport: the HTTP agent today, a qemu-ga channel later): files
 go into the guest's working directory, Shell lines run there, and each line
 comes back as a Run (axltest.run) -- its status (the value the Shell leaves
@@ -19,7 +19,7 @@ created set unless the class resets by snapshot (lease_mark_file), set BEFORE
 every line that can change the guest (entering the working directory, and
 run()), taken aside around a restore and dropped only when the restore
 succeeded (put_mark). `env` names it in AXL_POOL_USED_MARK_FILE, so a
-subprocess a test starts on this lease (run-qemu.sh, `axlpool exec`) reads
+subprocess a test starts on this lease (run-qemu.sh, `axlvmpool exec`) reads
 and keeps the same mark.
 """
 from __future__ import annotations
@@ -275,7 +275,7 @@ class Guest:
         _run_leased): the lease's environment (pool.py Lease.env),
         AXL_POOL_LEASE_MS, AXL_POOL_SOCKET, the class's run-qemu.sh options
         and agent latency (client.py class_env_for), and the guest-used mark --
-        so a subprocess run on this lease (run-qemu.sh, `axlpool exec`) sees
+        so a subprocess run on this lease (run-qemu.sh, `axlvmpool exec`) sees
         the lease as it would under `axlvmpool lease`."""
         env = dict(cast("dict[str, str]", self._held()["env"]))
         env["AXL_POOL_LEASE_MS"] = str(self.timing.lease_ms)

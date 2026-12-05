@@ -1298,7 +1298,7 @@ CMake unless `AXL_BUILD_BACKEND=make`.
     caller's `TMPDIR`: even `/var/tmp` overflows by a byte. The pool now
     refuses a state dir whose sockets would not fit, by name, where it
     builds them (`guest.py` `check_sock_paths`, at boot and cold start), and
-    `pool-cases-lib.sh` checks the whole budget up front. Six hex can
+    the (since retired) `pool-cases-lib.sh` checked the whole budget up front. Six hex can
     collide between trees, so the root names its tree in a marker (a regular
     file, read with a size limit) and setup refuses another tree's rather
     than wiping it. The marker IS the claim: written exclusively after a

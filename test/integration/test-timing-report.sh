@@ -5,7 +5,7 @@
 # fixtures/timing-report/expected.txt says.
 #
 # The fixture logs are written in the TIMING line formats that common-test.sh,
-# scripts/run-qemu.sh, lib/run-one.sh and `axlpool lease` produce (see the
+# scripts/run-qemu.sh, lib/run-one.sh and `axlvmpool lease` produce (see the
 # "Wall-time accounting" block in scripts/axl-common.sh). They cover: booted
 # foreground and background runs, a run with no boot-ready reading (the BOOT
 # column becomes a floor), a pooled run with its lease and release, a test

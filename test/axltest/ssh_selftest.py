@@ -41,8 +41,9 @@ and a test that measures default-level stderr cannot add it).
 finish(hook_depth=N) adds the fixture's teardown count of the most hooks
 ever on the stack at once (SERVER: HOOK-DEPTH-MAX), for a test whose
 precondition proves hooks were delivered to overlap. NOT PORTED from the
-bash lib: SSH_HOSTILE_ONLY and the HOSTILE_SCENARIOS_ALL order checks (a
-test asserts its own parts cover its scenarios). (Extra forwards are `forwards=`, the
+bash lib: SSH_HOSTILE_ONLY and the parts' scenario-order checks (a test
+asserts at import that its own parts cover its scenarios, in order). (Extra
+forwards are `forwards=`, the
 askpass helper `askpass_env`/`pw_try`, and `pw_start` in a `pw_clients`
 block for a login run in the background; the load witness is
 axltest.load_witness, and a test's UNJUDGED a skip taken after finish().)
@@ -717,11 +718,12 @@ class SelftestServer:
             self.check(f"{what}: ended within {timeout:g} s", False, f"its log: {stdout.name}")
         return rc
 
-    def pk_opts(self) -> list[str]:
-        """THE publickey login's options (the bash SSH_PK): the staged key
-        only, the developer's own keys and agent kept out, no host-key
-        prompt, never a password."""
-        return ["-p", str(self.port), "-o", "StrictHostKeyChecking=no",
+    def pk_opts(self, port: int | None = None) -> list[str]:
+        """THE publickey login's options (the bash SSH_PK) to the server (or
+        host @port, a forward of another): the staged key only, the
+        developer's own keys and agent kept out, no host-key prompt, never a
+        password."""
+        return ["-p", str(port or self.port), "-o", "StrictHostKeyChecking=no",
                 "-o", "UserKnownHostsFile=/dev/null", "-o", "BatchMode=yes",
                 "-o", "ConnectTimeout=20", "-o", "IdentitiesOnly=yes",
                 "-o", "IdentityAgent=none", "-o", "PreferredAuthentications=publickey",

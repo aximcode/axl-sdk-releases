@@ -4,7 +4,10 @@ Header: `<axl/axl-pci.h>`. Lazy on first call: AxlPci consults
 AxlAcpi for the MCFG table to find each segment's ECAM base
 address, then computes register offsets directly. Never falls
 back to legacy 0xCF8/0xCFC port pair; on platforms without MCFG
-(rare on modern hardware), every `axl_pci_*` call returns -1.
+(rare on modern hardware), every `axl_pci_*` call fails (-1, or
+`AXL_IO_ERROR` from the VPD readers that report codes) --
+unless a caller has routed register access elsewhere ("Modelled
+config space" below).
 
 Cursor-style enumeration matches `axl_smbios_find_next` and
 `axl_acpi_find_next`:
@@ -466,3 +469,74 @@ walker — one cap-list lookup, one tag walk — so calling either
 reflects the same on-device state. The callback's `data` pointer
 is only valid for the duration of the call; copy any bytes you
 want to retain.
+
+The product name a card reports is the VPD **Identifier String**
+(large resource 0x82). It is a resource of its own rather than a
+keyword, so the keyword readers above never report it; read it with
+`axl_pci_vpd_ident`:
+
+```c
+char   name[128];
+size_t len = 0;
+if (axl_pci_vpd_ident(nic, name, sizeof(name), &len) == AXL_OK) {
+    axl_printf("%s\n", name);   /* NUL-terminated; len >= sizeof(name)
+                                   means it was truncated */
+}
+```
+
+It steps over the VPD-R and VPD-W resources to find the string, and
+stops with `AXL_NOT_FOUND` at the End tag or at any byte that is no
+VPD resource, so a card with blank VPD (all 0x00 or 0xFF) costs a
+dword read, not a crawl through 32 KiB.
+
+### Raw VPD bytes
+
+`axl_pci_vpd_read_raw` reads the VPD address space itself, with no
+tag walk, for a tool that decodes VPD its own way or must reproduce
+another reader's output byte for byte:
+
+```c
+uint8_t img[256];
+size_t  got = 0;
+int rc = axl_pci_vpd_read_raw(nic, 0, img, sizeof(img), &got);
+/* rc AXL_OK: all 256 bytes. On AXL_TIMEOUT / AXL_IO_ERROR, the first
+   `got` bytes are still valid. */
+```
+
+- **Alignment.** VPD is dword-addressed; any `offset` and `len` are
+  accepted, and only the covering dwords are read.
+- **Range.** The space is `AXL_PCI_VPD_SIZE` (32 KiB, a 15-bit
+  address). A range past it is `AXL_INVALID`, not truncated. Inside
+  it, what a device returns past its own End tag is up to the device
+  (aliasing, 0xFF, or a stall), so read what the tags describe.
+- **Timing.** Each dword is one handshake: write its address with F
+  (bit 15) clear, then poll F. The flag is read at once and then up
+  to `AXL_PCI_VPD_POLL_COUNT` (3100) more times, every
+  `AXL_PCI_VPD_POLL_INTERVAL_US` (100 us): 310 ms, the budget of the
+  legacy 31 x 10 ms reader this was matched against, but polled more
+  finely so a fast device is not slowed down. The same budget applies
+  to the keyword readers and the identifier.
+- **Errors.** `AXL_INVALID` for bad arguments (a dev above 31 or
+  func above 7 included), `AXL_UNSUPPORTED` when the function has no
+  VPD capability (or does not answer), `AXL_TIMEOUT` when F never
+  sets, and `AXL_IO_ERROR` when a config access fails -- which is
+  also what an address outside every MCFG segment gets. `len` 0
+  just looks the capability up, which makes a cheap "has VPD?"
+  probe.
+- **No F precondition.** A read does not require F to read 1 before
+  it starts. Some legacy tools treat a flag stuck low as "no VPD". A
+  caller that wants that check reads the VPD Address register itself
+  (`axl_pci_cap_next` to find capability 0x03, then
+  `axl_pci_read_config_16` at its offset + 2).
+
+## Modelled config space
+
+`axl_pci_set_config_access` sends every config-space read and write
+(and so every AxlPci helper built on them) to a pair of
+caller-supplied callbacks instead of ECAM. NULL restores ECAM, and
+the routing it replaced comes back through two out parameters. It
+exists so a register-protocol device can be tested against a model:
+the AxlPci unit tests drive the whole VPD handshake (a slow F, a
+stalled F, a failed register) through one, because no stock QEMU
+device has a VPD capability. Enumeration still takes its candidate
+addresses from MCFG, so address a modelled function directly.

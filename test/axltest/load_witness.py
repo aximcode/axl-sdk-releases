@@ -9,12 +9,13 @@ and a window from it is "not measured" -- never 0."""
 from __future__ import annotations
 
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-__all__ = ["STARVE_MAX_MS", "Readings", "cpu_mcores", "span_wait", "starved",
-           "thread_run_delays", "window_max_ms"]
+__all__ = ["STARVE_MAX_MS", "HostLoadSampler", "Readings", "contention_factor", "cpu_mcores",
+           "procs_running", "span_wait", "starved", "thread_run_delays", "window_max_ms"]
 
 # The starvation clause, as a divisor: a lost login is excused only when one
 # guest QEMU thread was kept off a CPU for at least 1/STARVE_DIV of the time its
@@ -131,3 +132,64 @@ def cpu_mcores(pid: int | None, secs: int) -> tuple[int, int] | None:
     except (OSError, IndexError, ValueError):
         return None
     return int((j - j0) * 1000 / (tck * (t - t0))), peak
+
+
+def procs_running() -> int | None:
+    """How many tasks the HOST has runnable now (/proc/stat's procs_running),
+    or None when it cannot be read."""
+    try:
+        for ln in Path("/proc/stat").read_text().split("\n"):
+            f = ln.split()
+            if len(f) == 2 and f[0] == "procs_running" and f[1].isdigit():
+                return int(f[1])
+    except OSError:
+        pass
+    return None
+
+
+def contention_factor(total: int, samples: int, cpus: int, cap: float = 3) -> float | None:
+    """scripts/axl-common.sh's host_contention_factor: min(@cap, max(1, mean
+    runnable / @cpus)) to two decimals -- how oversubscribed the box was
+    while a run shared it; 1.0 means it was not. None without samples: the
+    caller decides what unmeasured means, and it must not be 1 silently.
+    That function's header says why the raw ratio, and why @cpus is the
+    host's online count (procs_running counts the whole host), not nproc."""
+    if samples <= 0 or cpus <= 0:
+        return None
+    return round(min(cap, max(1.0, total / samples / cpus)), 2)
+
+
+class HostLoadSampler:
+    """scripts/axl-common.sh's host_load_sampler, on a thread: while the
+    block runs, sample procs_running every @interval seconds, keeping the
+    sum (@total) and how many were read (@samples). Leaving the block stops
+    it; factor() is contention_factor over what it read."""
+
+    def __init__(self, interval: float = 0.5) -> None:
+        self._interval = interval
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.total = 0
+        self.samples = 0
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            r = procs_running()
+            if r is not None:
+                self.total += r
+                self.samples += 1
+            self._stop.wait(self._interval)
+
+    def __enter__(self) -> HostLoadSampler:
+        self._thread = threading.Thread(target=self._run, name="host-load", daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
+
+    def factor(self, cap: float = 3) -> float | None:
+        """The contention over the samples taken (None: none were)."""
+        return contention_factor(self.total, self.samples, os.sysconf("SC_NPROCESSORS_ONLN"), cap)

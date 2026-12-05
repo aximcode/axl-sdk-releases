@@ -267,8 +267,18 @@ pooled A=60:40000 B=40:900000:booted
 check "one booted: NOT judged, and said why" "$(budget)" \
     "0 unit budget: not judged -- 1 of 2 binaries ran booted (its guest time includes its own boot)"
 pooled A=60:- B=40:50000
-check "one UNMEASURED (no timestamps): NOT judged -- never a 0 s pass" "$(budget)" \
+# (AXL_TS pinned to a command every host has: this is the case where the
+# stamper exists and a log still came out unstamped.)
+check "one UNMEASURED (no timestamps): NOT judged -- never a 0 s pass" "$(budget AXL_TS=sh)" \
     "0 unit budget: not judged -- 1 of 2 binaries' guest time was not measured (a run log with no timestamps)"
+# ...but when the stamper itself is missing (AXL_TS, default ts -- moreutils,
+# which common-test.sh stamps every run log through) no run CAN be measured:
+# the budget verify asked for would never be judged, run after run, so that is
+# a FAIL naming the package, not a quiet "not judged".
+pooled A=60:- B=40:50000
+check "...no ts (moreutils) at all: a FAIL naming it -- not a budget silently never judged" \
+    "$(budget AXL_TS=/nonexistent/ts)" \
+    "1 FAIL: unit budget: cannot be judged -- ts (moreutils) is not installed, so no run log carries the timestamps each binary is timed by: install moreutils (README.md, \"Run tests\")"
 pooled A=60:70000 B=40:50000
 out=$(TEST_BASELINE_FILE="$B" "$R" "$C" 0 A B 2>&1); rc=$?
 check "the judge-only (aa64) tree judges no budget, as its one-boot run does not" "$rc $(bline "$out")" \

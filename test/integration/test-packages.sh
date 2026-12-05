@@ -88,11 +88,11 @@ tar tzf "$TGZ" | sed -e "s|^axl-sdk-$V/||" -e 's|/$||' | grep -v '^$' | LC_ALL=C
 dpkg-deb -c "$DEB" | awk '{print $6}' | sed -e "s|^\./opt/axl-sdk-$V/\{0,1\}||" -e 's|/$||' \
     | grep -v '^\./opt\|^\.$\|^$' | LC_ALL=C sort > "$WORK/deb.list"
 check "the .deb holds the SDK archive's files, plus its receipt and profile.sh" \
-    "$(comm -3 "$WORK/tgz.list" "$WORK/deb.list" | tr -d '\t' | tr '\n' ' ')" "share/axl/.axl-receipt share/axl/profile.sh "
+    "$(LC_ALL=C comm -3 "$WORK/tgz.list" "$WORK/deb.list" | tr -d '\t' | tr '\n' ' ')" "share/axl/.axl-receipt share/axl/profile.sh "
 rpm -qlp "$RPM" 2>/dev/null | sed -e "s|^/opt/axl-sdk-$V/\{0,1\}||" | grep -v '^$' \
     | LC_ALL=C sort > "$WORK/rpm.list"
 check "the .rpm holds the SDK archive's files, plus its receipt and profile.sh" \
-    "$(comm -3 "$WORK/tgz.list" "$WORK/rpm.list" | tr -d '\t' | tr '\n' ' ')" "share/axl/.axl-receipt share/axl/profile.sh "
+    "$(LC_ALL=C comm -3 "$WORK/tgz.list" "$WORK/rpm.list" | tr -d '\t' | tr '\n' ' ')" "share/axl/.axl-receipt share/axl/profile.sh "
 
 # fake_tree DIR VERSION -- an SDK root with the real dispatcher, as a package
 # would place it at /opt/axl-sdk-VERSION.

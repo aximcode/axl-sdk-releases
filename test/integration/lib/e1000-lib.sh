@@ -10,7 +10,7 @@
 E1000=""
 WHY_NO_E1000=""
 e1000_driver() {
-    local rom="" r qemu kind
+    local rom="" r qemu why
     if [[ "$NAT" != x64 ]]; then
         WHY_NO_E1000="QEMU ships no aarch64 e1000 driver"
         return 1
@@ -24,19 +24,11 @@ e1000_driver() {
         WHY_NO_E1000="no efi-e1000.rom beside QEMU or in /usr/share"
         return 1
     fi
-    if ! kind=$(python3 -I "$(dirname "$0")/lib/efi-rom-image.py" "$rom" 8664 \
-                "$TEST_TMPDIR/e1000.payload"); then
-        WHY_NO_E1000="cannot cut the EFI image from $rom"
-        return 1
-    fi
-    if [[ "$kind" == raw ]]; then
-        cp "$TEST_TMPDIR/e1000.payload" "$TEST_TMPDIR/e1000.efi"
-    elif ! command -v TianoCompress >/dev/null 2>&1; then
-        WHY_NO_E1000="no TianoCompress to expand $rom's driver"
-        return 1
-    elif ! TianoCompress -d --uefi -o "$TEST_TMPDIR/e1000.efi" \
-              "$TEST_TMPDIR/e1000.payload" >/dev/null 2>&1; then
-        WHY_NO_E1000="TianoCompress could not expand $rom's driver"
+    # Cut and expanded in-tree (its own UEFI decompressor): no TianoCompress,
+    # which Ubuntu does not package.
+    if ! why=$(python3 -I "$(dirname "$0")/lib/efi-rom-image.py" "$rom" 8664 \
+               "$TEST_TMPDIR/e1000.efi" 2>&1); then
+        WHY_NO_E1000="cannot cut the EFI driver from $rom: $why"
         return 1
     fi
     E1000="$TEST_TMPDIR/e1000.efi"

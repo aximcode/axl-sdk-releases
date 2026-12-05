@@ -119,15 +119,17 @@ test_add_efi "$EFI"
 # Checked on the .o, not the .efi: objcopy's -j list does not carry
 # .init_array through to the PE image, so its absence there proves nothing.
 # ---------------------------------------------------------------------------
+# Read with the binutils of the toolchain that compiled it (the tree's), not a
+# distro cross name: aarch64-linux-gnu-* is a package one distro installs and
+# another does not.
 FIXTURE_OBJ="$(test_build_dir "$_native_arch")/build/cxx-streams-selftest.o"
-READELF=readelf
-NM_BIN=nm
-if [[ "$TEST_ARCH" == "AARCH64" ]]; then
-    READELF=aarch64-linux-gnu-readelf
-    NM_BIN=aarch64-linux-gnu-nm
-fi
+BU_ERR=""
+READELF=$(test_tree_binutil "$(test_build_dir "$_native_arch")" readelf 2>&1) || BU_ERR="$READELF"
+NM_BIN=$(test_tree_binutil "$(test_build_dir "$_native_arch")" nm 2>&1) || BU_ERR="$NM_BIN"
 
-if [[ -f "$FIXTURE_OBJ" ]]; then
+if [[ -n "$BU_ERR" ]]; then
+    check "the tree's binutils are there to read the fixture ($BU_ERR)" false
+elif [[ -f "$FIXTURE_OBJ" ]]; then
     "$READELF" -SW "$FIXTURE_OBJ" > "$WORK/sections.txt" 2>&1
     "$NM_BIN" -C "$FIXTURE_OBJ"   > "$WORK/syms.txt"     2>&1
 

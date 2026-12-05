@@ -2188,9 +2188,8 @@ has every rule and its source). Both setters are called before `listen()`.
 against a real `ssh(1)`: a quiet interactive session answers its probes and survives, `ssh -N` is ended and
 its slot reused, and a peer that stops answering is ended within the drop
 bound.
-`test-ssh-idle-hostile-pause-qemu.sh`, `test-ssh-idle-hostile-control-qemu.sh`
-and `test-ssh-idle-hostile-churn-qemu.sh` (one body,
-`lib/ssh-idle-hostile-cases.sh`) prove the cases `ssh(1)` cannot make: a peer
+`test/net/ssh/test_ssh_idle_hostile.py` (three parts, one boot each) proves
+the cases `ssh(1)` cannot make: a peer
 that stops reading a stream, floods requests until the server pauses its
 input, and half-closes is ended within the bound (and holds its slot for as
 long as it likes with client-alive off); a keepalive due during our own

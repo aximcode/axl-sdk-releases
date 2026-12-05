@@ -484,6 +484,18 @@ wait_no_guest 10 || say_fail "the guest outlived a runner kill of a foreground t
 # nested wrapper function, so `return` inside it returns only from that --
 # so a future trap that does still dies by the signal instead of resuming.
 # No QEMU: this is a plain bash mechanism, host-only.
+#
+# Cases 6 and 7 start their probe with SIGINT at its DEFAULT
+# (env --default-signal=INT). A job started with `&` while job control is off
+# begins with SIGINT ignored (POSIX 2.11), that survives exec, and bash cannot
+# trap a signal ignored on entry -- so the probe's axl_exit_on_signal INT is a
+# no-op and the SIGINT below never reaches axl_die_by_signal at all. GNU
+# timeout undid that by accident (it catches SIGINT itself, and a caught
+# signal is reset to the default across exec); uutils timeout (Ubuntu 26.04's
+# coreutils) does not, and these cases then failed "RESUMED" -- the probe never
+# saw the signal -- while the status check passed on timeout's own 130. So
+# each probe also records its INT trap, and a control fails the case when the
+# handler under test was never installed.
 f0=$fail
 rmark="$OUTD/return-mark"; mkdir -p "$rmark"
 cat > "$OUTD/return-probe.sh" <<RPROBE
@@ -492,17 +504,20 @@ source "$PROJECT_DIR/scripts/axl-common.sh"
 MARK="\$1"
 trap 'echo ran >> "\$MARK/ran"; return' EXIT
 axl_exit_on_signal INT TERM
+trap -p INT > "\$MARK/int-trap"
 echo READY
 ( sleep 30 )
 echo RESUMED >> "\$MARK/ran"
 RPROBE
 chmod +x "$OUTD/return-probe.sh"
-timeout 10 "$OUTD/return-probe.sh" "$rmark" >"$OUTD/return-probe.out" 2>&1 &
+timeout 10 env --default-signal=INT "$OUTD/return-probe.sh" "$rmark" >"$OUTD/return-probe.out" 2>&1 &
 rpid=$!
 rready=0
 for _ in $(seq 1 50); do grep -q READY "$OUTD/return-probe.out" 2>/dev/null && { rready=1; break; }; sleep 0.1; done
 [[ "$rready" -eq 1 ]] \
     || say_fail "control: the return-trap probe never signalled ready, so the checks below prove nothing"
+[[ "$(cat "$rmark/int-trap" 2>/dev/null)" == "trap -- 'axl_die_by_signal INT' SIGINT" ]] \
+    || say_fail "control: the return-trap probe's SIGINT is not trapped by axl_die_by_signal ($(cat "$rmark/int-trap" 2>/dev/null)), so the checks below prove nothing"
 kill -INT -- "-$rpid"
 wait "$rpid"; rc=$?
 [[ "$rc" -eq 130 ]] \
@@ -529,17 +544,20 @@ source "$PROJECT_DIR/scripts/axl-common.sh"
 MARK="\$1"
 trap 'exit \$?' EXIT
 axl_exit_on_signal INT TERM
+trap -p INT > "\$MARK/int-trap"
 echo READY
 ( sleep 30 )
 echo RESUMED >> "\$MARK/ran"
 EPROBE
 chmod +x "$OUTD/exit-probe.sh"
-timeout 10 "$OUTD/exit-probe.sh" "$emark" >"$OUTD/exit-probe.out" 2>&1 &
+timeout 10 env --default-signal=INT "$OUTD/exit-probe.sh" "$emark" >"$OUTD/exit-probe.out" 2>&1 &
 epid=$!
 eready=0
 for _ in $(seq 1 50); do grep -q READY "$OUTD/exit-probe.out" 2>/dev/null && { eready=1; break; }; sleep 0.1; done
 [[ "$eready" -eq 1 ]] \
     || say_fail "control: the exit-status-trap probe never signalled ready, so the checks below prove nothing"
+[[ "$(cat "$emark/int-trap" 2>/dev/null)" == "trap -- 'axl_die_by_signal INT' SIGINT" ]] \
+    || say_fail "control: the exit-status-trap probe's SIGINT is not trapped by axl_die_by_signal ($(cat "$emark/int-trap" 2>/dev/null)), so the checks below prove nothing"
 kill -INT -- "-$epid"
 wait "$epid"; rc=$?
 [[ "$rc" -eq 130 ]] \

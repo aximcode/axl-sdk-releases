@@ -25,6 +25,11 @@ extern "C" {
 // Arena allocator
 // ---------------------------------------------------------------------------
 
+/**
+ * Opaque fixed-capacity bump arena: axl_arena_new() creates one,
+ * axl_arena_alloc() carves zeroed blocks from it, axl_arena_reset()
+ * reclaims them all at once and axl_arena_free() releases it.
+ */
 typedef struct AxlArena AxlArena;
 
 /**

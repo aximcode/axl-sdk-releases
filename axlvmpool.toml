@@ -1,11 +1,11 @@
 # axlvmpool.toml -- how axlvmpool (the Rust guest pool) boots this tree.
 #
-# The classes are test/pool/classes.toml, which axlpool reads too; this file
-# includes them, and holds only the classes axlpool cannot serve (below),
-# never [defaults]. axlpool never reads it.
-# [boot] is the boot disk: axl-shell-launcher with
-# the firmware's Shell and -nonest -- what axlpool's guests boot -- instead
-# of axlvmpool's generic default (the bare Shell and its 5 s countdown).
+# The classes are test/pool/classes.toml, which poolclient's registration
+# queries read too; this file includes them, and holds only the classes that
+# need axlvmpool's own keys (agent, nics; below), never [defaults].
+# [boot] is the boot disk: axl-shell-launcher with the firmware's Shell and
+# -nonest -- what the booted harness boots -- instead of axlvmpool's generic
+# default (the bare Shell and its 5 s countdown).
 #
 # `build` is argv, run in the tree once per arch: ${native} is x64/aa64,
 # ${arch} X64/AARCH64, ${tree} this checkout; its stdout is ${build}.

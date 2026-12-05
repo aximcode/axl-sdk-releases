@@ -16,29 +16,41 @@
 # e1000 (common-test.sh _test_nic_device, the pool's X64 standard class), and
 # iPXE's ROM is the driver OVMF binds to it. virtio-net guests load no iPXE.
 #
-# THE FIX is a ROM built from a newer iPXE: the maintainers' install carries
-# AlmaLinux's ipxe-roms-qemu ROMs (docs/DEBUGGING.md, "Locally carried QEMU
-# patches", where the reinstall after a QEMU rebuild is spelled out).
+# THE FIX is a ROM built from a newer iPXE: the distribution's own
+# (ipxe-roms-qemu on Fedora/RHEL/AlmaLinux, ipxe-qemu on Debian/Ubuntu),
+# which scripts/qemu-patches/install-ipxe-roms.sh judges and installs
+# (docs/DEBUGGING.md, "Locally carried QEMU patches").
 #
 # WHAT IT ASKS. The ROM a QEMU loads is the first `efi-<nic>.rom` in its data
 # directories, in the order `qemu -L help` prints them (QEMU resolves them
 # relative to its own binary). This test asks the QEMU find_qemu resolves
 # (QEMU_DIR first, as every booted test does) for that list, finds each ROM
-# the same way QEMU does, and judges its sha256:
-#   - one of QEMU 10.0.0's stock ROMs           -> FAIL, naming the fix;
-#   - one of the known fixed ROMs               -> PASS;
-#   - anything else (a distro's own iPXE build) -> SKIP, naming the sha: the
-#     test cannot tell an unknown build's iPXE, and says so rather than pass.
+# the same way QEMU does, and judges the iPXE its x64 driver carries -- the
+# driver expanded in-tree, its version string read
+# (lib/efi-rom-image.py --ipxe-verdict, the judge the installer uses):
+#   - older than v1.21.1, the first release holding e10a40d41f (QEMU 10.0.0's
+#     are 1.20.1+)                                       -> FAIL, naming the fix;
+#   - v1.21.1 or newer, or an unversioned (tarball) build naming a commit
+#     known to hold the fix (AlmaLinux's 1.0.0+ (de8a0821))  -> PASS;
+#   - an unversioned build of a commit not known here        -> SKIP, naming it;
+#   - a ROM it cannot judge (no EFI image, a driver that does not expand, no
+#     iPXE version in it)                                    -> FAIL: QEMU
+#     would load it, and a judge that cannot see proves nothing.
+# Judged by version, not by a list of builds' sha256, so a distribution's
+# rebuild of a fixed iPXE passes without this file learning its bytes.
 # No QEMU at all is a SKIP (another box, CI without one). A QEMU that cannot
-# list its data directories is a FAIL: its ROM cannot be found, so a missing
-# stock sha would prove nothing.
+# list its data directories is a FAIL: its ROM cannot be found.
 #
-# ITS CONTROL. Before judging the real QEMU, the same resolution runs against
-# a stub QEMU whose `-L help` lists two directories, the ROM only in the
-# second: it must find that one, and then the first once it has one. The
-# stock-sha verdict needs the stock bytes, which the tree does not carry: it
-# was shown by pointing QEMU_DIR at an install still holding them (FAIL on
-# both ROMs).
+# ITS CONTROLS. Before judging the real QEMU: the same resolution runs
+# against a stub QEMU whose `-L help` lists two directories, the ROM only in
+# the second: it must find that one, and then the first once it has one. The
+# judge runs on stub ROMs (efi-rom-image.py --stub-rom) carrying QEMU
+# 10.0.0's iPXE version, a fixed one and an unknown tarball build, and must
+# say stale, fixed and unknown. And the installer must refuse a directory
+# holding only a stale ROM, changing nothing, and install the fixed one from
+# the next directory it is given, byte for byte. (QEMU 10.0.0's real ROMs
+# are judged stale by test/harness/test_efi_rom_image.py on a host that has
+# them.)
 #
 # Usage: ./test/integration/test-qemu-ipxe-rom.sh
 
@@ -49,16 +61,8 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$PROJECT_DIR/scripts/axl-trap.sh"     # axl_trap_exit
 source "$PROJECT_DIR/scripts/axl-common.sh"   # find_qemu
 
-# QEMU 10.0.0's pc-bios ROMs: the iPXE that drops below the caller's TPL.
-declare -A STOCK_SHA=(
-    [f37222fcdf0481bfbaf7a16d9aaf740aeb41d3d24c187801eb6e9a628cec0fc8]="efi-e1000.rom of QEMU 10.0.0"
-    [102c20348be2d0ebe45a77b076b31848182c2f7b4364775b6bc2ece6e97b4024]="efi-e1000e.rom of QEMU 10.0.0"
-)
-# ipxe-roms-qemu-20240119-5.gitde8a0821.el10.alma.1 (iPXE de8a0821).
-declare -A FIXED_SHA=(
-    [6a96abd6265172b16e5963bea3f96a8cb89876d8f01a4ac0a6f731d123e99158]="8086100e.rom of ipxe-roms-qemu-20240119-5.gitde8a0821.el10.alma.1"
-    [30beb76dfd5496a3bd4c864952d7eccfe9a05df349c844ddebb9abbf3690a0ac]="808610d3.rom of ipxe-roms-qemu-20240119-5.gitde8a0821.el10.alma.1"
-)
+JUDGE="$PROJECT_DIR/test/integration/lib/efi-rom-image.py"
+INSTALL="$PROJECT_DIR/scripts/qemu-patches/install-ipxe-roms.sh"
 ROMS=(efi-e1000.rom efi-e1000e.rom)
 
 PASS=0
@@ -118,6 +122,41 @@ else
     fail "control: expected $WORK/stub/first/efi-e1000.rom, found '${got}'"
 fi
 
+# --- control: the judge sees a stale, a fixed and an unknown iPXE ----------
+mkdir -p "$WORK/stale" "$WORK/fixed" "$WORK/unknown"
+for v in "stale:1.20.1+ (g4bd0)" "fixed:1.21.1+ (g969c)" "unknown:1.0.0+ (0123abcd)"; do
+    d=${v%%:*}
+    for nic in e1000 e1000e; do
+        python3 -I "$JUDGE" --stub-rom "${v#*:}" "$WORK/$d/efi-$nic.rom"
+    done
+    got=$(python3 -I "$JUDGE" --ipxe-verdict "$WORK/$d/efi-e1000.rom" 2>&1)
+    if [[ "$got" == "$d: ${v#*:}" ]]; then
+        pass "control: a ROM carrying iPXE ${v#*:} is judged $d"
+    else
+        fail "control: a ROM carrying iPXE ${v#*:}: expected '$d: ${v#*:}', judged '$got'"
+    fi
+done
+
+# --- control: the installer refuses a stale ROM and installs a fixed one ---
+mkdir -p "$WORK/prefix/share/qemu"
+echo stock > "$WORK/prefix/share/qemu/efi-e1000.rom"
+echo stock > "$WORK/prefix/share/qemu/efi-e1000e.rom"
+out=$("$INSTALL" --from "$WORK/stale" "$WORK/prefix" 2>&1); rc=$?
+if [[ $rc -eq 1 && "$(cat "$WORK/prefix/share/qemu/efi-e1000.rom")" == stock ]] \
+        && grep -qxF "install-ipxe-roms: no fixed efi-e1000.rom in $WORK/stale -- found: $WORK/stale/efi-e1000.rom (stale: 1.20.1+ (g4bd0))" <<< "$out"; then
+    pass "control: the installer refuses a directory holding only a stale ROM, and changes nothing"
+else
+    fail "control: the installer given only a stale ROM (rc=$rc, want 1 and the ROM untouched): $out"
+fi
+out=$("$INSTALL" --from "$WORK/stale" --from "$WORK/fixed" "$WORK/prefix" 2>&1); rc=$?
+if [[ $rc -eq 0 ]] && cmp -s "$WORK/fixed/efi-e1000.rom" "$WORK/prefix/share/qemu/efi-e1000.rom" \
+        && cmp -s "$WORK/fixed/efi-e1000e.rom" "$WORK/prefix/share/qemu/efi-e1000e.rom" \
+        && grep -qxF "install-ipxe-roms: $WORK/prefix/share/qemu/efi-e1000e.rom <- $WORK/fixed/efi-e1000e.rom (fixed: 1.21.1+ (g969c))" <<< "$out"; then
+    pass "control: the installer passes over the stale ROM and installs the fixed one, byte for byte"
+else
+    fail "control: the installer given a stale then a fixed ROM (rc=$rc, want 0 and the fixed bytes): $out"
+fi
+
 # --- the real QEMU ---------------------------------------------------------
 if ! QEMU_BIN=$(find_qemu X64 2>/dev/null); then
     echo "SKIP: no qemu-system-x86_64 found (find_qemu) -- no ROM to judge"
@@ -138,19 +177,19 @@ for rom in "${ROMS[@]}"; do
         SKIP=$((SKIP + 1))
         continue
     fi
-    if ! sha=$(sha256sum "$path" 2>&1); then
-        fail "$rom: $path could not be read: $sha"
+    if ! v=$(python3 -I "$JUDGE" --ipxe-verdict "$path" 2>&1); then
+        fail "$rom: $path cannot be judged ($v) -- QEMU would load it, and its iPXE cannot be seen"
         continue
     fi
-    sha=${sha%% *}
-    if [[ -n "${STOCK_SHA[$sha]:-}" ]]; then
-        fail "$rom: $path is ${STOCK_SHA[$sha]} (sha256 $sha) -- its iPXE drops below the caller's TPL inside SNP calls and corrupts MnpDxe on x64 guests; install AlmaLinux's ipxe-roms-qemu ROM over it (docs/DEBUGGING.md, \"Locally carried QEMU patches\")"
-    elif [[ -n "${FIXED_SHA[$sha]:-}" ]]; then
-        pass "$rom: $path is ${FIXED_SHA[$sha]}"
-    else
-        echo "  SKIP: $rom: $path (sha256 $sha) is neither QEMU 10.0.0's stock ROM nor a known fixed one -- cannot tell its iPXE"
-        SKIP=$((SKIP + 1))
-    fi
+    case "$v" in
+        fixed:*)
+            pass "$rom: $path is iPXE ${v#fixed: }, which restores the TPL it was entered at" ;;
+        stale:*)
+            fail "$rom: $path is iPXE ${v#stale: }, older than v1.21.1 -- its iPXE drops below the caller's TPL inside SNP calls and corrupts MnpDxe on x64 guests; install the distribution's ROM over it: scripts/qemu-patches/install-ipxe-roms.sh <qemu-install> (docs/DEBUGGING.md, \"Locally carried QEMU patches\")" ;;
+        *)
+            echo "  SKIP: $rom: $path is an unversioned iPXE build (${v#*: }) of a commit this test does not know -- cannot tell whether it holds e10a40d41f"
+            SKIP=$((SKIP + 1)) ;;
+    esac
 done
 
 echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"

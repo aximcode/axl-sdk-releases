@@ -300,6 +300,39 @@ else
     echo "FAIL: --tpm-state added no TPM"
     FAIL=$((FAIL + 1))
 fi
+# WHERE swtpm's socket goes. Ubuntu's AppArmor profile for /usr/bin/swtpm
+# lets it create files under /tmp, /var/tmp and $HOME, not /dev/shm -- the
+# default temp base -- so there a booted --tpm run died "swtpm did not create
+# its socket" (Permission denied). A --tpm run whose base is under /dev/shm
+# takes TMPDIR's instead; any other base is kept. The mktemp X's read as N.
+mkdir -p "$FX/tt" "$FX/qq"
+tpm_sock() {
+    env "$@" QEMU_DRYRUN=1 "$RUN_QEMU" --arch X64 --tpm "$DUMMY" 2>&1 \
+        | grep -oE 'path=[^,]*swtpm\.sock' \
+        | sed -E 's#\.[A-Za-z0-9]{8,10}/swtpm\.sock$#.N/swtpm.sock#' || true
+}
+for shm in unset /dev/shm /dev/shm/; do
+    if [[ "$shm" == unset ]]; then
+        got=$(tpm_sock -u AXL_QEMU_TMPDIR TMPDIR="$FX/tt")
+    else
+        got=$(tpm_sock AXL_QEMU_TMPDIR="$shm" TMPDIR="$FX/tt")
+    fi
+    if [[ "$got" == "path=$FX/tt/tmp.N/swtpm.sock" ]]; then
+        echo "PASS: --tpm with AXL_QEMU_TMPDIR $shm: the swtpm socket is in TMPDIR, off /dev/shm"
+        PASS=$((PASS + 1))
+    else
+        echo "FAIL: --tpm with AXL_QEMU_TMPDIR $shm: the swtpm socket is [$got], not in TMPDIR ($FX/tt)"
+        FAIL=$((FAIL + 1))
+    fi
+done
+got=$(tpm_sock AXL_QEMU_TMPDIR="$FX/qq" TMPDIR="$FX/tt")
+if [[ "$got" == "path=$FX/qq/axl-qemu.N/swtpm.sock" ]]; then
+    echo "PASS: --tpm with an AXL_QEMU_TMPDIR off /dev/shm keeps it"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: --tpm with AXL_QEMU_TMPDIR=$FX/qq: the swtpm socket is [$got]"
+    FAIL=$((FAIL + 1))
+fi
 check "--tpm-state names a directory" 1 \
     "^ERROR: --tpm-state: '/nonexistent/tpm' is not a directory$" \
     "$RUN_QEMU" --arch X64 --tpm-state /nonexistent/tpm "$DUMMY"

@@ -58,6 +58,21 @@ NOT_USER_TOOLS = {
 }
 
 
+def tool_tables(text: str) -> list[str]:
+    """Each table in TEXT headed `| Tool | Description |`, as its lines."""
+    tables: list[str] = []
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if re.fullmatch(r"\|\s*Tool\s*\|\s*Description\s*\|", line):
+            body: list[str] = []
+            for row in lines[i + 1:]:
+                if not row.startswith("|"):
+                    break
+                body.append(row)
+            tables.append("\n".join(body))
+    return tables
+
+
 def main() -> int:
     def build_list(name: str) -> list[str]:
         r = subprocess.run(["bash", str(ROOT / "scripts" / "axl-list.sh"), name],
@@ -74,8 +89,16 @@ def main() -> int:
               "would pass vacuously")
         return 1
 
-    rows = re.findall(r"^\| `([a-z0-9-]+)`", README.read_text(encoding="utf-8"),
-                      re.M)
+    # Only the TOOL table's rows are tool rows: README.md has other tables
+    # whose rows begin with a backticked word (the test host packages' `ts`).
+    # The tool table is found by its own header row, and there must be
+    # exactly one -- none would make every check below pass vacuously.
+    tables = tool_tables(README.read_text(encoding="utf-8"))
+    if len(tables) != 1:
+        print(f"check-tool-docs: README.md has {len(tables)} tool tables "
+              f"(a header row '| Tool | Description |'), want exactly 1")
+        return 1
+    rows = re.findall(r"^\| `([a-z0-9-]+)`", tables[0], re.M)
     documented = set(rows)
     errors = 0
 

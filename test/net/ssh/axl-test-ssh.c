@@ -7467,7 +7467,7 @@ test_ssh_idle_probe_slot(void)
    the defaults a new server holds, the argument rules, that a value reaches
    the server, and the refusal once it listens (a REAL bind, for the reason
    test_ssh_login_grace_api records). What the settings DO is
-   test/net/ssh/test_ssh_idle.py's and the test-ssh-idle-hostile-*. */
+   test/net/ssh/test_ssh_idle.py's and test_ssh_idle_hostile.py's. */
 static bool
 idle_cfg_is(AxlSshServer *s, uint32_t unused, uint32_t alive, uint32_t max)
 {

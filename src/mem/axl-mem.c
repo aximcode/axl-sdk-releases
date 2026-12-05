@@ -1530,3 +1530,70 @@ axl_free_pages(
 
     axl_bs()->FreePages((EFI_PHYSICAL_ADDRESS)phys_addr, (size_t)count);
 }
+
+#ifdef AXL_MEM_DEBUG
+/** Whether @a ptr is the user pointer of a live AxlMem block; if so, where
+ *  it was allocated. Compares addresses only -- @a ptr is never read, since
+ *  it is normally a firmware buffer with no header in front of it. */
+static
+bool
+live_block_at(
+    const void   *ptr,
+    const char  **file,
+    size_t       *line
+    )
+{
+    const AXL_MEM_HEADER  *cur;
+    size_t                 nodes = 0;
+    bool                   found = false;
+    uintptr_t              lock  = mem_lock();
+
+    /* Bounded by the counter, as _axl_mem_audit's walk is. */
+    for (cur = mAllocList; cur != NULL && nodes <= mAllocCount; cur = cur->next) {
+        if (user_ptr((AXL_MEM_HEADER *)cur) == ptr) {
+            *file = cur->file;
+            *line = cur->line;
+            found = true;
+            break;
+        }
+        nodes++;
+    }
+    mem_unlock(lock);
+    return found;
+}
+#endif
+
+void
+axl_free_pool(
+    void  *ptr
+    )
+{
+    if (ptr == NULL) {
+        return;
+    }
+    /* Refused, the buffer stays allocated: a leak, which is recoverable,
+       where FreePool above TPL_NOTIFY is not. */
+    if (!tpl_gate("axl_free_pool")) {
+        return;
+    }
+#ifdef AXL_MEM_DEBUG
+    {
+        const char  *file = NULL;
+        size_t       line = 0;
+
+        /* An AxlMem block would hand the firmware an address it never gave
+           out -- a corrupted pool, not an error. Refuse it, and keep the
+           block for the axl_free it needs. */
+        if (live_block_at(ptr, &file, &line)) {
+            if (mem_may_log()) {
+                axl_error("axl_free_pool: %p is an AxlMem block from %s:%llu; "
+                          "free it with axl_free",
+                          ptr, file != NULL ? file : "?",
+                          (unsigned long long)line);
+            }
+            return;
+        }
+    }
+#endif
+    axl_backend_free(ptr);
+}

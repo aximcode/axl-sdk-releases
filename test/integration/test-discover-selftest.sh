@@ -379,9 +379,8 @@ grep -q '^rc=1$' <<<"$dotted" && grep -qF 'test-probe-qemu.sh builds lib-fixture
     && echo "  PASS: ...and so must one built by a lib sourced with '.'" \
     || { echo "  FAIL: a '.'-sourced lib's build line was not attributed to the test: $dotted"; fail=1; }
 # ...and TRANSITIVELY: a lib that a sourced lib sources builds for the test
-# too (the split ssh idle-hostile suites are wrappers over
-# lib/ssh-idle-hostile-cases.sh, which reaches its fixture through
-# lib/ssh-hostile-lib.sh). The outer lib
+# too (the nic-rx-hold tests source lib/nic-rx-hold-lib.sh, which reaches
+# its fixture through lib/ssh-hostile-lib.sh). The outer lib
 # also sources ITSELF, so a reader that followed sources without remembering
 # what it had read would never return -- bounded here, so that is a FAIL
 # rather than a hung self-test.
@@ -614,7 +613,7 @@ grep -q '^rc=0$' <<<"$toolpath" \
 
 # --- guest=: a test that runs on a pooled guest ------------------------------
 #
-# guest=<class> means `run-integration.sh --pool` runs it under `axlpool
+# guest=<class> means `run-integration.sh --pool` runs it under `axlvmpool
 # lease`. That only works for a test whose commands are a checked-in
 # <TestName>.nsh it runs through test_use_nsh, on a class that exists; each
 # way of getting that wrong fails the lint by name rather than at run time.
@@ -636,8 +635,8 @@ g=$(guest_lint '#!/bin/bash
 test_use_nsh' 1)
 check "guest=: an unknown class fails, named" "$(grep -c 'guest=nope is not a class in' <<<"$g") $(tail -1 <<<"$g")" "1 rc=1"
 # A class only axlvmpool.toml defines (the off-network sshd boots: P6 slice
-# 5) is a class too -- axlpool, which cannot serve it, boots the test and the
-# run says so -- but one in NEITHER file still fails.
+# 5) is a class too -- on a pool that does not serve it, the registration
+# boots the test and says so -- but one in NEITHER file still fails.
 printf '[class.vmonly]\nextends = "plain"\n' > "$lintdir/axlvmpool.toml"
 g=$(TEST_LINT_VMCLASSES="$lintdir/axlvmpool.toml" guest_lint '#!/bin/bash
 # test-meta: arch=x64 est=1 guest=vmonly

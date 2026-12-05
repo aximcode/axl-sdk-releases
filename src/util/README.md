@@ -1628,6 +1628,26 @@ mytool pci: unknown verb 'flarble'
 mytool: unknown flag --verbosee
 ```
 
+### Error codes
+
+The messages are for people and may be reworded. A program that must
+know WHICH error a command line produced -- a test, or a caller printing
+its own wording -- reads the stable `AxlArgsStatus` instead:
+`axl_args_run_status()` is `axl_args_run()` with an out-parameter for it,
+and `axl_args_last_status()` reads it after a plain `axl_args_run()` (the
+most recent run to return). Each failure kind has one code
+(`AXL_ARGS_UNKNOWN_FLAG`, `AXL_ARGS_BELOW_MIN`, `AXL_ARGS_UNKNOWN_VERB`,
+...; the header lists every one with its message), `AXL_ARGS_OK` means the
+line parsed (a handler's own non-zero return is not a refusal), and
+`axl_args_status_name()` spells a code for a log (`"unknown-flag"`).
+Values are fixed; a new kind only extends the negative range.
+
+```c
+AxlArgsStatus st;
+int rc = axl_args_run_status(argc, argv, &root, &st);
+if (st == AXL_ARGS_UNKNOWN_VERB) { /* ... */ }
+```
+
 ### Lifetime
 
 `AxlArgs` and accessor return values live until the leaf handler

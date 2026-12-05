@@ -1771,6 +1771,492 @@ test_pci_vpd_iter(void)
 }
 
 // ---------------------------------------------------------------------------
+// AxlPci VPD against a modelled device (axl_pci_set_config_access)
+//
+// No stock QEMU device has a VPD capability, so the VPD protocol -- write
+// the dword address with F clear, poll F, read the data register -- is
+// driven against a model installed as the config-space access. The model
+// answers ONE function (VPD_MODEL_ADDR); every other address reads as
+// absent (all ones), as ECAM does.
+// ---------------------------------------------------------------------------
+
+#define VPD_MODEL_CAP        0x50   /* VPD capability offset (after a PM cap at 0x40) */
+#define VPD_MODEL_NEVER      0xFFFFFFFFu
+
+static const AxlPciAddr VPD_MODEL_ADDR = { .seg = 0x0123, .bus = 0xEE, .dev = 3, .func = 1 };
+
+/* The BCM5720 VPD a consumer verified on hardware, cut to PN and MN:
+   Identifier String (0x82, 35 bytes), VPD-R (0x90) with PN, MN and RV,
+   End (0x78). Written out byte for byte so the input is part of the
+   assertion. */
+static const uint8_t vpd_bcm5720[] = {
+    0x82, 0x23, 0x00, 0x42, 0x72, 0x6f, 0x61, 0x64, 0x63, 0x6f, 0x6d, 0x20,
+    0x4e, 0x65, 0x74, 0x58, 0x74, 0x72, 0x65, 0x6d, 0x65, 0x20, 0x47, 0x69,
+    0x67, 0x61, 0x62, 0x69, 0x74, 0x20, 0x45, 0x74, 0x68, 0x65, 0x72, 0x6e,
+    0x65, 0x74, 0x90, 0x19, 0x00, 0x50, 0x4e, 0x08, 0x42, 0x43, 0x4d, 0x39,
+    0x35, 0x37, 0x32, 0x30, 0x4d, 0x4e, 0x04, 0x31, 0x30, 0x32, 0x38, 0x52,
+    0x56, 0x04, 0x04, 0x00, 0x00, 0x00, 0x78,
+};
+
+/* VPD-R first, Identifier String after it, then End. */
+static const uint8_t vpd_ident_second[] = {
+    0x90, 0x07, 0x00, 'P', 'N', 0x04, 'A', 'B', 'C', 'D',
+    0x82, 0x05, 0x00, 'L', 'a', 't', 'e', 'r',
+    0x78,
+};
+
+/* VPD-R and End, no Identifier String. */
+static const uint8_t vpd_no_ident[] = {
+    0x90, 0x07, 0x00, 'P', 'N', 0x04, 'N', 'O', 'I', 'S',
+    0x78,
+};
+
+/* A VPD-R whose length (0x7FFE) runs past the 32 KiB space. */
+static const uint8_t vpd_overlong[] = {
+    0x90, 0xFE, 0x7F, 'P', 'N', 0x01, 'X',
+};
+
+/* An Identifier String whose length (0x7FFE) runs past the space. */
+static const uint8_t vpd_ident_overlong[] = {
+    0x82, 0xFE, 0x7F, 'T', 'o', 'o', ' ', 'l', 'o', 'n', 'g',
+};
+
+typedef struct {
+    const uint8_t *image;        /* VPD contents; bytes past it use the filler */
+    size_t         image_len;
+    bool           has_vpd;      /* capability list holds the VPD cap */
+    bool           absent;       /* vendor ID reads 0xFFFF */
+    uint32_t       f_after;      /* address-register reads before F sets */
+    uint16_t       stall_from;   /* dwords at or above this VPD address never complete */
+    uint16_t       fail_reg;     /* register whose read fails (0 = none) */
+    bool           cap_cycle;    /* PM at 0x40 and 0x50 point at each other (needs !has_vpd) */
+    /* observations */
+    uint16_t       vpd_addr;     /* address register, as the device holds it */
+    uint32_t       vpd_data;
+    uint32_t       polls;        /* address-register reads since the last write */
+    uint32_t       writes;       /* address-register writes */
+    uint16_t       written[32];  /* the first 32 addresses written */
+    uint32_t       cap40_reads;  /* reads that touch the dword at 0x40 */
+    uint32_t       data_reads;   /* data-register reads */
+    uint32_t       fail_data_from; /* the Nth data read and later fail (0 = never) */
+} VpdModel;
+
+/* Bytes past the image: a pattern no VPD walker would mistake for the
+   image's own bytes. */
+static uint8_t
+vpd_model_byte(
+    const VpdModel  *m,
+    uint32_t         a
+    )
+{
+    if (a < m->image_len) {
+        return m->image[a];
+    }
+    return (uint8_t)(a * 7u + 1u);
+}
+
+/* Dword-granular view of the modelled header and PM capability. */
+static uint32_t
+vpd_model_header(
+    const VpdModel  *m,
+    uint16_t         reg
+    )
+{
+    switch (reg & ~3u) {
+    case 0x00: return 0x16781234u;                  /* VID 0x1234, DID 0x1678 */
+    case 0x04: return 0x00100000u;                  /* Status: capability list */
+    case 0x34: return 0x40u;                        /* cap pointer */
+    case 0x40: return (m->has_vpd || m->cap_cycle)
+                      ? 0x00005001u                 /* PM -> 0x50 */
+                      : 0x00000001u;                /* PM, end of list */
+    case 0x50: return m->cap_cycle ? 0x00004001u : 0;  /* PM -> 0x40: a cycle */
+    default:   return 0;
+    }
+}
+
+static int
+vpd_model_read(
+    void        *ctx,
+    AxlPciAddr   addr,
+    uint16_t     reg,
+    uint8_t      width,
+    uint32_t    *out
+    )
+{
+    VpdModel *m = (VpdModel *)ctx;
+    if (axl_memcmp(&addr, &VPD_MODEL_ADDR, sizeof(addr)) != 0 || m->absent) {
+        *out = 0xFFFFFFFFu;
+        return AXL_OK;
+    }
+    if ((reg & ~3u) == 0x40) {
+        m->cap40_reads++;
+    }
+    if (m->fail_reg != 0 && (reg & ~3u) == m->fail_reg) {
+        return AXL_ERR;
+    }
+    uint32_t dw;
+    if (m->has_vpd && (reg & ~3u) == VPD_MODEL_CAP) {
+        if (reg == VPD_MODEL_CAP + 2 && width == 2) {
+            m->polls++;
+            if (m->polls > m->f_after && (m->vpd_addr & 0x7FFCu) < m->stall_from) {
+                m->vpd_addr |= 0x8000u;
+            }
+        }
+        dw = 0x03u | ((uint32_t)m->vpd_addr << 16);   /* ID 0x03, next 0 */
+    } else if (m->has_vpd && (reg & ~3u) == VPD_MODEL_CAP + 4) {
+        m->data_reads++;
+        if (m->fail_data_from != 0 && m->data_reads >= m->fail_data_from) {
+            return AXL_ERR;
+        }
+        dw = m->vpd_data;
+    } else {
+        dw = vpd_model_header(m, reg);
+    }
+    dw >>= (reg & 3u) * 8u;
+    *out = (width == 4) ? dw : (dw & ((1u << (width * 8u)) - 1u));
+    return AXL_OK;
+}
+
+static int
+vpd_model_write(
+    void        *ctx,
+    AxlPciAddr   addr,
+    uint16_t     reg,
+    uint8_t      width,
+    uint32_t     value
+    )
+{
+    VpdModel *m = (VpdModel *)ctx;
+    if (axl_memcmp(&addr, &VPD_MODEL_ADDR, sizeof(addr)) != 0) {
+        return AXL_OK;
+    }
+    if (m->has_vpd && reg == VPD_MODEL_CAP + 2 && width == 2) {
+        uint16_t a = (uint16_t)value;
+        if (m->writes < 32) {
+            m->written[m->writes] = a;
+        }
+        m->writes++;
+        m->polls = 0;
+        m->vpd_addr = (uint16_t)(a & 0x7FFFu);   /* F clear: a read starts */
+        uint32_t base = a & 0x7FFCu;
+        m->vpd_data = (uint32_t)vpd_model_byte(m, base)
+                    | ((uint32_t)vpd_model_byte(m, base + 1) << 8)
+                    | ((uint32_t)vpd_model_byte(m, base + 2) << 16)
+                    | ((uint32_t)vpd_model_byte(m, base + 3) << 24);
+    }
+    return AXL_OK;
+}
+
+static const AxlPciConfigAccess vpd_model_access = {
+    .read  = vpd_model_read,
+    .write = vpd_model_write,
+};
+
+static void
+vpd_model_init(
+    VpdModel       *m,
+    const uint8_t  *image,
+    size_t          image_len
+    )
+{
+    axl_memset(m, 0, sizeof(*m));
+    m->image      = image;
+    m->image_len  = image_len;
+    m->has_vpd    = true;
+    m->stall_from = 0xFFFF;
+}
+
+static void
+test_pci_config_access(void)
+{
+    /* The host bridge's vendor ID through ECAM, to prove the restore. */
+    AxlPciAddr host = { .seg = 0, .bus = 0, .dev = 0, .func = 0 };
+    uint16_t   ecam_vid = 0;
+    bool       have_ecam = axl_pci_read_config_16(host, 0x00, &ecam_vid) == AXL_OK
+                           && ecam_vid != 0xFFFF;
+
+    static const AxlPciConfigAccess half = { .read = vpd_model_read, .write = NULL };
+    const AxlPciConfigAccess *prev = &half;
+    void *prev_ctx = &prev;
+    test_check(axl_pci_set_config_access(&half, NULL, &prev, &prev_ctx) == AXL_INVALID
+               && prev == &half && prev_ctx == (void *)&prev,
+               "pci config access: a NULL callback is refused, out params untouched");
+
+    VpdModel m;
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    test_check(axl_pci_set_config_access(&vpd_model_access, &m, &prev, &prev_ctx) == AXL_OK
+               && prev == NULL && prev_ctx == NULL,
+               "pci config access: install reports ECAM (NULL, NULL) as the previous routing");
+
+    uint16_t vid = 0;
+    test_check(axl_pci_read_config_16(VPD_MODEL_ADDR, 0x00, &vid) == AXL_OK && vid == 0x1234,
+               "pci config access: a read reaches the installed model");
+    vid = 0;
+    test_check(axl_pci_read_config_16(host, 0x00, &vid) == AXL_OK && vid == 0xFFFF,
+               "pci config access: the host bridge reads through the model (absent)");
+
+    VpdModel m2;
+    vpd_model_init(&m2, vpd_bcm5720, sizeof(vpd_bcm5720));
+    test_check(axl_pci_set_config_access(&vpd_model_access, &m2, &prev, &prev_ctx) == AXL_OK
+               && prev == &vpd_model_access && prev_ctx == (void *)&m,
+               "pci config access: a second install returns the first as previous");
+
+    test_check(axl_pci_set_config_access(NULL, NULL, &prev, &prev_ctx) == AXL_OK
+               && prev == &vpd_model_access && prev_ctx == (void *)&m2,
+               "pci config access: restoring ECAM returns the replaced routing");
+    vid = 0;
+    test_check(have_ecam && axl_pci_read_config_16(host, 0x00, &vid) == AXL_OK
+               && vid == ecam_vid,
+               "pci config access: after restore the host bridge reads its ECAM vendor ID again");
+}
+
+static void
+test_pci_vpd_read_raw(void)
+{
+    VpdModel m;
+    uint8_t  buf[80];
+    size_t   got = 99;
+
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    if (axl_pci_set_config_access(&vpd_model_access, &m, NULL, NULL) != AXL_OK) {
+        test_check(false, "pci vpd raw: install the model");
+        return;
+    }
+
+    /* Argument checks. */
+    test_check(axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0, buf, 4, NULL) == AXL_INVALID,
+               "pci vpd raw: NULL out_got is AXL_INVALID");
+    got = 99;
+    test_check(axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0, NULL, 4, &got) == AXL_INVALID && got == 0,
+               "pci vpd raw: NULL buf with len 4 is AXL_INVALID, got 0");
+    got = 99;
+    test_check(axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0x8000, buf, 1, &got) == AXL_INVALID
+               && got == 0,
+               "pci vpd raw: offset 0x8000 len 1 is AXL_INVALID");
+    got = 99;
+    test_check(axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0x7FFE, buf, 3, &got) == AXL_INVALID
+               && got == 0,
+               "pci vpd raw: a range ending at 0x8001 is AXL_INVALID");
+    got = 99;
+    test_check(axl_pci_vpd_read_raw(VPD_MODEL_ADDR, SIZE_MAX, buf, 2, &got) == AXL_INVALID
+               && got == 0,
+               "pci vpd raw: offset SIZE_MAX len 2 (a wrapping sum) is AXL_INVALID");
+    AxlPciAddr bad = VPD_MODEL_ADDR;
+    bad.dev = 32;
+    got = 99;
+    test_check(axl_pci_vpd_read_raw(bad, 0, buf, 4, &got) == AXL_INVALID && got == 0,
+               "pci vpd raw: dev 32 is AXL_INVALID");
+    bad = VPD_MODEL_ADDR;
+    bad.func = 8;
+    test_check(axl_pci_vpd_read_raw(bad, 0, buf, 4, &got) == AXL_INVALID,
+               "pci vpd raw: func 8 is AXL_INVALID");
+    test_check(m.writes == 0, "pci vpd raw: refused arguments touch no VPD register");
+
+    /* The whole image, exact bytes: proves dword byte order. */
+    axl_memset(buf, 0xA5, sizeof(buf));
+    got = 99;
+    int rc = axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0, buf, sizeof(vpd_bcm5720), &got);
+    test_check(rc == AXL_OK && got == sizeof(vpd_bcm5720)
+               && axl_memcmp(buf, vpd_bcm5720, sizeof(vpd_bcm5720)) == 0,
+               "pci vpd raw: 67 bytes from 0 match the image byte for byte");
+    test_check(buf[sizeof(vpd_bcm5720)] == 0xA5,
+               "pci vpd raw: nothing written past len");
+    test_check(m.writes == 17 && m.written[0] == 0x0000 && m.written[1] == 0x0004
+               && m.written[16] == 0x0040,
+               "pci vpd raw: 17 dword reads at 0, 4, ... 0x40, F clear");
+
+    /* Unaligned offset and length: bytes 5..10 from dwords 4 and 8. */
+    static const uint8_t mid[] = { 0x6f, 0x61, 0x64, 0x63, 0x6f, 0x6d };
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    axl_memset(buf, 0xA5, sizeof(buf));
+    rc = axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 5, buf, 6, &got);
+    test_check(rc == AXL_OK && got == 6 && axl_memcmp(buf, mid, 6) == 0 && buf[6] == 0xA5,
+               "pci vpd raw: offset 5 len 6 returns \"oadcom\" exactly");
+    test_check(m.writes == 2 && m.written[0] == 0x0004 && m.written[1] == 0x0008,
+               "pci vpd raw: offset 5 len 6 reads only dwords 4 and 8");
+
+    /* The last byte of the space. (0x7FFF * 7 + 1) & 0xFF == 0xFA. */
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    rc = axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0x7FFF, buf, 1, &got);
+    test_check(rc == AXL_OK && got == 1 && buf[0] == 0xFA && m.written[0] == 0x7FFC,
+               "pci vpd raw: byte 0x7FFF is readable (dword 0x7FFC)");
+
+    /* len 0 probes the capability. */
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    got = 99;
+    test_check(axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0, NULL, 0, &got) == AXL_OK
+               && got == 0 && m.writes == 0,
+               "pci vpd raw: len 0 on a VPD function is AXL_OK, no dword read");
+    m.has_vpd = false;
+    test_check(axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0, NULL, 0, &got) == AXL_UNSUPPORTED,
+               "pci vpd raw: no VPD capability is AXL_UNSUPPORTED");
+    m.has_vpd = true;
+    m.absent  = true;
+    test_check(axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0, buf, 4, &got) == AXL_UNSUPPORTED
+               && got == 0,
+               "pci vpd raw: an absent function is AXL_UNSUPPORTED");
+
+    /* A capability list that cycles (0x40 -> 0x50 -> 0x40 ...) ends after
+       48 hops, one read of the dword at 0x40 per hop. */
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    m.has_vpd   = false;
+    m.cap_cycle = true;
+    test_check(axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0, NULL, 0, &got) == AXL_UNSUPPORTED
+               && m.cap40_reads == 48,
+               "pci vpd raw: a cyclic cap list is AXL_UNSUPPORTED after 48 hops");
+
+    /* A device that sets F only on the 8th poll still reads correctly. */
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    m.f_after = 7;
+    rc = axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0, buf, 8, &got);
+    test_check(rc == AXL_OK && got == 8 && axl_memcmp(buf, vpd_bcm5720, 8) == 0
+               && m.polls == 8,
+               "pci vpd raw: a slow device (F on the 8th poll) is waited for");
+
+    /* Mid-read timeout: dwords from 8 never complete. Offset 2 len 10
+       delivers bytes 2..7 (6 of them) and stops, the rest untouched. */
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    m.stall_from = 8;
+    axl_memset(buf, 0xA5, sizeof(buf));
+    got = 99;
+    rc = axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 2, buf, 10, &got);
+    test_check(rc == AXL_TIMEOUT, "pci vpd raw: a dword whose F never sets is AXL_TIMEOUT");
+    test_check(got == 6 && axl_memcmp(buf, vpd_bcm5720 + 2, 6) == 0 && buf[6] == 0xA5,
+               "pci vpd raw: after a mid-read timeout got == 6, prefix valid, rest untouched");
+    test_check(m.polls == 1 + AXL_PCI_VPD_POLL_COUNT && m.polls == 3101,
+               "pci vpd raw: a timeout reads the flag exactly 1 + 3100 times");
+
+    /* A failing data-register read is AXL_IO_ERROR. */
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    m.fail_reg = VPD_MODEL_CAP + 4;
+    test_check(axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0, buf, 4, &got) == AXL_IO_ERROR
+               && got == 0,
+               "pci vpd raw: a failed data-register read is AXL_IO_ERROR");
+    /* ...and so is one during the capability lookup. */
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    m.fail_reg = 0x40;
+    test_check(axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0, buf, 4, &got) == AXL_IO_ERROR,
+               "pci vpd raw: a failed read during the cap lookup is AXL_IO_ERROR");
+
+    if (axl_pci_set_config_access(NULL, NULL, NULL, NULL) != AXL_OK) {
+        test_check(false, "pci vpd raw: restore ECAM");
+    }
+
+    /* Through ECAM, segment 0x0123 is in no MCFG segment: its registers
+       cannot be read, which is an I/O error, not "no VPD". */
+    test_check(axl_pci_vpd_read_raw(VPD_MODEL_ADDR, 0, NULL, 0, &got) == AXL_IO_ERROR,
+               "pci vpd raw: an address no MCFG segment maps is AXL_IO_ERROR");
+}
+
+static void
+test_pci_vpd_ident(void)
+{
+    VpdModel m;
+    char     s[64];
+    size_t   n = 99;
+
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    if (axl_pci_set_config_access(&vpd_model_access, &m, NULL, NULL) != AXL_OK) {
+        test_check(false, "pci vpd ident: install the model");
+        return;
+    }
+
+    test_check(axl_pci_vpd_ident(VPD_MODEL_ADDR, s, sizeof(s), NULL) == AXL_INVALID,
+               "pci vpd ident: NULL out_len is AXL_INVALID");
+    test_check(axl_pci_vpd_ident(VPD_MODEL_ADDR, NULL, 4, &n) == AXL_INVALID && n == 0,
+               "pci vpd ident: NULL buf with buflen 4 is AXL_INVALID");
+
+    int rc = axl_pci_vpd_ident(VPD_MODEL_ADDR, s, sizeof(s), &n);
+    test_check(rc == AXL_OK && n == 35
+               && axl_strcmp(s, "Broadcom NetXtreme Gigabit Ethernet") == 0,
+               "pci vpd ident: BCM5720 identifier string exact");
+
+    rc = axl_pci_vpd_ident(VPD_MODEL_ADDR, s, 9, &n);
+    test_check(rc == AXL_OK && n == 35 && axl_strcmp(s, "Broadcom") == 0,
+               "pci vpd ident: buflen 9 truncates to \"Broadcom\", out_len 35");
+
+    n = 0;
+    test_check(axl_pci_vpd_ident(VPD_MODEL_ADDR, NULL, 0, &n) == AXL_OK && n == 35,
+               "pci vpd ident: NULL buf, buflen 0 reports the length");
+
+    vpd_model_init(&m, vpd_ident_second, sizeof(vpd_ident_second));
+    rc = axl_pci_vpd_ident(VPD_MODEL_ADDR, s, sizeof(s), &n);
+    test_check(rc == AXL_OK && n == 5 && axl_strcmp(s, "Later") == 0,
+               "pci vpd ident: an identifier after VPD-R is found");
+
+    vpd_model_init(&m, vpd_no_ident, sizeof(vpd_no_ident));
+    s[0] = 'x';
+    rc = axl_pci_vpd_ident(VPD_MODEL_ADDR, s, sizeof(s), &n);
+    test_check(rc == AXL_NOT_FOUND && n == 0 && s[0] == '\0',
+               "pci vpd ident: VPD without an identifier is AXL_NOT_FOUND, buf empty");
+
+    /* Blank VPD (all 0x00): tag 0x00 is no resource; the walk stops at once. */
+    static const uint8_t blank[64] = { 0 };
+    vpd_model_init(&m, blank, sizeof(blank));
+    rc = axl_pci_vpd_ident(VPD_MODEL_ADDR, s, sizeof(s), &n);
+    test_check(rc == AXL_NOT_FOUND && m.writes == 1,
+               "pci vpd ident: blank VPD is AXL_NOT_FOUND after one dword read");
+
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    m.has_vpd = false;
+    test_check(axl_pci_vpd_ident(VPD_MODEL_ADDR, s, sizeof(s), &n) == AXL_UNSUPPORTED,
+               "pci vpd ident: no VPD capability is AXL_UNSUPPORTED");
+
+    /* The string's third dword (VPD 8..11) never completes: the header
+       and the first bytes were read, and still nothing is reported. */
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    m.stall_from = 8;
+    n = 99;
+    s[0] = 'x';
+    rc = axl_pci_vpd_ident(VPD_MODEL_ADDR, s, sizeof(s), &n);
+    test_check(rc == AXL_TIMEOUT && n == 0 && s[0] == '\0',
+               "pci vpd ident: a stall mid-string is AXL_TIMEOUT, out_len 0, buf empty");
+
+    /* Data reads: 1 = the header dword, 2 = dword 0 again for the
+       string's first byte ('B', copied), 3 = dword 4, which fails. */
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    m.fail_data_from = 3;
+    n = 99;
+    s[0] = 'x';
+    rc = axl_pci_vpd_ident(VPD_MODEL_ADDR, s, sizeof(s), &n);
+    test_check(rc == AXL_IO_ERROR && n == 0 && s[0] == '\0' && m.data_reads == 3,
+               "pci vpd ident: a data read failing mid-string is AXL_IO_ERROR, buf empty");
+
+    /* An Identifier String longer than the space left: refused, not read
+       up to the buffer's size. */
+    vpd_model_init(&m, vpd_ident_overlong, sizeof(vpd_ident_overlong));
+    n = 99;
+    s[0] = 'x';
+    rc = axl_pci_vpd_ident(VPD_MODEL_ADDR, s, sizeof(s), &n);
+    test_check(rc == AXL_NOT_FOUND && n == 0 && s[0] == '\0',
+               "pci vpd ident: an identifier running past the VPD space is AXL_NOT_FOUND");
+
+    /* A VPD-R that runs past the 32 KiB space: the keyword walk refuses
+       it rather than reading past the space. */
+    vpd_model_init(&m, vpd_overlong, sizeof(vpd_overlong));
+    int overlong_count = 0;
+    test_check(axl_pci_vpd_iter(VPD_MODEL_ADDR, vpd_iter_count_cb, &overlong_count) == -1
+               && overlong_count == 0,
+               "pci vpd iter (model): a resource past the VPD space is -1, no keyword");
+
+    /* The keyword readers walk the same model: the identifier is not a
+       keyword, so the iter sees exactly PN, MN and RV. */
+    vpd_model_init(&m, vpd_bcm5720, sizeof(vpd_bcm5720));
+    int count = 0;
+    test_check(axl_pci_vpd_iter(VPD_MODEL_ADDR, vpd_iter_count_cb, &count) == 0 && count == 3,
+               "pci vpd iter (model): PN, MN, RV -- 3 keywords, no identifier");
+    uint8_t pn[16];
+    size_t  pn_len = 0;
+    test_check(axl_pci_vpd_read(VPD_MODEL_ADDR, "PN", pn, sizeof(pn), &pn_len) == AXL_OK
+               && pn_len == 8 && axl_memcmp(pn, "BCM95720", 8) == 0,
+               "pci vpd read (model): PN is \"BCM95720\"");
+
+    if (axl_pci_set_config_access(NULL, NULL, NULL, NULL) != AXL_OK) {
+        test_check(false, "pci vpd ident: restore ECAM");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // AxlUsb (Phase A: enumeration + vid/pid)
 // ---------------------------------------------------------------------------
 
@@ -6053,6 +6539,9 @@ test_platform_main(int argc, char **argv)
     test_pci_class_db_handle();
     test_pci_class_db_singleton_overrides();
     test_pci_vpd_iter();
+    test_pci_config_access();
+    test_pci_vpd_read_raw();
+    test_pci_vpd_ident();
 
     /* AxlUsb */
     test_usb_enumerate();

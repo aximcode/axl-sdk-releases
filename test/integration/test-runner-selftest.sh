@@ -48,6 +48,34 @@ printf '#!/bin/bash\necho "SKIP: nothing to test"\nexit 77\n' > "$stub/test-skip
 # below read -- rather than inspecting the runner's internals.
 printf '#!/bin/bash\necho "CACHEENV=${AXL_TEST_CACHE:-unset}"\nexit 0\n' > "$stub/test-cacheprobe-qemu.sh"
 chmod +x "$stub"/*.sh
+# qemu-standin NAME PATH -- the reaper cases' stand-in guest: it renames its
+# own comm to NAME (the reaper's filter reads /proc/PID/comm: qemu-system*),
+# carries PATH in its argv, holds PATH open when it exists, and waits in a
+# builtin read on a fifo of its own -- a forked sleep would be a second holder
+# that no reaper names. Not a renamed copy of tail: on uutils coreutils
+# (Ubuntu 26.04) every utility is one multicall binary that refuses to run
+# under another name ("unknown program" copied, "Security violation"
+# symlinked), so the stand-in never ran and B's reap was never exercised.
+standin="$stub/qemu-standin"
+cat > "$standin" <<'SH'
+#!/bin/bash
+printf '%s' "$1" > /proc/self/comm || exit 1
+[[ -e "$2" ]] && exec 9< "$2"
+hold="${0%/*}/hold.$$"
+mkfifo "$hold" || exit 1
+read -r -t 300 <> "$hold"
+SH
+chmod +x "$standin"
+# standin_named PID NAME -- wait (5 s) until PID's comm reads NAME, so a reap
+# that follows sees the stand-in under the name it is reaped by.
+standin_named() {
+    local _
+    for _ in $(seq 1 50); do
+        [[ "$(cat "/proc/$1/comm" 2>/dev/null)" == "${2:0:15}" ]] && return 0
+        sleep 0.1
+    done
+    return 1
+}
 
 fail=0
 need() { grep -q "$1" <<<"$2" || { echo "  FAIL: expected /$1/ in output"; fail=1; }; }
@@ -492,10 +520,9 @@ sig_check() {
     # immediately, which is what actually reparents it away. Sabotage
     # caught this -- the first version passed with reap_pool deleted.
     #
-    # `tail -f` is the body of B: it holds the disk open AND carries the path
-    # in argv, which are the two properties the reaper depends on. A shell
-    # script could not be used -- /proc/PID/comm would read `bash`.
-    cp "$(command -v tail)" "$sstub/qemu-system-selftest"
+    # $standin is the body of B: it holds the disk open AND carries the path
+    # in argv, which are the two properties the reaper depends on, under a
+    # comm of qemu-system-selftest (truncated to 15 by the kernel).
     cat > "$sstub/test-guest-qemu.sh" <<STUB
 #!/bin/bash
 echo "\$AXL_QEMU_TMPDIR" > "$sout/base"
@@ -504,11 +531,11 @@ mkdir -p "\$d"
 dd if=/dev/zero of="\$d/a.img" bs=1M count=32 status=none
 dd if=/dev/zero of="\$d/b.img" bs=1M count=32 status=none
 bash -c 'exec 9< "\$1/a.img"; sleep 300' _ "\$d" &
-( setsid "$sstub/qemu-system-selftest" -f "\$d/b.img" >/dev/null 2>&1 & )
+( setsid "$standin" qemu-system-selftest "\$d/b.img" >/dev/null 2>&1 & )
 echo ready > "$sout/ready.\$\$"
 sleep 300
 STUB
-    chmod +x "$sstub"/*.sh "$sstub/qemu-system-selftest"
+    chmod +x "$sstub"/*.sh
 
     RUN_INTEGRATION_DIR="$sstub" ./run-integration.sh -j1 --timeout 120 >/dev/null 2>&1 &
     rpid=$!
@@ -992,7 +1019,8 @@ mkdir -p "$pproj/test/pool/poolclient"
 : > "$pproj/test/pool/poolclient/__init__.py"
 mkdir -p "$pproj/scripts"; printf 'NON_ARTIFACT_GOALS = none-here\n' > "$pproj/scripts/axl-lists.conf"
 cat > "$pproj/test/pool/poolclient/__main__.py" <<'PYEOF'
-"""Stub axlpool for test-runner-selftest.sh: FAKE_POOL = ok | down | noarch | miss."""
+"""Stub axlvmpool for test-runner-selftest.sh: FAKE_POOL = ok | down | noarch | miss."""
+import json
 import os
 import subprocess
 import sys
@@ -1002,7 +1030,20 @@ if sys.argv[1] == "status":
     if mode == "down":
         print("axlvmpool: no pool service on stub.sock: refused", file=sys.stderr)
         sys.exit(1)
-    print(f"axlvmpool: service stub on stub.sock, agents: {'AARCH64' if mode == 'noarch' else 'AARCH64 X64'}")
+    # noarch: firmware for both arches, an agent for AARCH64 alone -- the
+    # record lib/pool-check.sh reads (`status --json`, as the real one).
+    agents = ["AARCH64"] if mode == "noarch" else ["AARCH64", "X64"]
+    if "--json" in sys.argv:
+        img = {"path": "/a/agent.efi", "sha256": "0" * 64}
+        fw = {"code": "/fw/code.fd", "vars": "/fw/vars.fd", "chosen_by": "/fw/d.json",
+              "passed_over": [], "provenance": None}
+        print(json.dumps({"agents": {a: img for a in agents}, "cgroups": None, "code": "c0de",
+                          "config": None, "draining": False,
+                          "firmware": {"AARCH64": fw, "X64": fw}, "instance": "stub",
+                          "known_bad": [], "resident": {}, "root": "/r", "tree": "/t"}))
+        sys.exit(0)
+    print(f"axlvmpool: service stub on stub.sock, agents: {' '.join(agents)}; "
+          "firmware: AARCH64 /fw/code.fd (/fw/d.json), X64 /fw/code.fd (/fw/d.json)")
     sys.exit(0)
 if sys.argv[1] == "code":
     # The code identity a pooled cache key holds (no identity, no key).
@@ -1147,7 +1188,7 @@ po=$(pdef "$xdg_none")
     && echo "  PASS: default, no service socket: booted, and said" \
     || { echo "  FAIL: default with no service socket: $po"; fail=1; }
 po=$(FAKE_POOL=ok pdef "$xdg_live")
-[[ "$(grep -c '^integration: pool: service stub on stub.sock, agents: AARCH64 X64$' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 LOG:MODE=pooled" ]] \
+[[ "$(grep -cxF "integration: pool: service stub on $xdg_live/pool.sock, agents: AARCH64 X64" <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 LOG:MODE=pooled" ]] \
     && echo "  PASS: default, a serving service: the guest= test runs pooled, and said" \
     || { echo "  FAIL: default with a serving service: $po"; fail=1; }
 po=$(FAKE_POOL=down pdef "$xdg_live")
@@ -1159,11 +1200,11 @@ po=$(FAKE_POOL=ok pdef "$xdg_live" --no-pool)
     && echo "  PASS: --no-pool boots beside a serving service" \
     || { echo "  FAIL: --no-pool: $po"; fail=1; }
 po=$(FAKE_POOL=ok pdef "$xdg_live" --ci)
-[[ "$(grep -c '^integration: pool: service stub on stub.sock, agents: AARCH64 X64$' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 LOG:MODE=pooled" ]] \
+[[ "$(grep -cxF "integration: pool: service stub on $xdg_live/pool.sock, agents: AARCH64 X64" <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 LOG:MODE=pooled" ]] \
     && echo "  PASS: --ci pools beside a serving service, as CI on this host does" \
     || { echo "  FAIL: --ci: $po"; fail=1; }
 po=$(FAKE_POOL=noarch pdef "$xdg_live")
-[[ "$(grep -c '^integration: pool: unavailable (the service has no agent for X64 (service stub on stub.sock, agents: AARCH64)) -- guest= tests boot$' <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 rc=0 LOG:MODE=booted" ]] \
+[[ "$(grep -cxF "integration: pool: unavailable (the service has no agent for X64 (service stub on $xdg_live/pool.sock, agents: AARCH64)) -- guest= tests boot" <<<"$po") $(grep -o 'rc=[0-9]*' <<<"$po") $(grep -o 'LOG:.*' <<<"$po")" == "1 rc=0 LOG:MODE=booted" ]] \
     && echo "  PASS: default, a service with no agent for the arch: booted, and said why" \
     || { echo "  FAIL: default with no agent for the arch: $po"; fail=1; }
 # A run that only DEFAULTED to the pool hands ctest AXL_IT_POOL=auto, not a
@@ -1641,11 +1682,12 @@ rm -f "$tstub/test-trhost.sh"
 # THE REAP IS THIS RUN'S ONLY WHEN THE TREE'S RUN WAS: a run that never owned
 # it (its setup refused -- here, a caller base that does not exist) must not
 # reap guests at the base's path, which belong to whoever does own it. A
-# qemu-system stand-in (a copied tail) carries the path in its argv.
-qb="/tmp/axl-race.$$"; rstand=$(mktemp -d)
-cp "$(command -v tail)" "$rstand/qemu-system-racestub"
-"$rstand/qemu-system-racestub" -F "$qb/x" >/dev/null 2>&1 &
+# qemu-system stand-in ($standin) carries the path in its argv.
+qb="/tmp/axl-race.$$"
+"$standin" qemu-system-racestub "$qb/x" >/dev/null 2>&1 &
 guest=$!
+standin_named "$guest" qemu-system-racestub \
+    || { echo "  FAIL: control: the stand-in guest never took the name qemu-system-racestub"; fail=1; }
 o=$(AXL_QEMU_TMPDIR="$qb" RUN_INTEGRATION_DIR="$tstub" ./run-integration.sh -j1 --no-cache 2>&1); rc=$?
 [[ $rc -eq 1 ]] && grep -q '^integration: integration.tmp-setup FAILED' <<<"$o" && kill -0 "$guest" 2>/dev/null \
     || { echo "  FAIL: a run that never owned the tree reaped at its base, or did not say why (rc=$rc): $o"; fail=1; }
@@ -1656,7 +1698,7 @@ sleep 0.5
 [[ $rc -eq 0 ]] && ! kill -0 "$guest" 2>/dev/null \
     || { echo "  FAIL: control: a run that owned the tree did not reap the guest at its base (rc=$rc): $o"; fail=1; }
 kill "$guest" 2>/dev/null; wait "$guest" 2>/dev/null
-rmdir "$qb" 2>/dev/null; rm -rf "${rstand:?}"
+rmdir "$qb" 2>/dev/null
 rm -rf "${tstub:?}" "${tlogs:?}"
 [[ $fail -eq $before ]] && echo "  PASS: refusals; a stale registration is reconfigured and a current one not; an empty selection runs nothing; a relative --logdir works"
 

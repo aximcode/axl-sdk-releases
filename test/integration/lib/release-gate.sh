@@ -127,8 +127,11 @@ release_gate_release_only() {
     changed=$(git diff --name-only "$base" "$want" 2>/dev/null) || {
         echo "cannot diff $base..$want"; return 1; }
     [[ -n "$changed" ]] || return 0
-    extra=$(comm -23 <(printf '%s\n' "$changed" | sort -u) \
-                     <(printf '%s\n' "${AXL_RELEASE_ONLY_FILES[@]}" | sort -u))
+    # LC_ALL=C on BOTH sides: comm needs its input in ITS order, and uutils
+    # sort collates by locale (`a` < `B`) while uutils comm compares bytes --
+    # "input is not in sorted order", and no answer, on Ubuntu 26.04.
+    extra=$(LC_ALL=C comm -23 <(printf '%s\n' "$changed" | LC_ALL=C sort -u) \
+                     <(printf '%s\n' "${AXL_RELEASE_ONLY_FILES[@]}" | LC_ALL=C sort -u))
     if [[ -n "$extra" ]]; then
         # shellcheck disable=SC2086  # deliberate word split: one name per token
         echo "tree changed since $base: $(printf '%s ' $extra)"
@@ -281,8 +284,9 @@ release_gate_diff_inert() {
     [[ -x "$AXL_CI_PLAN" ]] || return 1
     unsafe=$("$AXL_CI_PLAN" --list-unsafe "$base" "$want") || return 1
     [[ -n "$unsafe" ]] || return 0
-    extra=$(comm -23 <(printf '%s\n' "$unsafe" | sort -u) \
-                     <(printf '%s\n' "${AXL_RELEASE_ONLY_FILES[@]}" | sort -u))
+    # LC_ALL=C on both sides, as in release_gate_release_only.
+    extra=$(LC_ALL=C comm -23 <(printf '%s\n' "$unsafe" | LC_ALL=C sort -u) \
+                     <(printf '%s\n' "${AXL_RELEASE_ONLY_FILES[@]}" | LC_ALL=C sort -u))
     [[ -z "$extra" ]]
 }
 

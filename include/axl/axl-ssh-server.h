@@ -1047,7 +1047,10 @@ axl_ssh_server_set_max_startups(
  * line is still there; at `-q` nothing is printed at all. So a compliance
  * notice does not reach a script that quietens its client, whatever this
  * server sends -- and a quiet capture from such a script is not evidence the
- * banner was never sent.
+ * banner was never sent. OpenSSH 10.1 and later print the banner the same
+ * way, but at the default level precede it with a three-line warning that
+ * the connection does not use a post-quantum key exchange: this server
+ * offers `curve25519-sha256` only.
  *
  * Every connection that reaches authentication gets it, whatever user name
  * or method it asks with, as sshd's does -- AxlSsh has no user database, and

@@ -308,12 +308,34 @@ not evidence. That skew shipped broken docs twice: v3.2.0 and v4.2.0.
 
 ### Registering a self-hosted runner (any dev host)
 
-Jobs run in a **container** (`ubuntu:24.04`, CI's own image), so a runner host
-needs Docker and KVM — **not** the AXL toolchain. That is what makes this
-portable: any machine you develop on can become the runner, and a second one
-can join without displacing the first.
+A runner host runs two kinds of job. `plan`, the two `gcc` builds and
+`clang-tidy` run in a **container** (`ubuntu:26.04`, CI's own image) and need
+only Docker. The **QEMU suite job runs directly on the host** -- in a container
+it went 12 passed / 134 failed (see the note at its `runs-on:` in `ci.yml`) --
+so the host must be a working AXL dev box: the same setup `verify.sh` needs.
+Any machine you develop on can become a runner, and a second one can join
+without displacing the first.
 
 **Prerequisites**
+
+- **KVM** (`/dev/kvm` usable by the runner account) and **Docker**, below.
+- **The AXL dev setup** the suite runs against: the hermetic toolchains, a QEMU
+  with the tree's patches, an [axl-firmware](https://github.com/aximcode/axl-firmware)
+  release installed, and the guest pool (`axlvmpool`) running as a user service
+  -- the same things `README.md` and `docs/AXL-Firmware.md` walk a developer
+  through. Prove the box with `scripts/verify.sh --affected` before
+  registering it.
+- **A DEBUG OVMF**, which the installed axl-firmware release already is: its
+  `x64` image is a DEBUG build (below). Nothing to build.
+
+Docker on Ubuntu/Debian (the distribution's own package):
+
+```sh
+sudo apt-get install -y docker.io
+sudo usermod -aG docker "$(id -un)"      # log out/in, or use `sg docker`
+```
+
+On Fedora/RHEL/Alma, Docker CE:
 
 ```sh
 sudo dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
@@ -323,6 +345,9 @@ sudo systemctl enable --now docker
 sudo usermod -aG docker "$(id -un)"      # log out/in, or use `sg docker`
 ```
 
+Add yourself to the `docker` group BEFORE installing the runner's service: the
+service takes its groups when it starts.
+
 **Docker, not podman**, and the reason is not preference. The Actions runner
 drives the Docker CLI and API; podman's compat socket runs container jobs but
 **will not create a missing bind-mount source**, and the runner only populates
@@ -331,7 +356,10 @@ step fails to start a container. Details in
 `AXL-CI-Release-Speed-Design.md` §11.4.
 
 **Register** (once per machine; the org's `Default` runner group is
-`visibility=all`, so one registration serves every repo):
+`visibility=all`, so one registration serves every repo). Run it from a LOGIN
+shell (`bash -l`): `config.sh` records that shell's `PATH` in
+`~/actions-runner/.path`, and the suite job finds the toolchains and the pool
+client through it:
 
 ```sh
 mkdir -p ~/actions-runner && cd ~/actions-runner
@@ -340,23 +368,34 @@ tar xzf actions-runner-linux-x64.tar.gz
 
 ./config.sh --url https://github.com/aximcode \
             --token "$(gh api -X POST /orgs/aximcode/actions/runners/registration-token --jq .token)" \
-            --name "axl-qemu-$(hostname -s)" \
+            --name "axl-qemu-<n>" \
             --labels axl-qemu \
             --unattended --replace
 
 sudo ./svc.sh install "$(id -un)" && sudo ./svc.sh start
 ```
 
-**A DEBUG OVMF is a runner prerequisite**, provisioned like the toolchains.
-The suite job runs on the host, and `test-stderr-stale-qemu.sh` needs a
-DEBUG build of OVMF (its pool is cleared on free, so a write through a freed
-handle faults). The job's "Pin the runner's DEBUG OVMF" step resolves it with
-`find_debug_ovmf` (`scripts/axl-common.sh`) as the runner account sees it --
-`AXL_OVMF_DEBUG_DIR`, else `$EDK2_DIR/Build/OvmfX64/DEBUG_GCC5/FV`, else
+The name only has to be unique in the org; a plain `axl-qemu-<n>` keeps a
+machine's hostname out of every job log.
+
+**The DEBUG OVMF.** `test-stderr-stale-qemu.sh` needs a DEBUG build of OVMF
+(its pool is cleared on free, so a write through a freed handle faults). The
+job's "Pin the runner's DEBUG OVMF" step resolves it with `find_debug_ovmf`
+(`scripts/axl-common.sh`) as the runner account sees it: `AXL_OVMF_DEBUG_DIR`,
+else `$EDK2_DIR/Build/OvmfX64/DEBUG_GCC5/FV`, else the newest installed
+axl-firmware release whose `manifest.json` records a DEBUG X64 image, else
 `$HOME/uefi/Build/OvmfX64/DEBUG_GCC5/FV` -- and fails the job, naming each
-place and why, when there is none. Build `OvmfPkg` DEBUG for X64 and, if it
-is not in one of those trees, add `AXL_OVMF_DEBUG_DIR=<its FV directory>` to
-the runner's `~/actions-runner/.env` (then restart the service).
+place and why, when there is none. On a box with an axl-firmware release
+installed it is found with no setup; set `AXL_OVMF_DEBUG_DIR` in the runner's
+`~/actions-runner/.env` (then restart the service) only to pin another build.
+
+**One runner, or a preferred one.** Several hosts may carry the `axl-qemu`
+label, and GitHub sends each job to whichever is idle -- so a busy developer
+workstation will still pick up jobs. To keep CI OFF a machine while leaving it
+registered as a fallback, stop its service (`sudo systemctl stop
+actions.runner.aximcode.<name>.service`, and `disable` it so a reboot does
+not bring it back); it shows offline, and `start` brings it back if the other
+host is down.
 
 **The hosted fallback cannot certify a release.** `runner: hosted` exists for
 when the box is down, but a hosted runner has no DEBUG OVMF and building EDK2
@@ -366,8 +405,7 @@ there costs more than a fallback is worth. Its suite job therefore REFUSES
 skip the tests that need one. The cheap jobs (build, lint) still run there.
 
 The **label** `axl-qemu` is what the workflow selects on; the **name** only has
-to be unique, which is why it carries the hostname. Register several hosts with
-the same label and GitHub sends each job to whichever is idle.
+to be unique (above).
 
 **Confirm it is ONLINE, not merely registered** — a job targeting a label whose
 runners are all offline queues rather than failing:

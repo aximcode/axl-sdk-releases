@@ -58,6 +58,19 @@
 # control off in a non-interactive script, would instead share THIS TEST's
 # own process group -- and killing that would kill the test harness too.
 #
+# THE SIGINT DISPOSITION. That same `&`, with job control off, starts its
+# command with SIGINT (and SIGQUIT) IGNORED (POSIX 2.11), and an ignored
+# signal stays ignored across exec -- in install.sh, in its stand-ins, and
+# for any trap install.sh sets (a non-interactive shell may not trap a signal
+# ignored on entry). A terminal Ctrl-C reaches a shell whose SIGINT is the
+# default. GNU `timeout` happened to undo the `&`: it catches SIGINT itself,
+# and a caught signal is reset to default across its child's exec. uutils
+# `timeout` (Ubuntu 26.04's coreutils) does not catch it, so install.sh ran
+# with SIGINT ignored, only `timeout` died, the install carried on into the
+# real prune, and the "genuinely cut off" controls below failed. `env
+# --default-signal=INT` sets the disposition the scenario needs explicitly
+# rather than borrowing it from one `timeout` implementation.
+#
 # NOT DRIVEN: a separate window for "could not download" (the curl call
 # immediately before the SHA256 check). It is the identical `cmd || die
 # "msg"` shape as the checksum window below, on the same code path, a few
@@ -172,8 +185,8 @@ run_bg() {
     local log="$1" mark="$2" extra="$3"; shift 3
     mkdir -p "$mark"
     AXL_TEST_MARK="$mark" AXL_TEST_SLEEP=3 PATH="${extra:+$extra:}$PATH" \
-        HOME="$HOME_DIR" timeout 30 sh "$INSTALLER" --yes "$@" \
-        > "$log" 2>&1 &
+        HOME="$HOME_DIR" timeout 30 env --default-signal=INT \
+        sh "$INSTALLER" --yes "$@" > "$log" 2>&1 &
     RUN_PID=$!
 }
 
@@ -205,6 +218,8 @@ group_int "$RUN_PID"
 wait "$RUN_PID"; rc1=$?
 [[ "$rc1" -eq 130 ]]
 check $? "1: a Ctrl-C during the checksum step ends install.sh by SIGINT (rc=$rc1, want 130)" "$LOG1"
+[[ ! -e "$WORK/p1/axl-sdk-$V/share/axl/version" ]]
+check $? "1: control: the install was genuinely cut off, not merely slow"
 ! grep -qF "SHA256 mismatch" "$LOG1"
 check $? "1: ...and does not print a false SHA256 mismatch" "$LOG1"
 ! grep -qF "could not download" "$LOG1"
@@ -223,6 +238,8 @@ group_int "$RUN_PID"
 wait "$RUN_PID"; rc2=$?
 [[ "$rc2" -eq 130 ]]
 check $? "2: a Ctrl-C during extraction ends install.sh by SIGINT (rc=$rc2, want 130)" "$LOG2"
+[[ ! -e "$WORK/p2/axl-sdk-$V/share/axl/version" ]]
+check $? "2: control: the install was genuinely cut off, not merely slow"
 ! grep -qF "could not extract" "$LOG2"
 check $? "2: ...and does not print a false could-not-extract" "$LOG2"
 ! grep -qF "SHA256 mismatch" "$LOG2"

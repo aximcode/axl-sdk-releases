@@ -50,6 +50,14 @@ axl_free_impl(void *ptr)
     free(ptr);
 }
 
+/* axl-str.c's axl_ucs2_pool_to_utf8 references it; on the host there is no
+   firmware pool, and no harness reaches it. */
+void
+axl_free_pool(void *ptr)
+{
+    free(ptr);
+}
+
 char *
 axl_strdup_impl(const char *str, const char *file, size_t line)
 {

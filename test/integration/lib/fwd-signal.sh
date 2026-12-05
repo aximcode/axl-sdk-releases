@@ -20,7 +20,7 @@
 # `wait` on a BACKGROUND child is different: a trapped signal interrupts it,
 # so the handler here runs at once. It passes a TERM to the child, whose own
 # handling does the cleanup -- `timeout` forwards it to its whole process
-# group (the test, whose common-test.sh handlers end its guests), `axlpool
+# group (the test, whose common-test.sh handlers end its guests), `axlvmpool
 # lease` to its test's group and then releases the lease -- and fwd_wait goes on
 # waiting for the child to end. lib/podman-run.sh solved the same deferral for
 # its podman client the same way.

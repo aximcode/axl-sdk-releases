@@ -976,6 +976,32 @@ axl_ucs2_to_utf8(
 );
 
 /**
+ * @brief Convert a firmware-pool UCS-2 string to UTF-8, consuming it.
+ *
+ * For the CHAR16 string a UEFI service or a third-party protocol returns
+ * with the contract "the caller frees it with FreePool" (for example a
+ * device-location protocol's text converter): one call yields the UTF-8
+ * the public API speaks and releases the firmware's copy.
+ *
+ * Takes ownership of @a s: it is freed with axl_free_pool() before this
+ * returns -- also when the conversion's own allocation fails -- so the
+ * caller never frees it. The one exception is a call above `TPL_NOTIFY`,
+ * where both the conversion and the free are refused (see axl-mem.h): it
+ * returns NULL and the string stays allocated. Converts as
+ * axl_ucs2_to_utf8() does. Not for a string from axl_utf8_to_ucs2() or any
+ * other axl_malloc'd UCS-2: that one is converted with axl_ucs2_to_utf8()
+ * and freed with axl_free().
+ *
+ * @return newly allocated UTF-8 string (free with axl_free()), or NULL if
+ *     @a s is NULL, if allocation fails (@a s freed all the same), or if
+ *     called above `TPL_NOTIFY` (@a s NOT freed: still the caller's).
+ */
+char *
+axl_ucs2_pool_to_utf8(
+    unsigned short *s  ///< firmware-pool UCS-2 string, or NULL; consumed
+);
+
+/**
  * @brief Narrow a UCS-2 string to UTF-8 in a caller-provided buffer.
  *
  * No allocation. Encodes BMP characters with full UTF-8 multi-byte

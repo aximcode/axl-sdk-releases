@@ -528,6 +528,13 @@ typedef struct SshConn {
     /* The most the queue held during the current input pause (TXQ_HIGH),
        from the pause line's figure up; logged when the pause ends. */
     size_t               tx_peak;
+    /* When the current input pause began, on the monotonic clock, for the
+       pause's length logged as it ends; tx_paused_timed is false when the
+       clock could not be read at the pause. The log stamps cannot time it:
+       their seconds are the RTC's and their fractions a monotonic
+       counter's, so a sub-second span between two can read backwards. */
+    uint64_t             tx_paused_ms;
+    bool                 tx_paused_timed;
     /* The queue as it stood before the send completion now resuming input
        (on_sent -> rx_resume), for the resume's own line. */
     size_t               tx_done_before;
@@ -4881,6 +4888,7 @@ pump(SshConn *c)
             if (!c->tx_paused) {
                 c->tx_paused = true;
                 c->tx_peak   = axl_ssh_txq_bytes(&c->txq);
+                c->tx_paused_timed = read_now_ms(&c->tx_paused_ms);
                 axl_debug("tx: pausing input, %zu bytes queued", c->tx_peak);
             }
             return AXL_OK;
@@ -5737,6 +5745,15 @@ rx_resume(
        gate holds; only a due authentication reply or a disconnect can add
        to it. */
     axl_debug("tx: resuming input, peak %zu bytes queued", c->tx_peak);
+    /* The pause's length on the monotonic clock: the one reading of it a
+       log reader can trust (see tx_paused_ms). */
+    uint64_t now_ms;
+    if (c->tx_paused_timed && read_now_ms(&now_ms) && now_ms >= c->tx_paused_ms) {
+        axl_debug("tx: input was paused for %llu ms",
+                  (unsigned long long)(now_ms - c->tx_paused_ms));
+    } else {
+        axl_debug("tx: input was paused for an unmeasured time");
+    }
     c->tx_paused = false;
     /* resume() re-arms the parked receive (rx_unpark) -- unless a channel
        hook still holds the gate, whose last leave resumes it instead. What

@@ -12,7 +12,6 @@
 #include "axl-app-internal.h"
 #include <axl/axl-mem.h>
 #include <axl/axl-str.h>
-#include <axl/axl-string.h>
 #include <axl/axl-log.h>
 
 AXL_LOG_DOMAIN("app");
@@ -199,9 +198,14 @@ _axl_prepend_volume_mapping(void *device_handle, const char *file_path)
 
        Insert a `\` separator when the tail doesn't carry one. The colon
        ending the volume does NOT count as a separator for dirname/basename
-       purposes — sidecar discovery's path math expects an explicit slash. */
-    bool fp_starts_sep = (file_path[0] == '\\' || file_path[0] == '/');
-    return axl_asprintf("%s:%s%s", vol, fp_starts_sep ? "" : "\\", file_path);
+       purposes — sidecar discovery's path math expects an explicit slash.
+
+       A join, not axl_asprintf: this runs in every image that takes argv,
+       and asprintf's AxlString builder (axl-string.c, ~1.7 KB) is otherwise
+       absent from a minimal-runtime one. */
+    bool              fp_starts_sep = (file_path[0] == '\\' || file_path[0] == '/');
+    const char *const parts[]       = { vol, fp_starts_sep ? ":" : ":\\", file_path };
+    return axl_strjoinv("", 3, parts);
 }
 
 /* Decode ONE image's FilePath into a volume-prefixed UTF-8 path, but only

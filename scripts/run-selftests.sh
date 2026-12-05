@@ -109,12 +109,14 @@ _strays() {   # -> one line per guest pid and per temp base
     find /dev/shm /tmp -maxdepth 1 \( -name 'axl-itest.*' -o -name 'axl-ct-*' \) \
         -printf 'dir %p %i\n' 2>/dev/null
 }
-_new_strays() { comm -13 <(printf '%s\n' "$1") <(_strays | sort) | sed '/^$/d'; }
+# LC_ALL=C on comm and on every sort that feeds it: comm wants ITS order, and
+# a locale-collating sort (uutils) can disagree with a byte-comparing comm.
+_new_strays() { LC_ALL=C comm -13 <(printf '%s\n' "$1") <(_strays | LC_ALL=C sort) | sed '/^$/d'; }
 # THE DETECTOR PROVES IT CAN SEE, every run: a base planted between two
 # snapshots must be reported. A check that cannot fail reads as "clean".
 # (Not when the check is off: its probes would start processes for nothing.)
 if (( ! NO_STRAY )); then
-_probe_before=$(_strays | sort)
+_probe_before=$(_strays | LC_ALL=C sort)
 _probe=$(mktemp -d -p /dev/shm axl-ct-strayprobe.XXXXXX 2>/dev/null || mktemp -d -p /tmp axl-ct-strayprobe.XXXXXX)
 _seen=$(_new_strays "$_probe_before" | grep -c -- "$_probe" || true)
 rmdir "$_probe"
@@ -127,7 +129,7 @@ fi
 # pattern is not one. A status loop that greps for /dev/shm/axl-itest.* beside
 # `pgrep -c qemu-system` was reported as a leaked guest (2026-11-07). The decoy
 # below carries the pattern in its argv and must not be reported.
-_decoy_before=$(_strays | sort)
+_decoy_before=$(_strays | LC_ALL=C sort)
 bash -c 'sleep 30; :' qemu-system-decoy /axl-ct-decoy >/dev/null 2>&1 &
 _decoy=$!
 sleep 0.2
@@ -159,7 +161,7 @@ if [[ "$_seen" != 1 ]]; then
          "under its nose (pid $_fake) -- its \"no stray guests\" would mean nothing" >&2
     exit 1
 fi
-STRAYS_BEFORE=$(_strays | sort)
+STRAYS_BEFORE=$(_strays | LC_ALL=C sort)
 fi
 
 # A SELF-TEST MUST DIE BY INT AND TERM. A bash trap handler that does not exit
@@ -182,6 +184,9 @@ _traps_resume() {   # prints "line: text" for each INT/TERM trap with no exit
         h="${BASH_REMATCH[3]}"
         [[ "$h" == [\'\"]* ]] && h="${h:1:${#h}-2}"
         sigs=" ${BASH_REMATCH[4]} "
+        # `trap -p SIG...` / `trap -l` PRINT traps and set none, so there is
+        # no handler to judge (the regex took the option for one).
+        [[ "$h" =~ ^-[lpP]+$ ]] && continue
         [[ "$sigs" =~ [[:space:]](SIG)?(INT|TERM|2|15)[[:space:]] ]] || continue
         # A lone function name is judged by ITS body, found in the same file
         # (`name() {` to the next line that is just `}`, or the one line of a
@@ -217,6 +222,8 @@ trap cleanup EXIT INT TERM
 trap 'cleanup' SIGTERM
 trap quick TERM
 trap on_term SIGINT
+trap -p INT TERM
+h=$(trap -p INT) && trap -l
 cleanup() {
     rm -f x
 }

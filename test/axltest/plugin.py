@@ -848,7 +848,7 @@ class Leases:
         # was then: the next test on that lease gets it restored (marked
         # from the protocol's reports, which see every phase).
         self.dirty: set[str] = set()
-        # Who holds the lease, as `axlpool ps` shows it: the test, or (bundled)
+        # Who holds the lease, as `axlvmpool ps` shows it: the test, or (bundled)
         # the file.
         self.holder = self.node.nodeid
 

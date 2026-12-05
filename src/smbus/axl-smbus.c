@@ -9,6 +9,7 @@
     SMBus block-transfer wire format on top of raw I2C operations).
 **/
 
+#include "../backend/axl-backend.h"   /* axl_backend_free */
 #include "axl-smbus-internal.h"
 
 #include <axl/axl-log.h>
@@ -94,7 +95,7 @@ try_each_handle(const EFI_GUID *guid,
             axl_smbus_free(cand);
         }
     }
-    gBS->FreePool(handles);  /* axl-pool-direct: LocateHandleBuffer result */
+    axl_backend_free(handles);  /* firmware pool: LocateHandleBuffer result */
     return winner;
 }
 
@@ -185,7 +186,7 @@ visit_each_handle(const EFI_GUID *guid,
         axl_smbus_free(cand);
         visited++;
     }
-    gBS->FreePool(handles);  /* axl-pool-direct: LocateHandleBuffer result */
+    axl_backend_free(handles);  /* firmware pool: LocateHandleBuffer result */
     return visited;
 }
 

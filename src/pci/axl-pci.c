@@ -34,21 +34,28 @@ static bool         init_done    = false;
 static bool         init_failed  = false;
 static AxlAcpiMcfg  cached_mcfg;
 
-int
-axl_pci_ensure_init(
+/* Caller-installed register access (axl_pci_set_config_access); NULL
+   routes the accessors to ECAM. */
+static const AxlPciConfigAccess  *config_access     = NULL;
+static void                      *config_access_ctx = NULL;
+
+/* Load MCFG once. Sticky either way, so a firmware that publishes no
+   MCFG is not re-probed on every call. */
+static bool
+mcfg_ready(
     void
     )
 {
     if (init_done) {
-        return 0;
+        return true;
     }
     if (init_failed) {
-        return -1;
+        return false;
     }
     if (axl_acpi_read_mcfg(&cached_mcfg) != AXL_OK || cached_mcfg.count == 0) {
         axl_debug("MCFG unavailable; PCI access disabled");
         init_failed = true;
-        return -1;
+        return false;
     }
     axl_debug("MCFG: %zu segment(s)", cached_mcfg.count);
     /* Per-segment detail at debug level — captures the base address
@@ -63,7 +70,24 @@ axl_pci_ensure_init(
                   (unsigned)e->start_bus, (unsigned)e->end_bus);
     }
     init_done = true;
-    return 0;
+    return true;
+}
+
+int
+axl_pci_ensure_init(
+    void
+    )
+{
+    return mcfg_ready() ? 0 : -1;
+}
+
+int
+axl_pci_config_ready(
+    void
+    )
+{
+    /* A caller-installed access needs no MCFG. */
+    return (config_access != NULL || mcfg_ready()) ? 0 : -1;
 }
 
 // ---------------------------------------------------------------------------
@@ -76,9 +100,6 @@ ecam_ptr(
     uint16_t    reg
     )
 {
-    if (a.dev > 31 || a.func > 7 || reg > 4095) {
-        return NULL;
-    }
     for (size_t i = 0; i < cached_mcfg.count; i++) {
         const AxlAcpiMcfgEntry *e = &cached_mcfg.segments[i];
         if (a.seg == e->segment
@@ -96,6 +117,106 @@ ecam_ptr(
 }
 
 // ---------------------------------------------------------------------------
+// Register access: the installed access, else ECAM
+// ---------------------------------------------------------------------------
+
+static bool
+config_addr_valid(
+    AxlPciAddr  a,
+    uint16_t    reg
+    )
+{
+    return a.dev <= 31 && a.func <= 7 && reg <= 4095;
+}
+
+/* Read @width (1, 2, 4) bytes; the value lands zero-extended in *out. */
+static int
+config_read(
+    AxlPciAddr  a,
+    uint16_t    reg,
+    uint8_t     width,
+    uint32_t   *out
+    )
+{
+    if (!config_addr_valid(a, reg)) {
+        return AXL_ERR;
+    }
+    if (config_access != NULL) {
+        uint32_t v = 0;
+        if (config_access->read(config_access_ctx, a, reg, width, &v) != AXL_OK) {
+            return AXL_ERR;
+        }
+        *out = (width == 4) ? v : (v & ((1u << (width * 8u)) - 1u));
+        return AXL_OK;
+    }
+    if (!mcfg_ready()) {
+        return AXL_ERR;
+    }
+    volatile uint8_t *p = ecam_ptr(a, reg);
+    if (p == NULL) {
+        return AXL_ERR;
+    }
+    switch (width) {
+    case 1:  *out = *p; break;
+    case 2:  *out = *(volatile uint16_t *)p; break;
+    default: *out = *(volatile uint32_t *)p; break;
+    }
+    return AXL_OK;
+}
+
+static int
+config_write(
+    AxlPciAddr  a,
+    uint16_t    reg,
+    uint8_t     width,
+    uint32_t    value
+    )
+{
+    if (!config_addr_valid(a, reg)) {
+        return AXL_ERR;
+    }
+    if (config_access != NULL) {
+        return config_access->write(config_access_ctx, a, reg, width, value) == AXL_OK
+            ? AXL_OK : AXL_ERR;
+    }
+    if (!mcfg_ready()) {
+        return AXL_ERR;
+    }
+    volatile uint8_t *p = ecam_ptr(a, reg);
+    if (p == NULL) {
+        return AXL_ERR;
+    }
+    switch (width) {
+    case 1:  *p = (uint8_t)value; break;
+    case 2:  *(volatile uint16_t *)p = (uint16_t)value; break;
+    default: *(volatile uint32_t *)p = value; break;
+    }
+    return AXL_OK;
+}
+
+int
+axl_pci_set_config_access(
+    const AxlPciConfigAccess   *access,
+    void                       *ctx,
+    const AxlPciConfigAccess  **out_prev,
+    void                      **out_prev_ctx
+    )
+{
+    if (access != NULL && (access->read == NULL || access->write == NULL)) {
+        return AXL_INVALID;
+    }
+    if (out_prev != NULL) {
+        *out_prev = config_access;
+    }
+    if (out_prev_ctx != NULL) {
+        *out_prev_ctx = config_access_ctx;
+    }
+    config_access     = access;
+    config_access_ctx = (access != NULL) ? ctx : NULL;
+    return AXL_OK;
+}
+
+// ---------------------------------------------------------------------------
 // Public API — read / write
 // ---------------------------------------------------------------------------
 
@@ -106,14 +227,11 @@ axl_pci_read_config_8(
     uint8_t    *out
     )
 {
-    if (out == NULL || axl_pci_ensure_init() != 0) {
+    uint32_t v;
+    if (out == NULL || config_read(addr, reg, 1, &v) != AXL_OK) {
         return AXL_ERR;
     }
-    volatile uint8_t *p = ecam_ptr(addr, reg);
-    if (p == NULL) {
-        return AXL_ERR;
-    }
-    *out = *p;
+    *out = (uint8_t)v;
     return AXL_OK;
 }
 
@@ -124,14 +242,11 @@ axl_pci_read_config_16(
     uint16_t   *out
     )
 {
-    if (out == NULL || axl_pci_ensure_init() != 0) {
+    uint32_t v;
+    if (out == NULL || config_read(addr, reg, 2, &v) != AXL_OK) {
         return AXL_ERR;
     }
-    volatile uint16_t *p = (volatile uint16_t *)ecam_ptr(addr, reg);
-    if (p == NULL) {
-        return AXL_ERR;
-    }
-    *out = *p;
+    *out = (uint16_t)v;
     return AXL_OK;
 }
 
@@ -142,15 +257,10 @@ axl_pci_read_config_32(
     uint32_t   *out
     )
 {
-    if (out == NULL || axl_pci_ensure_init() != 0) {
+    if (out == NULL) {
         return AXL_ERR;
     }
-    volatile uint32_t *p = (volatile uint32_t *)ecam_ptr(addr, reg);
-    if (p == NULL) {
-        return AXL_ERR;
-    }
-    *out = *p;
-    return AXL_OK;
+    return config_read(addr, reg, 4, out);
 }
 
 int
@@ -160,15 +270,7 @@ axl_pci_write_config_8(
     uint8_t     value
     )
 {
-    if (axl_pci_ensure_init() != 0) {
-        return AXL_ERR;
-    }
-    volatile uint8_t *p = ecam_ptr(addr, reg);
-    if (p == NULL) {
-        return AXL_ERR;
-    }
-    *p = value;
-    return AXL_OK;
+    return config_write(addr, reg, 1, value);
 }
 
 int
@@ -178,15 +280,7 @@ axl_pci_write_config_16(
     uint16_t    value
     )
 {
-    if (axl_pci_ensure_init() != 0) {
-        return AXL_ERR;
-    }
-    volatile uint16_t *p = (volatile uint16_t *)ecam_ptr(addr, reg);
-    if (p == NULL) {
-        return AXL_ERR;
-    }
-    *p = value;
-    return AXL_OK;
+    return config_write(addr, reg, 2, value);
 }
 
 int
@@ -196,15 +290,7 @@ axl_pci_write_config_32(
     uint32_t    value
     )
 {
-    if (axl_pci_ensure_init() != 0) {
-        return AXL_ERR;
-    }
-    volatile uint32_t *p = (volatile uint32_t *)ecam_ptr(addr, reg);
-    if (p == NULL) {
-        return AXL_ERR;
-    }
-    *p = value;
-    return AXL_OK;
+    return config_write(addr, reg, 4, value);
 }
 
 // ---------------------------------------------------------------------------

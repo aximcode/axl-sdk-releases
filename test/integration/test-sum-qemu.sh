@@ -2,9 +2,14 @@
 # test-meta: arch=both needs= est=25 local-only=0 builds=md5sum,sha256sum guest=standard
 # test-sum-qemu.sh -- md5sum.efi and sha256sum.efi against GNU coreutils.
 #
-# Every expected line is what the HOST's md5sum / sha256sum print for the
-# same bytes, captured here at run time -- GNU parity, not "what our tool
-# happens to emit". The files: an empty one, "abc", and a random file of
+# Every expected line is what the HOST's GNU md5sum / sha256sum print for
+# the same bytes, captured here at run time -- GNU parity, not "what our tool
+# happens to emit". The oracle must BE GNU: a distro shipping another
+# coreutils (Ubuntu 26.04's uutils) refuses options GNU takes and escapes
+# names differently. `gnumd5sum` (Ubuntu's GNU package) is preferred, else
+# `md5sum` if its --version says GNU; with neither, every check that needs
+# the oracle is a SKIP, named, and the rest still run. The lists the guest
+# reads are literal, so they never depend on the host's tool. The files: an empty one, "abc", and a random file of
 # 3 MiB + 12,345 bytes, so the streamed read crosses many buffer boundaries
 # and ends mid-buffer.
 #
@@ -81,8 +86,44 @@ SHA_EFI="$NATIVE_DIR/tools/sha256sum.efi"
 
 FAIL=0
 PASS=0
+SKIP=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
+skip() { echo "  SKIP: $1"; SKIP=$((SKIP + 1)); }
+
+# ---------------------------------------------------------------------------
+# The GNU oracle. A directory of `md5sum`/`sha256sum`/`stdbuf` links to the
+# GNU binaries goes first on PATH: invoked by those names, GNU's messages
+# say `md5sum:` (not `gnumd5sum:`) exactly as the guest's do.
+# ---------------------------------------------------------------------------
+gnu_tool() {   # gnu_tool NAME -> the path of a GNU coreutils NAME, or fail
+    local c p v
+    for c in "gnu$1" "$1"; do
+        p=$(command -v "$c") || continue
+        v=$("$p" --version 2>/dev/null) || continue
+        [[ "${v%%$'\n'*}" == *" (GNU coreutils) "* ]] && { echo "$p"; return 0; }
+    done
+    return 1
+}
+GNU_BIN="$TEST_TMPDIR/gnu-bin"
+mkdir -p "$GNU_BIN"
+HAVE_GNU=1
+NO_GNU_WHY=""
+for t in md5sum sha256sum stdbuf; do
+    if p=$(gnu_tool "$t"); then
+        ln -sf "$p" "$GNU_BIN/$t"
+    else
+        HAVE_GNU=0
+        NO_GNU_WHY+=" $t"
+    fi
+done
+export PATH="$GNU_BIN:$PATH"
+if (( HAVE_GNU )); then
+    echo "GNU oracle: $(readlink "$GNU_BIN/md5sum") $(readlink "$GNU_BIN/sha256sum")"
+else
+    echo "GNU oracle: NONE -- no GNU coreutils${NO_GNU_WHY} on this host" \
+         "(gnu<name>, or <name> whose --version says GNU); its checks SKIP"
+fi
 
 # ---------------------------------------------------------------------------
 # The files, and GNU's answers for them (run in the directory that becomes
@@ -104,7 +145,15 @@ printf 'x' > "$F/a/b"
 # `--` it is a name, and must not switch -w on.
 printf 'x' > "$F/-twig"
 
-abc_md5=$(cd "$F" && md5sum abc.txt)
+# The lists' lines are literal: what GNU prints for these bytes (a control
+# below holds them to the oracle when there is one).
+abc_md5="900150983cd24fb0d6963f7d28e17f72  abc.txt"
+empty_md5="d41d8cd98f00b204e9800998ecf8427e  empty.txt"
+abc_tag="MD5 (abc.txt) = 900150983cd24fb0d6963f7d28e17f72"
+empty_tag="MD5 (empty.txt) = d41d8cd98f00b204e9800998ecf8427e"
+abc_sha="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  abc.txt"
+empty_sha="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  empty.txt"
+ab_md5='\9dd4e461268c8034f5c8564e155c67a6  a\\b'
 {
     echo "$abc_md5"
     echo "00000000000000000000000000000000  big.bin"
@@ -112,18 +161,22 @@ abc_md5=$(cd "$F" && md5sum abc.txt)
     echo "d41d8cd98f00b204e9800998ecf8427e  nosuch.txt"
     echo "not a checksum line"
 } > "$F/sums.md5"
-(cd "$F" && sha256sum abc.txt empty.txt) > "$F/ok.sha256"
+printf '%s\n' "$abc_sha" "$empty_sha" > "$F/ok.sha256"
 
-want_md5=$(cd "$F" && md5sum empty.txt abc.txt big.bin)
-want_sha=$(cd "$F" && sha256sum empty.txt abc.txt big.bin)
-want_in=$(cd "$F" && md5sum < abc.txt && md5sum - < abc.txt)
-want_c_out=$(cd "$F" && md5sum -c sums.md5 2>/dev/null || true)
-want_c_err=$(cd "$F" && md5sum -c sums.md5 2>&1 >/dev/null || true)
-want_cin=$(cd "$F" && sha256sum -c < ok.sha256)
-want_quiet=$(cd "$F" && stdbuf -o0 md5sum --quiet -c sums.md5 2>&1 || true)
-want_status=$(cd "$F" && stdbuf -o0 md5sum --status -c sums.md5 2>&1 || true)
-want_bad=$(cd "$F" && md5sum -c bad.txt 2>&1 || true)
-want_miss=$(cd "$F" && md5sum nosuch.txt sub abc.txt 2>&1 || true)
+want_md5="" want_sha="" want_in="" want_c_out="" want_c_err="" want_cin=""
+want_quiet="" want_status="" want_bad="" want_miss=""
+if (( HAVE_GNU )); then
+    want_md5=$(cd "$F" && md5sum empty.txt abc.txt big.bin)
+    want_sha=$(cd "$F" && sha256sum empty.txt abc.txt big.bin)
+    want_in=$(cd "$F" && md5sum < abc.txt && md5sum - < abc.txt)
+    want_c_out=$(cd "$F" && md5sum -c sums.md5 2>/dev/null || true)
+    want_c_err=$(cd "$F" && md5sum -c sums.md5 2>&1 >/dev/null || true)
+    want_cin=$(cd "$F" && sha256sum -c < ok.sha256)
+    want_quiet=$(cd "$F" && stdbuf -o0 md5sum --quiet -c sums.md5 2>&1 || true)
+    want_status=$(cd "$F" && stdbuf -o0 md5sum --status -c sums.md5 2>&1 || true)
+    want_bad=$(cd "$F" && md5sum -c bad.txt 2>&1 || true)
+    want_miss=$(cd "$F" && md5sum nosuch.txt sub abc.txt 2>&1 || true)
+fi
 
 # Lists for the GNU-parity cases.
 {
@@ -132,15 +185,15 @@ want_miss=$(cd "$F" && md5sum nosuch.txt sub abc.txt 2>&1 || true)
     printf '\r\n'
     printf '%s\r\n' "$abc_md5"
     echo "   "
-    (cd "$F" && md5sum empty.txt)
+    echo "$empty_md5"
 } > "$F/cm.md5"
-(cd "$F" && md5sum --tag abc.txt empty.txt) > "$F/tag.md5"
+printf '%s\n' "$abc_tag" "$empty_tag" > "$F/tag.md5"
 echo "MD5(abc.txt)= ${abc_md5%% *}" >> "$F/tag.md5"
 { echo "$abc_md5"; echo "junk"; echo "junk two"; } > "$F/st.md5"
 { echo "$abc_md5"; echo "d41d8cd98f00b204e9800998ecf8427e  nosuch.txt"; } > "$F/im.md5"
 echo "d41d8cd98f00b204e9800998ecf8427e  nosuch.txt" > "$F/im2.md5"
 {
-    (cd "$F" && md5sum 'a\b')
+    echo "$ab_md5"
     echo "\\d41d8cd98f00b204e9800998ecf8427e  n\\nl"
     echo "\\d41d8cd98f00b204e9800998ecf8427e  c\\rr"
     printf '%s\r\r\n' "$abc_md5"
@@ -189,7 +242,7 @@ GNU_CASES=(
     "DASHW|md5sum -- -twig"
 )
 declare -A GNU_WANT=()
-for c in "${GNU_CASES[@]}"; do
+(( HAVE_GNU )) && for c in "${GNU_CASES[@]}"; do
     tag="${c%%|*}"
     cmd="${c#*|}"
     GNU_WANT[$tag]=$(cd "$F" && { stdbuf -o0 $cmd 2>&1; echo "EXIT=0x$?"; })
@@ -200,17 +253,20 @@ done
     printf 'd41d8cd98f00b204e9800998ecf8427e  '
     head -c 8158 /dev/zero | tr '\0' L
 } > "$F/long.md5"
-want_long=$(cd "$F" && md5sum -c long.md5 2>/dev/null || true)
+want_long=""
+(( HAVE_GNU )) && want_long=$(cd "$F" && md5sum -c long.md5 2>/dev/null || true)
 
 # The escaped list's stdout. GNU escapes every name holding `\`; this tool
 # only one holding a line break (UEFI paths are full of `\`), so a line
 # whose escapes are only `\\` loses its leading `\` and its doubling.
-want_esc=$(cd "$F" && md5sum -c esc.md5 2>/dev/null | \
+want_esc=""
+(( HAVE_GNU )) && want_esc=$(cd "$F" && md5sum -c esc.md5 2>/dev/null | \
     sed -E '/^\\/{/\\[nr]/!{s/^\\//;s/\\\\/\\/g}}' || true)
 # -z: the bytes GNU writes, hashed by GNU under the guest's file name. A
 # Shell `>` file starts with the UCS-2 BOM the Shell writes when it creates
 # it (FF FE); the tool's raw bytes follow it untouched.
-want_zero="$(cd "$F" && { printf '\xff\xfe'; md5sum -z abc.txt empty.txt; } | md5sum | sed 's/-$/z.out/')"
+want_zero=""
+(( HAVE_GNU )) && want_zero="$(cd "$F" && { printf '\xff\xfe'; md5sum -z abc.txt empty.txt; } | md5sum | sed 's/-$/z.out/')"
 # GNU spells `sub` as "sub"; the guest is given the same operand.
 
 for f in empty.txt abc.txt big.bin bad.txt sums.md5 ok.sha256 sub/x.txt \
@@ -347,39 +403,48 @@ expect_win() {
     fi
 }
 
+# expect_gnu NAME BEGIN END EXPECTED -- expect_win, when the oracle is GNU.
+expect_gnu() {
+    if (( HAVE_GNU )); then
+        expect_win "$@"
+    else
+        skip "$1 (no GNU coreutils oracle on this host)"
+    fi
+}
+
 OK_EXIT='EXIT=0x0'
 # A tool's `return 1` reaches %lasterror% as 0x1.
 BAD_EXIT='EXIT=0x1'
 VER="$(cat "$PROJECT_DIR/VERSION")"
 
-expect_win "hash: md5sum over empty, abc, 3 MiB+ random = GNU" \
+expect_gnu "hash: md5sum over empty, abc, 3 MiB+ random = GNU" \
     HMD5_BEGIN HMD5_END "$want_md5
 $OK_EXIT"
-expect_win "hash: sha256sum over empty, abc, 3 MiB+ random = GNU" \
+expect_gnu "hash: sha256sum over empty, abc, 3 MiB+ random = GNU" \
     HSHA_BEGIN HSHA_END "$want_sha
 $OK_EXIT"
-expect_win "stdin: < and - name it '-'" IN_BEGIN IN_END "$want_in"
-expect_win "check: stderr (missing file, WARNING lines) = GNU, failure exit" \
+expect_gnu "stdin: < and - name it '-'" IN_BEGIN IN_END "$want_in"
+expect_gnu "check: stderr (missing file, WARNING lines) = GNU, failure exit" \
     C_BEGIN C_END "$want_c_err
 $BAD_EXIT"
-expect_win "check: stdout (OK / FAILED / FAILED open or read) = GNU" \
+expect_gnu "check: stdout (OK / FAILED / FAILED open or read) = GNU" \
     CO_BEGIN CO_END "$want_c_out"
-expect_win "quiet: --quiet and --status = GNU, failure exits" Q_BEGIN Q_END \
+expect_gnu "quiet: --quiet and --status = GNU, failure exits" Q_BEGIN Q_END \
     "$want_quiet
 $BAD_EXIT
 $want_status
 $BAD_EXIT"
-expect_win "check-stdin: -c reads the list from stdin" CIN_BEGIN CIN_END \
+expect_gnu "check-stdin: -c reads the list from stdin" CIN_BEGIN CIN_END \
     "$want_cin
 $OK_EXIT"
 expect_win "round-trip: a list written through > checks OK" RT_BEGIN RT_END \
 'abc.txt: OK
 big.bin: OK
 '"$OK_EXIT"
-expect_win "no-lines: a list with no checksum line = GNU, failure exit" \
+expect_gnu "no-lines: a list with no checksum line = GNU, failure exit" \
     BAD_BEGIN BAD_END "$want_bad
 $BAD_EXIT"
-expect_win "missing: missing file and directory = GNU, rest hashed, failure exit" \
+expect_gnu "missing: missing file and directory = GNU, rest hashed, failure exit" \
     MISS_BEGIN MISS_END "$want_miss
 $BAD_EXIT"
 expect_win "usage: unknown flag, --quiet without -c" USE_BEGIN USE_END \
@@ -408,24 +473,42 @@ sha256sum $VER"
 
 for c in "${GNU_CASES[@]}"; do
     tag="${c%%|*}"
-    expect_win "gnu: ${c#*|}" "G_${tag}_BEGIN" "G_${tag}_END" "${GNU_WANT[$tag]}"
+    expect_gnu "gnu: ${c#*|}" "G_${tag}_BEGIN" "G_${tag}_END" "${GNU_WANT[$tag]-}"
 done
 # stderr goes to a file: GNU shell-quotes a name holding a line break in
 # its error lines, which this tool does not, so only stdout is compared.
 expect_win "escaped: -c over escaped and two-CR lines, failure exit" \
     ESC_BEGIN ESC_END "$BAD_EXIT"
-expect_win "escaped: stdout = GNU's (but a \\-only name unescaped)" \
+expect_gnu "escaped: stdout = GNU's (but a \\-only name unescaped)" \
     ESCO_BEGIN ESCO_END "$want_esc"
-expect_win "long: an unterminated 8192-byte last line is a checksum line" \
+expect_gnu "long: an unterminated 8192-byte last line is a checksum line" \
     LONG_BEGIN LONG_END "$BAD_EXIT
 $want_long"
-expect_win "zero: -z bytes through > hash as GNU's -z output" Z_BEGIN Z_END \
+expect_gnu "zero: -z bytes through > hash as GNU's -z output" Z_BEGIN Z_END \
     "$want_zero"
 
 expect_win "console: stdin is the console -> refused, failure exit" \
     TTY_BEGIN TTY_END \
 "md5sum: standard input is the console, which has no end of file; name a FILE or redirect stdin
 $BAD_EXIT"
+
+# CONTROL: the literal list lines are what GNU prints for the same bytes, so
+# the lists the guest checks are GNU's own, not a guess at them.
+if (( HAVE_GNU )); then
+    lit_got=$(cd "$F" && md5sum abc.txt empty.txt 'a\b' && md5sum --tag abc.txt empty.txt \
+              && sha256sum abc.txt empty.txt)
+    lit_want=$(printf '%s\n' "$abc_md5" "$empty_md5" "$ab_md5" "$abc_tag" "$empty_tag" \
+               "$abc_sha" "$empty_sha")
+    if [[ "$lit_got" == "$lit_want" ]]; then
+        pass "control: the literal list lines are GNU's for these bytes"
+    else
+        fail "control: the literal list lines are GNU's for these bytes"
+        echo "    expected: $(printf '%q' "$lit_want")"
+        echo "    got:      $(printf '%q' "$lit_got")"
+    fi
+else
+    skip "control: the literal list lines are GNU's (no GNU coreutils oracle on this host)"
+fi
 
 if grep -Fxq SUM_DONE "$TEST_CLEAN_LOG"; then
     pass "script ran to SUM_DONE"
@@ -440,7 +523,7 @@ else
 fi
 
 echo ""
-echo "Results: $PASS passed, $FAIL failed"
+echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
 if [[ "$FAIL" -eq 0 ]]; then
     echo "sum test: OK"
     exit 0

@@ -55,7 +55,7 @@
 #                                     never hide an input.
 #   guest       a class name        — `run-integration.sh --pool` runs the test
 #                                     on a pooled guest of this class
-#                                     (test/pool/classes.toml) under `axlpool
+#                                     (test/pool/classes.toml) under `axlvmpool
 #                                     lease` instead of booting one. Requires a
 #                                     checked-in <TestName>.nsh run through
 #                                     test_use_nsh (common-test.sh, "Pooled
@@ -414,10 +414,10 @@ test_meta_builds() {
 # lines demanded builds= the test never performs.
 #
 # TRANSITIVELY: a lib a sourced lib sources builds for the test too. The
-# split ssh idle-hostile suites are one-line wrappers over
-# lib/ssh-idle-hostile-cases.sh, which reaches the fixture through
-# lib/ssh-hostile-lib.sh; read one level deep, their builds= read as stale. Each file is read once, so a lib
-# that sources itself, or two that source each other, still ends.
+# nic-rx-hold tests source lib/nic-rx-hold-lib.sh, which reaches the
+# fixture through lib/ssh-hostile-lib.sh; read one level deep, their builds=
+# would read as stale. Each file is read once, so a lib that sources
+# itself, or two that source each other, still ends.
 test_sourced_files() {
     local script="$1" d dir files=() f i=0 lf
     d="${script%/*}"
@@ -937,8 +937,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--lint" ]]; then
     }
     _classes="${TEST_LINT_CLASSES:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../pool" && pwd)/classes.toml}"
     # A guest= class may be one only axlvmpool.toml defines (the off-network
-    # sshd boots, P6 slice 5): axlpool cannot serve it, so the registration
-    # boots the test there and says so (integration.pool-unserved).
+    # sshd boots, P6 slice 5): on a pool that does not serve it, the
+    # registration boots the test and says so (integration.pool-unserved).
     # Beside an overridden classes file (a selftest's stub tree), not this
     # tree's: the lint reads one tree's classes.
     if [[ -n "${TEST_LINT_CLASSES:-}" ]]; then
@@ -1063,7 +1063,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--lint" ]]; then
             # called at the top level of the test or of a lib/*.sh it sources
             # (transitively), or inside a function of one that the test or its
             # libs call -- lib/ssh-hostile-lib.sh's hostile_boot, for the
-            # tests that reach it, some through lib/ssh-idle-hostile-cases.sh. Merely
+            # tests that reach it, some through lib/nic-rx-hold-lib.sh. Merely
             # sourcing that lib for its helpers does not count.
             if grep -qE '^[[:space:]]*test_use_nsh([[:space:]]|$)' "$_f"; then
                 [[ -f "${_f%.sh}.nsh" ]] \

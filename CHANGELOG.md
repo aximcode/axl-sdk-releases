@@ -3,6 +3,145 @@
 All notable changes to the AXL SDK are documented here. This project
 follows [Semantic Versioning](https://semver.org/).
 
+## 5.2.1 — 2026-12-04
+
+### Added
+
+- **`AXL_XML_REFORMAT_ASCII_OUT`: `axl_xml_reformat()` output that is pure
+  ASCII.** For a file written through a channel that narrows each character
+  to one byte (the UEFI Shell's `>a` redirect), where a non-ASCII character
+  would land as a byte a parser rejects. Every byte written is below 0x80. In
+  text and attribute values a non-ASCII character becomes a character
+  reference, uppercase hex with no padding (`&#xE9;`, `&#x20AC;`,
+  `&#x1F600;`), and a byte that is not well-formed UTF-8 a reference to its
+  Latin-1 character (`&#xFF;`); a control character XML 1.0 cannot carry
+  (0x00-0x1F but TAB, LF, CR) becomes its Control Picture (`&#x2400;` for a
+  NUL). A CDATA section is closed and reopened around each run of escaped
+  characters, never leaving an empty section; a leading BOM is not written.
+  A character two text pieces split under `AXL_XML_REFORMAT_DROP_MARKUP` is
+  judged whole, wherever the ~4 KiB drains fall. A declaration, PI, comment
+  or DOCTYPE that would be written and holds a non-ASCII byte or such a
+  control character has no ASCII spelling: the call returns `AXL_INVALID`
+  with nothing written, the byte's line and column, and a message naming the
+  construct (`non-ASCII in a comment with AXL_XML_REFORMAT_ASCII_OUT`);
+  `DROP_MARKUP` leaves such markup out instead. Bit 29, reserved in
+  `axl-json.h`; accepted with `LATIN1_OUT` (whose output it then governs),
+  `UTF8_STRICT` and `KEEP_BLANKS`; the reader and writer refuse it.
+- **`axl_free_pool()`: free a buffer the firmware allocated.** For the
+  output of a UEFI service or third-party protocol whose contract is "the
+  caller frees it with FreePool" (a vendor protocol's CHAR16 text, say), so
+  a consumer's code needs no Boot Services call to release it. NULL is a
+  no-op; refused above `TPL_NOTIFY` like `axl_free`; in DEBUG builds a live
+  `axl_malloc` block passed by mistake is refused and named instead of
+  corrupting the firmware pool. `axl_ucs2_pool_to_utf8()` converts such a
+  CHAR16 string to an `axl_malloc`'d UTF-8 copy and frees the firmware's
+  string in the same call. The library's own firmware-buffer frees, which
+  were raw `FreePool` calls in fourteen files, now go through the backend
+  (`axl_backend_free`); only the standalone pack stub and legacy
+  IP4Config driver keep their own.
+- **`AxlArgsStatus`: a stable code for every axl-args refusal.** A test or
+  caller can now match WHICH error a command line produced instead of its
+  English message: `axl_args_run_status(argc, argv, root, &status)` is
+  `axl_args_run()` with an out-parameter, `axl_args_last_status()` reads the
+  most recent run's after a plain `axl_args_run()`, and
+  `axl_args_status_name()` spells a code (`"unknown-flag"`). Fourteen kinds,
+  each documented with the message it accompanies; the messages are
+  unchanged byte for byte. The `axl_args_run()` documentation now says
+  where they go: stdout (it said stderr), then a blank line and the help.
+- **`AXL_XML_REFORMAT_RECOVER`: `axl_xml_reformat()` lays out a malformed
+  document instead of refusing it.** For a caller that prints whatever it is
+  given (a truncated capture, tags an older printer split across lines) and
+  kept its own fallback printer for `AXL_INVALID`. Input the call accepts
+  without the flag is written byte-identically. Input it refuses -- a parse
+  error, or an `ASCII_OUT` refusal -- goes through a tag-level layout pass
+  that neither validates nor repairs: each construct on its own line, never
+  split (a tag's whitespace becomes one space, so `</M` CRLF `odifier>`
+  prints `</M odifier>`), depth +1 after a start tag and -1 before an end
+  tag clamped at 0 whatever the names, `<a>text</a>` leaves on one line,
+  whitespace-only text dropped and other text raw; an unclosed quote or a
+  `<` with no `>` runs to the end as it stands; a `<` before anything but a
+  name start, `/`, `!` or `?` is text. The call then returns `AXL_OK` with
+  `err_line`, `err_col` and `err_msg` set to the error the call without the
+  flag reports -- before, `err_msg` was always NULL on `AXL_OK`, so a caller
+  that does not set the flag sees no change. Under `ASCII_OUT` the recovered
+  output is still pure ASCII, escaped everywhere (names and comments
+  included); `DROP_MARKUP` drops terminated markup, `KEEP_BLANKS` adds no
+  layout (the output is the input), `LATIN1_OUT` maps as usual, and under
+  `UTF8_STRICT` an ill-formed byte is one more error that triggers the pass.
+  UTF-16 input is still refused. Bit 30, reserved in `axl-json.h`; the
+  reader and writer refuse it.
+- **PCI VPD: raw reads and the Identifier String.**
+  `axl_pci_vpd_read_raw(addr, offset, buf, len, &got)` reads the VPD
+  address space uninterpreted: any alignment (only the covering dwords are
+  read), the range bounded by `AXL_PCI_VPD_SIZE` (32 KiB) and refused past
+  it (`AXL_INVALID`, as is a dev above 31 or func above 7),
+  `AXL_UNSUPPORTED` with no VPD capability,
+  `AXL_TIMEOUT` when a dword's F flag never sets, `AXL_IO_ERROR` on a
+  failed config access, and `got` counting the valid leading bytes on any
+  failure. `axl_pci_vpd_ident(addr, buf, buflen, &len)` returns the
+  Identifier String (large resource 0x82), which the keyword readers skip;
+  `axl_pci_vpd_iter` is unchanged, so its callers see no new entry.
+- **`axl_pci_set_config_access()`** routes every config-space read and
+  write through caller callbacks instead of ECAM (NULL restores it; the
+  replaced routing is returned), so a register-protocol device can be
+  driven against a model. The unit tests use it for the whole VPD
+  handshake.
+
+### Changed
+
+- **A minimal-runtime image no longer links library code it never calls.**
+  A consumer's thin launcher (`axl-cc --release --minimal-runtime=args,log`)
+  grew from 66,048 B under 4.7.5 to 92,160 B under 5.2.0; it is 81,408 B now,
+  with no behaviour change. Three pieces were reached by an edge, not a call:
+  `axl_guid_v5()` (under `axl_shared_driver_guid()`) hashed through the
+  run-time `AxlChecksum` dispatcher, which links MD5, SHA-256 and mbedTLS's
+  SHA-512 beside the SHA-1 it uses, and now calls AXL's SHA-1 directly
+  (~8 KB); `axl_stdout_raw` / `axl_stderr_raw` moved to their own object,
+  which `axl_stream_init()` resets and publishes through a weak hook, so only
+  an image that names them links them and their console decoder (~2 KB); and
+  argv's volume prefix is joined with `axl_strjoinv()` rather than formatted
+  with `axl_asprintf()`, which linked the `AxlString` builder (~1.7 KB). The
+  rest of the growth since 4.7.5 is real behaviour of the calls such a
+  launcher makes (the driver loader's own file read, self-load refusal and
+  packed-image detection, console line handling, stderr identity, the log's
+  timestamps and `AXL_LOG` environment) and stays. That includes the two
+  ~1.4 KB members a link map attributes to an edge: `axl-fs-replace`, which
+  the map credits to the C runtime's `rename()` stub, keeps only
+  `axl_fs_path_canonical()` for the loader's self-load refusal (`rename()`
+  and `axl_file_replace()` are collected), and `axl-pack-format` keeps only
+  the packed-image detection and the status strings of its warning.
+  `gate.check-minimal-size` holds the line on both arches: a launcher-shaped
+  probe (`test/runtime/fixtures/minimal-size-probe.c`) must carry none of the
+  three, nor `axl_file_replace()`, and stay under a recorded ceiling, and a
+  control that names them all (and calls `rename()`) must carry all of them.
+- **The VPD completion poll is now time-bounded: 310 ms a dword.** The flag
+  is read at once and then up to `AXL_PCI_VPD_POLL_COUNT` (3100) more times
+  `AXL_PCI_VPD_POLL_INTERVAL_US` (100 us) apart, the budget of the legacy
+  31 x 10 ms reader. It was 10000 back-to-back reads with no delay, which a
+  fast host could exhaust before a slow device answered. It applies to
+  `axl_pci_vpd_read` and `axl_pci_vpd_iter` too, which now also bound
+  their capability walk (48 hops) and keep every read inside the 32 KiB VPD
+  space.
+- **sshd logs how long an input pause lasted.** Beside the existing
+  `tx: resuming input, peak N bytes queued` line, a debug line
+  `tx: input was paused for N ms`, on the monotonic clock.
+
+### Fixed
+
+- **The host tools on Ubuntu 26.04 / Debian and Python 3.14.**
+  - `axl rsod-decode` finds a versioned `llvm-addr2line-N` (Debian and
+    Ubuntu install no bare name without the llvm metapackage); it reported
+    "not on PATH" with the tool installed.
+  - `axl rsod-decode` looks for binutils that exist, the SDK's own first:
+    `AXL_<ARCH>_BINUTILS_PREFIX`, then `axl-toolchains.conf`, then PATH
+    (`aarch64-none-elf-` before `aarch64-linux-gnu-`, which Ubuntu does not
+    package).
+  - `run-qemu.sh --tpm` no longer puts swtpm's socket under `/dev/shm`,
+    where Ubuntu's AppArmor profile for swtpm refuses it ("swtpm did not
+    create its socket").
+  - `axl-firmware-select.py` reports a firmware directory it may not search
+    as unreadable, not as holding no code file, under Python 3.14.
+
 ## 5.2.0 — 2026-12-04
 
 ### Added

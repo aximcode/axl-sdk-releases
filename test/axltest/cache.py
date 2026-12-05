@@ -513,7 +513,7 @@ class Context:
     code: str | None = None    # pool mode: the decision code (None/"": none -- no key)
     agent: str | None = None   # pool mode: the agent's sha256 for the arch
     # pool mode: {class: key} -- the machine each class is NOW, as the
-    # service would boot it (`axlpool class-keys`); None: unanswered (no key)
+    # service would boot it (`axlvmpool class-keys`); None: unanswered (no key)
     class_keys: dict[str, str] | None = None
 
 

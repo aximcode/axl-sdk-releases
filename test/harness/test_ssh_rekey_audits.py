@@ -1,7 +1,7 @@
 """axltest.ssh_rekey: the server's rekey and tx lines, and the pause audit
-that judges them -- lib/ssh-hostile-lib.sh's SSH_REKEY_*_TAIL /
-SSH_TX_*_TAIL, ssh_tx_pause_audit and ssh_tx_pause_seen, against fixed
-logs."""
+that judges them -- ported from lib/ssh-hostile-lib.sh's SSH_REKEY_*_TAIL /
+SSH_TX_*_TAIL, ssh_tx_pause_audit and ssh_tx_pause_seen (gone with their
+last bash user), against fixed logs."""
 from __future__ import annotations
 
 import re

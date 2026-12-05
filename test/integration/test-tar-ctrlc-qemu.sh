@@ -74,7 +74,16 @@ for i in $(seq -w 1 "$N"); do
         > "$WORK/src/big/m$i.bin"
     printf 'orig-%s\n' "$i" > "$WORK/data/out/big/m$i.bin"
 done
-tar -cf "$WORK/data/big.tar" -C "$WORK/src" big
+# Members named in order, not `big` as a directory: a directory is archived in
+# its readdir order, and tmpfs (Ubuntu's /tmp) lists newest first -- m60 led
+# and m02 came 59th, so the Ctrl-C below landed after the last member.
+members=()
+for i in $(seq -w 1 "$N"); do members+=("big/m$i.bin"); done
+tar -cf "$WORK/data/big.tar" -C "$WORK/src" "${members[@]}"
+listing="$(tar -tf "$WORK/data/big.tar")"   # whole: `tar | head` is SIGPIPE under pipefail
+order="$(head -2 <<< "$listing" | tr '\n' ' ')"
+[[ "$order" == "big/m01.bin big/m02.bin " ]] \
+    || { echo "ERROR: archive order is '$order', want m01 then m02 -- the Ctrl-C trigger keys on m02"; exit 1; }
 cp -r "$WORK/data/out" "$WORK/orig"
 
 cat > "$WORK/tar.nsh" <<'EOF'

@@ -579,10 +579,21 @@ check "$?" "with SDK_DIR=/usr the exemption spares axl-sdk/ and NOT stdio.h"
 check "$?" "a build naming no host path still succeeds"
 
 # The opt-out is documented, so it must work — otherwise the error message
-# tells the user to do something that fails.
-"$AXL_CC" --allow-host-paths -I/usr/include "$HM/clean.c" -o "$HM/d.efi" \
-    >"$HM/opt.log" 2>&1
-check "$?" "--allow-host-paths permits it, as the error message promises"
+# tells the user to do something that fails. It lifts BOTH halves at once: a
+# host directory on the search path (the flag scan) and a host header the
+# source opens itself (the -MD scan), each rejected above without it.
+#
+# The host directory goes AFTER the toolchain's own (-idirafter), not in front
+# of them (-I): what is under test is axl-cc's check, not whether the host's
+# libc headers compile freestanding. They do not on a multiarch layout --
+# Debian/Ubuntu's /usr/include/stdint.h includes <bits/libc-header-start.h>,
+# which lives in /usr/include/x86_64-linux-gnu -- so `-I/usr/include` failed
+# in gcc there, after axl-cc had permitted it. linux/limits.h includes nothing.
+"$AXL_CC" --allow-host-paths -idirafter/usr/include "$HM/absinc.c" \
+    -o "$HM/d.efi" >"$HM/opt.log" 2>&1
+opt_rc=$?
+check "$opt_rc" "--allow-host-paths permits it, as the error message promises"
+[[ "$opt_rc" -eq 0 ]] || sed 's/^/      /' "$HM/opt.log" | head -5
 
 # --------------------------------------------------------------------------
 # --minimal-runtime and the log engine.

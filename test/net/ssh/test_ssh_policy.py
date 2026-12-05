@@ -91,6 +91,17 @@ EXPECT_UTF8 = _HEAD + b"AXL6-U2\xc3\xa9-U3\xe2\x82\xac\nAXL7-noeol"
 EXPECT_C = _HEAD + b"AXL6-U2\\303\\251-U3\\342\\202\\254\nAXL7-noeol"
 EXPECT_NEW = BANNER2.encode()
 MARK = b"AXL1-LF"
+# WHAT A DEFAULT-LEVEL ssh(1) PRINTS AHEAD OF THE BANNER, by client version.
+# OpenSSH 10.1 added WarnWeakCrypto (default yes): a connection whose kex is
+# not post-quantum gets these three lines, at INFO -- so -q and
+# LogLevel=ERROR drop them with the banner -- as soon as kex completes, which
+# is before the banner arrives. This server offers curve25519-sha256 alone, so
+# every 10.1+ connection is warned (10.2p1 transcript, 2026-12-04). The banner
+# bytes after it are unchanged from 9.9p1.
+PQ_WARNING = (b"** WARNING: connection is not using a post-quantum key exchange algorithm.\r\n"
+              b"** This session may be vulnerable to \"store now, decrypt later\" attacks.\r\n"
+              b"** The server may need to be upgraded. See https://openssh.com/pq.html\r\n")
+PQ_WARNING_SINCE = (10, 1)
 # ssh(1)'s debug1 success line for a password login (the auth suite's
 # SUCCESS_PW_RE, pinned from a real 9.9p1 transcript).
 SUCCESS_PW = re.compile(rb'Authenticated to .* using "password"')
@@ -99,6 +110,19 @@ SUCCESS_PW = re.compile(rb'Authenticated to .* using "password"')
 def lines_with(data: bytes, needle: bytes) -> int:
     """grep -acF: the lines of @data containing @needle."""
     return sum(1 for ln in data.split(b"\n") if needle in ln)
+
+
+def client_preamble() -> bytes:
+    """What the host's ssh(1) prints before a banner at its default level,
+    keyed by its `ssh -V`. A version it cannot read fails: guessing would pin
+    one client's bytes against another's."""
+    r = subprocess.run(["ssh", "-V"], stdin=subprocess.DEVNULL, capture_output=True,
+                       timeout=20, check=False)
+    m = re.match(rb"OpenSSH_(\d+)\.(\d+)", r.stderr + r.stdout)
+    if r.returncode != 0 or m is None:
+        pytest.fail(f"cannot read the client version from `ssh -V` (exit {r.returncode}): "
+                    f"{(r.stderr + r.stdout)!r}", pytrace=False)
+    return PQ_WARNING if (int(m[1]), int(m[2])) >= PQ_WARNING_SINCE else b""
 
 
 @pytest.mark.guest("standard")
@@ -172,10 +196,13 @@ def test_live_policy_setters_against_a_real_client(guest: Guest, axl_build: Path
                     check(f"{name}: ssh(1) ended within 60 s", False)
             return out.read_bytes(), len(count.read_text().splitlines())
 
-        def prefix_is(name: str, got: bytes, expect: bytes) -> None:
-            """The banner is the WHOLE of what a default-level run prints
-            first, so its length is where the comparison stops; a truncated
-            banner is shorter and cannot pass."""
+        preamble = client_preamble()
+
+        def prefix_is(name: str, got: bytes, banner: bytes) -> None:
+            """The client's @preamble and the banner are the WHOLE of what a
+            default-level run prints first, so their length is where the
+            comparison stops; a truncated banner is shorter and cannot pass."""
+            expect = preamble + banner
             check(name, got[:len(expect)] == expect,
                   f"expected {expect!r}, got (first {len(expect)} bytes) {got[:len(expect)]!r}")
 
@@ -192,7 +219,8 @@ def test_live_policy_setters_against_a_real_client(guest: Guest, axl_build: Path
         # THE KNOWN-HOSTS FILE IS WARMED BY THE FIRST CELL, and that is not
         # housekeeping: with it empty, ssh(1) prints `Warning: Permanently
         # added '[127.0.0.1]:P'` first, P moving every run. Warm, the banner
-        # is the FIRST thing on stderr and a prefix is an exact comparison.
+        # is the first thing on stderr after the client's fixed preamble
+        # (PQ_WARNING on 10.1+), and a prefix is an exact comparison.
         warm = render_cell("warm", "C.UTF-8")
         check("banner: a publickey login, which sends no password, is sent it", MARK in warm)
         cells: dict[str, bytes] = {}

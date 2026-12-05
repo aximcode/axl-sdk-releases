@@ -581,6 +581,19 @@ axl-cc --type driver mydriver.c -o mydriver.efi
 
 ### Run tests
 
+**Test host packages.** Beyond QEMU and its firmware (whose install
+commands `scripts/axl-common.sh` prints when it finds none), the tests
+need two packages from the distribution:
+
+| Needed for | Fedora / RHEL / AlmaLinux | Debian / Ubuntu |
+|------------|---------------------------|-----------------|
+| `ts`, which stamps each guest's log; the pooled unit budget times every binary by those stamps, and fails naming `ts` when it is missing | `moreutils` (EPEL on RHEL and AlmaLinux) | `moreutils` |
+| an iPXE e1000/e1000e option ROM newer than the one QEMU 10.0.0 bundles (the x64 guests' NIC driver; `test-qemu-ipxe-rom.sh`) | `ipxe-roms-qemu` | `ipxe-qemu` |
+
+A QEMU built from source needs the distribution's ROMs copied into it:
+`scripts/qemu-patches/install-ipxe-roms.sh <qemu-install>`
+(`docs/DEBUGGING.md`, "Locally carried QEMU patches").
+
 The everyday loop runs only what your change reaches. Each image is
 compared, byte for byte, against the one built at the base (default `HEAD`,
 i.e. what you have not committed yet; `--affected=@{upstream}` for

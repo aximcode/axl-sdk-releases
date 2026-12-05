@@ -62,8 +62,9 @@ EOF
 chmod +x "$STUB"
 printf 'MZ' > "$WORK/probe.efi"
 
-# norm: the TIMING-shaped lines of a file, every seconds value as S.
-norm() { grep -aE '^(TIMING: |axlpool lease: )' "$1" | sed -E 's/[0-9]+\.[0-9]{3}/S/g'; }
+# norm: the TIMING-shaped lines of a file -- the TIMING lines and the lease
+# client's (`axlvmpool lease: ...`) -- every seconds value as S.
+norm() { grep -aE -e '^TIMING: ' -e '^axlvmpool lease: ' "$1" | sed -E 's/[0-9]+\.[0-9]{3}/S/g'; }
 # field FILE LINE# KEY: KEY's value on the LINE#-th TIMING line.
 field() { grep -a '^TIMING: ' "$1" | sed -n "${2}p" | tr ' ' '\n' | sed -n "s/^$3=//p"; }
 # lt A B: A < B, as decimals.
@@ -245,6 +246,30 @@ TIMING: guest kind=pooled via=bg guest=S boot=- rc=-
 TIMING: test=child-d.sh total=S setup=S guest=S boot=S between=S post=S booted=0 pooled=2 start=restored lease=412"
 g1=$(field "$WORK/d.timing" 1 guest)
 if lt 0.39 "$g1" && lt "$g1" 3; then pass "a pooled run covers its exec ($g1)"; else fail "a pooled run covers its exec (guest=$g1)"; fi
+
+# The lease's own two lines reach the test's log beside its output, as
+# lib/pool-or-boot.sh's pool_attempt writes it, in the real client's words
+# (`axlvmpool lease: ...`, axlvmpool cli/lease.rs).
+LEASED="axlvmpool lease: leased g4 plain/X64 (restored, pool start 380 ms) in 400 ms"
+RELEASED="axlvmpool lease: released g4 (returned) in 5 ms"
+cat > "$WORK/lease-stub" <<EOF
+#!/bin/bash
+[[ "\$1" == lease ]] || exit 2
+while [[ \$# -gt 0 && "\$1" != -- ]]; do shift; done
+shift
+echo "$LEASED" >&2
+"\$@"; rc=\$?
+echo "$RELEASED" >&2
+exit \$rc
+EOF
+chmod +x "$WORK/lease-stub"
+( source "$SCRIPT_DIR/lib/pool-or-boot.sh"
+  AXL_POOL_CLI="$WORK/lease-stub" pool_attempt /s/p.sock "$WORK" plain X64 "$WORK/l.log" 0 \
+      bash -c 'echo "test output"; echo "TIMING: guest kind=pooled via=fg guest=1.234 boot=- rc=0"' )
+check_lines "pooled through pool_attempt: the lease's lines and the test's, in order" "$WORK/l.log" \
+"$LEASED
+TIMING: guest kind=pooled via=fg guest=S boot=- rc=0
+$RELEASED"
 
 echo "=== run-qemu.sh ==="
 RQ=(env QEMU_DIR="$WORK/stub" "$PROJECT_DIR/scripts/run-qemu.sh" --no-cpu-warn --timeout 20)

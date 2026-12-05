@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=none needs= est=10 local-only=0
+# test-meta: arch=none needs=jq est=10 local-only=0
 # test-pool-cli-knob.sh -- AXL_POOL_CLI is honoured by EVERY harness call of
 # the pool's command line (docs/AXL-Test-Phase2-Design.md §4.5.2), through
 # its one spelling, axl_pool_cli in scripts/axl-common.sh.
@@ -44,20 +44,49 @@ check() {   # check NAME GOT WANT
     fi
 }
 
+# The service's record, as `axlvmpool status --json` prints it (cli/read.rs
+# status: /api/v1/service, keys as the real one has them), and the text line
+# the real CLI prints for the same record. The recorders below answer
+# `status --json` with both.json.
+Z64=$(printf '0%.0s' {1..64})
+fw() {   # fw ARCH -> firmware entry, as the service records one
+    local l; l=$(tr 'A-Z' 'a-z' <<< "$1")
+    printf '"%s":{"chosen_by":"/fw/d/10-%s.json","code":"/fw/%s/code.fd","passed_over":[],"provenance":{"edk2_commit":"%s","edk2_tag":"edk2-stable202611","flavour":"DEBUG","release":"edk2-stable202611-r5"},"vars":"/fw/%s/vars.fd"}' \
+        "$1" "$l" "$l" "${Z64:0:40}" "$l"
+}
+img() { printf '"%s":{"path":"/a/%s/agent.efi","sha256":"%s"}' "$1" "$1" "$Z64"; }   # img ARCH
+status_json() {   # status_json AGENTS... -> the record, firmware for both arches
+    local a agents="" sep=""
+    for a in "$@"; do agents+="$sep$(img "$a")"; sep=","; done
+    printf '{"agents":{%s},"cgroups":{"mode":"delegated","reason":"stub","warning":null},"code":"%s","config":null,"draining":false,"firmware":{%s,%s},"instance":"stub","known_bad":[],"resident":{%s,%s},"root":"/r","tree":"/t"}\n' \
+        "$agents" "$Z64" "$(fw AARCH64)" "$(fw X64)" "$(img AARCH64)" "$(img X64)"
+}
+# The text line the real CLI prints for the record above.
+status_text() {   # status_text AGENTS...
+    printf 'axlvmpool: service stub on /run/api.sock, agents: %s, resident: AARCH64, X64; cgroups: delegated (stub); firmware: AARCH64 /fw/aarch64/code.fd (/fw/d/10-aarch64.json), X64 /fw/x64/code.fd (/fw/d/10-x64.json); systemd unit: axlvmpool.service\n' \
+        "${*:-none}"
+}
+status_json AARCH64 > "$WORK/aa.json"; status_text AARCH64 > "$WORK/aa.txt"
+status_json AARCH64 X64 > "$WORK/both.json"; status_text AARCH64 X64 > "$WORK/both.txt"
+status_json > "$WORK/none.json"; status_text > "$WORK/none.txt"
 # The recorders. Each appends one line: CWD|ARG|ARG..., and its pid to .pid.
 mkdir -p "$WORK/bin" "$WORK/caller" "$WORK/proj/test/pool" "$WORK/tree/test/pool" "$WORK/other/test/pool"
 cat > "$WORK/bin/axlvmpool" <<EOF
 #!/bin/bash
 (IFS='|'; echo "\$PWD|\$*") >> "$WORK/vm.log"
 echo \$\$ > "$WORK/vm.pid"
-[[ "\${1:-}" == status ]] && echo "axlvmpool: service stub on stub.sock, agents: AARCH64 X64"
+if [[ "\${1:-}" == status ]]; then
+    if [[ " \$* " == *" --json "* ]]; then cat "$WORK/both.json"; else echo "axlvmpool: service stub on stub.sock, agents: AARCH64 X64"; fi
+fi
 exit 0
 EOF
 cat > "$WORK/axlpool-stub" <<EOF
 #!/bin/bash
 (IFS='|'; echo "\$PWD|\$*") >> "$WORK/cli.log"
 echo \$\$ > "$WORK/cli.pid"
-[[ "\${1:-}" == status ]] && echo "axlpool: service stub on stub.sock, agents: AARCH64 X64"
+if [[ "\${1:-}" == status ]]; then
+    if [[ " \$* " == *" --json "* ]]; then cat "$WORK/both.json"; else echo "axlpool: service stub on stub.sock, agents: AARCH64 X64"; fi
+fi
 exit 0
 EOF
 chmod +x "$WORK/bin/axlvmpool" "$WORK/axlpool-stub"
@@ -172,6 +201,100 @@ check "control: the knob SET reaches its CLI with no axlvmpool on PATH" \
     "$(rm -f "$WORK/cli.log"; novm "$H; AXL_POOL_CLI='$WORK/axlpool-stub' axl_pool_cli status" | cut -d'|' -f1)|$(cut -d'|' -f2- "$WORK/cli.log")" \
     "rc=0|status"
 
+echo "=== lib/pool-check.sh: the agents, from the service's own record ==="
+# The service has an agent for ARCH when `status --json`'s `agents` object
+# has the key (axlvmpool's /api/v1/service, cli/read.rs status). The text
+# line is no witness: after `agents:` it goes on with `, resident: ...` and
+# `; firmware: AARCH64 ..., X64 ...`, so an arch with firmware and no agent
+# was in it. A stub answering BOTH forms as the real CLI does, so the text
+# line is there to be misread.
+SJ="$WORK/status-stub"
+cat > "$SJ" <<EOF
+#!/bin/bash
+(IFS='|'; echo "\$*") >> "$WORK/sj.log"
+[[ "\${1:-}" == status ]] || exit 2
+[[ -n "\${STUB_FAIL:-}" ]] && { echo "\$STUB_FAIL" >&2; exit 1; }
+[[ -n "\${STUB_WARN:-}" ]] && echo "\$STUB_WARN" >&2
+if [[ " \$* " == *" --json "* ]]; then cat "\$STUB_JSON"; else cat "\$STUB_TEXT"; fi
+EOF
+chmod +x "$SJ"
+printf 'axlvmpool: service stub on /run/api.sock, agents: AARCH64 X64\n' > "$WORK/notjson.txt"
+pchk() {   # pchk ARCH JSON TEXT [ARGS...] -> rc|stdout|stderr
+    rm -f "$WORK/sj.log"
+    ( cd "$WORK/caller" && AXL_POOL_CLI="$SJ" STUB_JSON="$2" STUB_TEXT="$3" \
+        "$SCRIPT_DIR/lib/pool-check.sh" /s/p.sock "$1" "$WORK/proj" "${@:4}" ) \
+        > "$WORK/pc.out" 2> "$WORK/pc.err" < /dev/null
+    echo "rc=$?|$(cat "$WORK/pc.out")|$(cat "$WORK/pc.err")"
+}
+# The trap itself: the old reading -- a word grep for the arch over all
+# after `agents:` -- finds X64 in the text line of a service whose record
+# has no X64 agent.
+check "control: the text line after agents: names X64 though the record's agents are AARCH64 alone" \
+    "$(grep -qw X64 <<< "$(sed 's/.*agents://' "$WORK/aa.txt")" && echo misread) $(jq -r '.agents | keys | join(" ")' "$WORK/aa.json")" \
+    "misread AARCH64"
+check "firmware for X64, an agent only for AARCH64: X64 refused (2), naming the agents" \
+    "$(pchk X64 "$WORK/aa.json" "$WORK/aa.txt")" \
+    "rc=2||pool, but the service has no agent for X64 (service stub on /s/p.sock, agents: AARCH64)"
+check "...the pool defaulted to (auto): unavailable, said, not a failure" \
+    "$(pchk X64 "$WORK/aa.json" "$WORK/aa.txt" pool auto)" \
+    "rc=0|pool: unavailable (the service has no agent for X64 (service stub on /s/p.sock, agents: AARCH64)) -- guest= tests boot|"
+check "control: the same service, asked for AARCH64: served (0), its line said" \
+    "$(pchk AARCH64 "$WORK/aa.json" "$WORK/aa.txt")" "rc=0|pool: service stub on /s/p.sock, agents: AARCH64|"
+check "an agent for each arch: X64 served" \
+    "$(pchk X64 "$WORK/both.json" "$WORK/both.txt")" "rc=0|pool: service stub on /s/p.sock, agents: AARCH64 X64|"
+check "...asked as the service's record: status --socket SOCK --json" \
+    "$(cat "$WORK/sj.log")" "status|--socket|/s/p.sock|--json"
+check "no agent at all: refused, said as none" \
+    "$(pchk AARCH64 "$WORK/none.json" "$WORK/none.txt")" \
+    "rc=2||pool, but the service has no agent for AARCH64 (service stub on /s/p.sock, agents: none)"
+# The command could not run vs it ran and the record cannot be read: two
+# facts, two reasons -- neither may read as "no agent".
+check "status itself failed: refused with ITS reason, not as no agent" \
+    "$(STUB_FAIL="axlvmpool: no pool service on /s/p.sock: refused" pchk X64 "$WORK/both.json" "$WORK/both.txt")" \
+    "rc=2||pool, but axlvmpool: no pool service on /s/p.sock: refused"
+# jq's own words for the parse error (they vary by jq version), read here
+# from the same bytes.
+JQ_SAYS=$(jq . "$WORK/notjson.txt" 2>&1 > /dev/null)
+JQ_SAYS=${JQ_SAYS%%$'\n'*}
+check "status answered with no JSON (a CLI without --json): refused as unreadable, not as no agent" \
+    "$(pchk X64 "$WORK/notjson.txt" "$WORK/notjson.txt")" \
+    "rc=2||pool, but the service's status --json could not be read ($JQ_SAYS)"
+printf '{"agents":{"X64":{}},"firmware":{}}\n' > "$WORK/noid.json"
+check "a record with no instance: refused as unreadable (jq found no answer)" \
+    "$(pchk X64 "$WORK/noid.json" "$WORK/both.txt")" \
+    "rc=2||pool, but the service's status --json could not be read (jq: exit 4, no answer)"
+printf '{"agents":["X64"],"instance":"stub"}\n' > "$WORK/agentsarray.json"
+check "a warning on stderr beside a good record: not part of the record, served" \
+    "$(STUB_WARN="axlvmpool: WARN known-bad ipxe: x" pchk X64 "$WORK/both.json" "$WORK/both.txt")" \
+    "rc=0|pool: service stub on /s/p.sock, agents: AARCH64 X64|"
+# One record and only one: two (or none) must not be read as a line with a
+# newline in it. jq says where it was; that part is its own.
+cat "$WORK/aa.json" "$WORK/both.json" > "$WORK/two.json"
+check "two records: refused as unreadable" \
+    "$(pchk X64 "$WORK/two.json" "$WORK/both.txt" | sed -E 's/\(at <stdin>:[0-9]+\)/(at stdin)/')" \
+    "rc=2||pool, but the service's status --json could not be read (jq: error (at stdin): 2 records, not one)"
+: > "$WORK/empty.json"
+check "...and none (an empty answer): refused as unreadable" \
+    "$(pchk X64 "$WORK/empty.json" "$WORK/both.txt" | sed -E 's/\(at <stdin>:[0-9]+\)/(at stdin)/')" \
+    "rc=2||pool, but the service's status --json could not be read (jq: error (at stdin): 0 records, not one)"
+check "...nor one whose agents are not an object" \
+    "$(pchk X64 "$WORK/agentsarray.json" "$WORK/both.txt")" \
+    "rc=2||pool, but the service's status --json could not be read (jq: exit 4, no answer)"
+# No jq: a PATH holding everything on this one but jq.
+mkdir -p "$WORK/nojq"
+for f in /usr/bin/* /bin/*; do
+    [[ "${f##*/}" == jq || -e "$WORK/nojq/${f##*/}" || -L "$WORK/nojq/${f##*/}" ]] || ln -s "$f" "$WORK/nojq/${f##*/}"
+done
+check "control: the jq-less PATH really has no jq, and has bash" \
+    "$(PATH="$WORK/nojq" bash -c 'command -v jq || echo none; command -v bash')" "none
+$WORK/nojq/bash"
+check "...and with no jq to read the record: refused, saying so" \
+    "$(rm -f "$WORK/sj.log"
+       ( cd "$WORK/caller" && PATH="$WORK/nojq" AXL_POOL_CLI="$SJ" STUB_JSON="$WORK/both.json" STUB_TEXT="$WORK/both.txt" \
+         "$SCRIPT_DIR/lib/pool-check.sh" /s/p.sock X64 "$WORK/proj" ) 2>&1 > /dev/null; echo "rc=$?")" \
+    "pool, but the service's status --json could not be read (jq: command not found)
+rc=2"
+
 echo "=== every caller: axlvmpool unset, the stub set: the same argv ==="
 # common-test.sh's pooled-guest calls, sourced as a test sources them.
 CT="source '$SCRIPT_DIR/common-test.sh'"
@@ -211,7 +334,7 @@ check "lib/qmp-lib.sh axl_qmp" \
 # lib/pool-check.sh: the service's status.
 check "lib/pool-check.sh" \
     "$(calls "'$SCRIPT_DIR/lib/pool-check.sh' /s/p.sock X64 $WORK/proj")" \
-    "$C|status|--socket|/s/p.sock# || #$C|status|--socket|/s/p.sock"
+    "$C|status|--socket|/s/p.sock|--json# || #$C|status|--socket|/s/p.sock|--json"
 # lib/pool-or-boot.sh: the lease wrapper around the test command.
 check "lib/pool-or-boot.sh pool_attempt (the lease)" \
     "$(calls "source '$SCRIPT_DIR/lib/pool-or-boot.sh'; pool_attempt /s/p.sock $WORK/tree plain X64 '$WORK/pa.log' 5 echo hi")" \

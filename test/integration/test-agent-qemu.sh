@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-meta: arch=both needs= est=120 local-only=0 builds=agent,exit-status-selftest,shell-launcher,shell-status-selftest guest=none
+# test-meta: arch=both needs=socat est=120 local-only=0 builds=agent,exit-status-selftest,shell-launcher,shell-status-selftest guest=none
 # guest=none: it tests the pool's own agent, on Shells booted -nonest and
 #   nested: the guest the agent runs in is the subject.
 # test-agent-qemu.sh -- tools/agent.c's protocol, driven over HTTP from the
@@ -8,6 +8,9 @@
 #           definite, output and stderr are captured, refusals refuse
 #   nested  the default Shell: the agent still runs lines and captures their
 #           output, and says it cannot tell whether they ran (unknown)
+# The nonest guest also hands its console over (POST /console) and ends it
+# with a typed `exit`: the AXL-AGENT-CONSOLE / AXL-AGENT-CONSOLE-END lines
+# `axlvmpool console` parses are asserted whole, as is AXL-AGENT-READY.
 # Each ends with POST /quit, and the agent's OWN leak verdict -- printed as
 # it returns to the Shell -- must read clean: per-request leaks in a server
 # that otherwise never exits are invisible to every other check.
@@ -67,14 +70,18 @@ run_mode() {
     local lat=""
     [[ "$mode" == nested ]] && lat=" --latency firmware"
     printf 'fs0:\\agent.efi --port 8080%s\n' "$lat" > "$nsh"
+    # The console is a socket, so the cases can TYPE on it (the /console
+    # hand-over's Shell ends on a typed `exit`): a bridge copies the guest's
+    # output to the serial log and the FIFO's bytes to the guest.
+    local sock="$WORK/$mode.sock" serial="$WORK/$mode.serial" typed="$WORK/$mode.in"
     AXL_SHELL_OPTIONS="$opts" timeout 60s "$PROJECT_DIR/scripts/run-qemu.sh" \
         --arch "$TEST_ARCH" --background --timeout 300 --net --hostfwd auto:8080 \
+        --serial-socket "$sock" \
         --nsh "$nsh" --extra "$PREFIX/exit-status-selftest.efi" --extra "$PREFIX/shell-status-selftest.efi" --extra "$WORK/big.txt" --extra "$WORK/sexitb.nsh" --extra "$WORK/snest.nsh" \
         "$PREFIX/tools/agent.efi" > "$log" 2>&1
-    local qpid port serial
+    local qpid port i
     qpid=$(grep -oP '^QEMU_PID=\K\d+' "$log")
     port=$(grep -oP '^HOSTFWD_8080=\K\d+' "$log")
-    serial=$(grep -oP '^SERIAL_LOG=\K.*' "$log")
     [[ -n "$qpid" ]] && QPIDS+=("$qpid")
     if [[ -z "$qpid" || -z "$port" ]]; then
         echo "  FAIL: $mode: guest launched"
@@ -82,9 +89,31 @@ run_mode() {
         FAIL=$((FAIL + 1))
         return
     fi
+    # The guest waits for this reader before it boots (wait=on) -- so QEMU
+    # had built no netdev when run-qemu.sh checked the hostfwd, and that
+    # check saw nothing (a refused forward shows as an agent that never
+    # answers). The FIFO is held open read-write here, so the bridge never
+    # reads its EOF (which would end the connection) between the cases'
+    # writes; the bridge's own copy of that fd is closed, so its life is the
+    # socket's alone.
+    for i in $(seq 1 50); do [[ -S "$sock" ]] && break; sleep 0.1; done
+    if [[ ! -S "$sock" ]]; then
+        echo "  FAIL: $mode: the serial socket never appeared ($sock)"
+        FAIL=$((FAIL + 1))
+        return
+    fi
+    mkfifo "$typed"
+    local TYPED_FD
+    exec {TYPED_FD}<>"$typed"
+    socat - "UNIX-CONNECT:$sock" < "$typed" >> "$serial" 2> "$WORK/$mode.socat.err" {TYPED_FD}>&- &
+    QPIDS+=("$!")
     local out
-    out=$(python3 "$SCRIPT_DIR/lib/agent-cases.py" 127.0.0.1 "$port" "$TEST_ARCH" "$mode" "$serial")
+    out=$(python3 "$SCRIPT_DIR/lib/agent-cases.py" 127.0.0.1 "$port" "$TEST_ARCH" "$mode" "$serial" "$typed")
     echo "$out" | grep -v '^agent-cases:'
+    if grep -q '^  FAIL:' <<< "$out" && [[ -s "$WORK/$mode.socat.err" ]]; then
+        echo "    the serial bridge said:"
+        sed 's/^/      /' "$WORK/$mode.socat.err"
+    fi
     PASS=$((PASS + $(grep -c '^  PASS:' <<< "$out")))
     FAIL=$((FAIL + $(grep -c '^  FAIL:' <<< "$out")))
     # After /quit, the agent's own leak verdict, clean, and no report.
@@ -130,6 +159,7 @@ run_mode() {
         FAIL=$((FAIL + 1))
     fi
     kill "$qpid" 2>/dev/null
+    exec {TYPED_FD}>&-
 }
 
 echo "=== agent protocol ($TEST_ARCH) ==="

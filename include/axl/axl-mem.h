@@ -9,7 +9,10 @@
  * DEBUG builds add fence-post guards, alloc/free fill patterns,
  * file/line tracking, and leak reporting.
  *
- * Do NOT free axl_malloc'd memory with FreePool (it has a header).
+ * Two allocators, never crossed: axl_malloc'd memory carries a header, so
+ * it goes back through axl_free() and never through the firmware's FreePool
+ * (axl_free_pool()); a buffer the FIRMWARE allocated and handed over goes
+ * back through axl_free_pool() and never through axl_free().
  *
  * **Event notifies.** axl_malloc() and axl_free() are safe to call from
  * an event notify at `TPL_CALLBACK` or `TPL_NOTIFY`, including one that
@@ -262,6 +265,45 @@ void
 axl_free_pages(
     uint64_t  phys_addr,  ///< physical address from axl_alloc_pages
     size_t    count        ///< number of pages (must match alloc)
+);
+
+// ---------------------------------------------------------------------------
+// Firmware-pool memory
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief Free a buffer the FIRMWARE allocated from its pool and handed to
+ *     the caller to release. NULL-safe.
+ *
+ * For memory whose contract is "the caller frees it with FreePool": a
+ * third-party protocol's output buffer -- for example the CHAR16 string a
+ * device-location protocol's text converter returns. Releasing it here,
+ * rather than through `gBS->FreePool` directly, keeps the caller's code
+ * free of Boot Services calls. There is intentionally no matching pool
+ * allocator: AXL's own memory comes from axl_malloc().
+ *
+ * The two allocators are NOT interchangeable, in either direction:
+ *   - Do not pass memory from axl_malloc(), axl_calloc(), axl_realloc(),
+ *     axl_strdup(), axl_memdup() or the `axl_new*` macros here. That block
+ *     starts with AxlMem's header, so the firmware would be handed an
+ *     address it never gave out. Free it with axl_free(). DEBUG builds
+ *     catch this one: a pointer that is a live AxlMem block is refused,
+ *     left allocated and logged as an error.
+ *   - Do not pass firmware-pool memory to axl_free(). axl_free() reads the
+ *     header it expects in front of the pointer, and a firmware buffer has
+ *     none.
+ *
+ * The buffer is not AxlMem's: it never appears in axl_mem_get_stats() or a
+ * leak report, before or after this call.
+ *
+ * Called above `TPL_NOTIFY`, where the firmware pool may not be called, the
+ * free is refused and the buffer stays allocated -- a leak, which is
+ * recoverable -- and the refusal is reported like axl_free()'s (see the
+ * file description).
+ */
+void
+axl_free_pool(
+    void  *ptr  ///< buffer the firmware allocated from its pool, or NULL
 );
 
 // ---------------------------------------------------------------------------

@@ -48,6 +48,18 @@ extern "C" {
 int
 axl_pci_ensure_init(void);
 
+/**
+ * @brief Can configuration registers be reached at all? True with a
+ *     caller-installed access (axl_pci_set_config_access) even without
+ *     MCFG; otherwise as axl_pci_ensure_init. Register-level helpers
+ *     (the capability walks) gate on this; enumeration, which needs
+ *     MCFG's segment list, gates on axl_pci_ensure_init.
+ *
+ * @return 0 when registers are reachable, -1 when not.
+ */
+int
+axl_pci_config_ready(void);
+
 #ifdef __cplusplus
 }
 #endif

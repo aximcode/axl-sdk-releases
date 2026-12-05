@@ -98,7 +98,7 @@ extern "C" {
  *     validates only the UTF-8 field's reserved value, not unknown bits
  *     generally, so an XML-only flag reaching it would be ignored rather than
  *     refused. `axl-json.h` reserves the XML-only bits' positions (bits
- *     24-28) and the unit test asserts no JSON flag lands there, so the
+ *     24-30) and the unit test asserts no JSON flag lands there, so the
  *     worst that path can do is nothing. #AXL_XML_UTF8_STRICT is the
  *     exception by design: it IS #AXL_JSON_UTF8_STRICT, so reaching the
  *     JSON writer it makes that writer refuse ill-formed UTF-8 -- the same
@@ -194,7 +194,8 @@ typedef uint64_t AxlXmlFlags;
  * Unicode definition of well-formed UTF-8 (Unicode 3.9, Table 3-7) -- one
  * extra pass over the bytes -- BEFORE the first token, so a document
  * holding one ill-formed sequence yields no token at all (and
- * axl_xml_reformat() writes nothing), wherever in it the sequence sits.
+ * axl_xml_reformat() writes nothing, unless #AXL_XML_REFORMAT_RECOVER lays
+ * the document out instead), wherever in it the sequence sits.
  * As with a refused flag, the reader is still returned; the error is
  * sticky, and the first axl_xml_reader_next() returns false. A UTF-16
  * byte order mark is refused as UTF-16 first.
@@ -286,7 +287,10 @@ typedef uint64_t AxlXmlFlags;
  * sequence, read without #AXL_XML_SKIP_BLANKS and with
  * #AXL_XML_REPORT_MARKUP. (With #AXL_XML_REFORMAT_DROP_MARKUP too, the
  * text runs either side of a dropped comment or PI come back as ONE run,
- * their concatenation.)
+ * their concatenation. With #AXL_XML_REFORMAT_ASCII_OUT, the escaped
+ * characters of a CDATA section come back as plain text, which joins any
+ * text run beside it -- the character data is the same, its runs are not --
+ * and a control character comes back as its Control Picture.)
  * axl_xml_reformat() only: the writer and the reader refuse it. Bit 27,
  * which JSON does not define. */
 #define AXL_XML_REFORMAT_KEEP_BLANKS  ((AxlXmlFlags)1 << 27)
@@ -302,17 +306,251 @@ typedef uint64_t AxlXmlFlags;
  * `<a>xy</a>`). Where the join would spell `]]>`, which character data may
  * not hold (the reader refuses one in the source), its `>` is written
  * `&gt;`. A leading byte order mark is still written (it is the
- * encoding's mark, not markup). A DOCTYPE is still parsed: a second one is
+ * encoding's mark, not markup), except under #AXL_XML_REFORMAT_ASCII_OUT,
+ * which never writes one. A DOCTYPE is still parsed: a second one is
  * still an error, and so is a reference to an entity it declares.
  * axl_xml_reformat() only: the writer and the reader refuse it. Bit 28,
  * which JSON does not define. */
 #define AXL_XML_REFORMAT_DROP_MARKUP  ((AxlXmlFlags)1 << 28)
+
+/** REFORMAT: write pure ASCII -- every byte of the output is below 0x80 --
+ *  and lose nothing a reference can carry.
+ *
+ * For output that passes through a byte-narrowing channel: the UEFI Shell's
+ * `>a` redirect writes each UCS-2 unit as one byte, so a non-ASCII
+ * character would land as a raw byte a parser rejects as invalid UTF-8.
+ * With this flag nothing non-ASCII reaches the output:
+ *
+ * - **Text and attribute values.** A well-formed non-ASCII UTF-8 sequence
+ *   is written as a hexadecimal character reference to its code point:
+ *   uppercase, minimal digits, no padding (U+00E9 is `&#xE9;`, U+20AC
+ *   `&#x20AC;`, U+1F600 `&#x1F600;`). A byte at which well-formed UTF-8
+ *   does not start (by the same rules as #AXL_XML_REFORMAT_LATIN1_OUT) is
+ *   written as a reference to the Latin-1 character of its value (a lone
+ *   0x80 is `&#x80;`, 0xFF `&#xFF;`; U+0080-U+009F are XML 1.0 `Char`s).
+ *   ASCII is written as it came, and so are the references and entities
+ *   already in the source, which are ASCII.
+ * - **Control characters.** A raw byte 0x00-0x1F other than TAB, LF and
+ *   CR, in text, an attribute value or CDATA (the reader accepts one), is
+ *   no XML 1.0 `Char`, even as a reference; it is written as the Control
+ *   Pictures character U+2400 + its value (a NUL is `&#x2400;`, 0x01
+ *   `&#x2401;`, ESC `&#x241B;`). That is visible but lossy: a real U+2401
+ *   in the source reads back the same. TAB, LF and CR are written as they
+ *   came.
+ * - **CDATA.** A reference means nothing inside a CDATA section, so the
+ *   section is closed before each run of escaped characters (non-ASCII or
+ *   a control character) and reopened after it: a section holding `a`,
+ *   U+00E9 and `b` is written `<![CDATA[a]]>&#xE9;<![CDATA[b]]>`, and one
+ *   holding `a` and the byte 0x01 is written `<![CDATA[a]]>&#x2401;`. No
+ *   empty section is written for a run at either end; a section with
+ *   nothing to escape is copied as it came, an empty one included.
+ * - **Markup that would be written** -- the XML declaration, a PI's target
+ *   and body, a comment, the DOCTYPE (name, literals and internal subset)
+ *   -- has no ASCII spelling for a non-ASCII byte or a control character
+ *   (other than TAB, LF and CR): no reference is recognized there. One
+ *   there makes axl_xml_reformat() return #AXL_INVALID from its validating
+ *   pass, writing NOTHING, at its first such byte (the reader's 1-based
+ *   line and byte column, a leading byte order mark not counted), with the
+ *   message `non-ASCII in X with AXL_XML_REFORMAT_ASCII_OUT` or
+ *   `control character in X with AXL_XML_REFORMAT_ASCII_OUT`, where X is
+ *   `the XML declaration`, `a processing instruction target`, `a
+ *   processing instruction` (the body), `a comment` or `a DOCTYPE`.
+ *   #AXL_XML_REFORMAT_DROP_MARKUP is the way out: markup that is left out
+ *   is not written, so its bytes are not judged. (Element and attribute
+ *   names need nothing: the reader already refuses a non-ASCII byte in
+ *   one, with or without this flag.) The reader's own error is reported
+ *   instead when it stops the parse first: a syntax error earlier in the
+ *   document or inside the same construct (an unterminated comment), or,
+ *   with #AXL_XML_UTF8_STRICT, an ill-formed sequence anywhere.
+ * - **Byte order mark.** A leading UTF-8 byte order mark is not written:
+ *   it is non-ASCII, and marks nothing in an ASCII file. (U+FEFF anywhere
+ *   else is a character like any other: `&#xFEFF;`.)
+ *
+ * The bytes are judged as ONE stream, as #AXL_XML_REFORMAT_LATIN1_OUT
+ * judges them: a character split between two text pieces that
+ * #AXL_XML_REFORMAT_DROP_MARKUP joins is written as one reference, wherever
+ * the output's ~4 KiB drains fall.
+ *
+ * An encoding declaration is copied unchanged. The output is valid under
+ * any ASCII-compatible encoding it names, because it is ASCII and a
+ * reference denotes a Unicode code point whatever the encoding (one naming
+ * UTF-16 is as wrong for the output as it was for the input). The INPUT is
+ * still read as UTF-8, as without the flag: a Latin-1 document whose bytes
+ * happen to form a UTF-8 sequence (C3 A9) is written as that character
+ * (`&#xE9;`). So for well-formed UTF-8 input with no control character,
+ * parse(in) and parse(output) yield the same elements, attributes and
+ * character data as without the flag -- except that the escaped
+ * characters of a CDATA section read back as plain text, which joins any
+ * text run beside it: the character data is the same, its division into
+ * runs is not. U+FFFE and U+FFFF, which
+ * are well-formed UTF-8 but no XML 1.0 `Char`, are written `&#xFFFE;` and
+ * `&#xFFFF;`, which a strict parser refuses as it refuses the raw input.
+ *
+ * With #AXL_XML_REFORMAT_LATIN1_OUT: accepted, and this flag governs every
+ * byte -- the NUL LATIN1_OUT writes as U+2400 included -- so the output is
+ * the same as with this flag alone. With #AXL_XML_UTF8_STRICT: accepted;
+ * an ill-formed sequence is then that flag's parse error, reported first
+ * (with its own message, even inside markup), so no byte reaches the
+ * stray-byte rule; every other rule here still applies. With
+ * #AXL_XML_REFORMAT_KEEP_BLANKS: accepted, and its token round trip holds
+ * modulo the CDATA splits and control characters above.
+ *
+ * axl_xml_reformat() only: the writer and the reader refuse it. Bit 29,
+ * which JSON does not define. */
+#define AXL_XML_REFORMAT_ASCII_OUT  ((AxlXmlFlags)1 << 29)
+
+/** REFORMAT: lay out a malformed document instead of refusing it.
+ *
+ * For a caller that prints whatever it is given -- a capture cut short, or
+ * one an older printer broke inside its tags -- and would otherwise keep a
+ * fallback printer of its own for #AXL_INVALID. Pass @p err_msg with this
+ * flag: it is the only way to learn that the output was recovered.
+ *
+ * **Input the call accepts without this flag:** no change. The output is
+ * byte-identical to the output without it, and @p err_msg is NULL.
+ *
+ * **Input the call refuses without this flag** -- #AXL_INVALID with
+ * @p err_msg set: a parse error, or an #AXL_XML_REFORMAT_ASCII_OUT
+ * refusal -- is instead written through a LAYOUT pass, and the call
+ * returns #AXL_OK with @p err_line, @p err_col and @p err_msg set to the
+ * values the call without this flag reports (the reader's first error, or
+ * with #AXL_XML_UTF8_STRICT the ill-formed sequence, which that check finds
+ * before any syntax error). So #AXL_OK with @p err_msg non-NULL means
+ * "recovered". The one exception is UTF-16 input (an FF FE or FE FF byte
+ * order mark): a byte-wise layout of it would be nonsense, so it stays
+ * #AXL_INVALID with nothing written. (UTF-16 without a mark is not
+ * detected, and is laid out byte by byte.)
+ *
+ * The layout pass neither validates nor repairs: it lays out what is
+ * there, construct by construct, with no notion of names, nesting or a
+ * root. Nothing is added to close anything, `<a></a>` is never rewritten
+ * `<a/>`, and attribute quotes are left as they came.
+ *
+ * - **Constructs.** A `<` starts one only when the next byte is an ASCII
+ *   letter, `_`, `:`, a byte 0x80-0xFF, `/`, `!` or `?`; any other `<`
+ *   (`a < b`, `<3`, a `<` that is the last byte) is text. (0x80-0xFF starts
+ *   one on purpose: a capture may hold Latin-1 names the reader refuses.)
+ *   The opener classifies it, case-sensitively: `<!--` a comment, `<![CDATA[`
+ *   a CDATA section, `<!DOCTYPE` a DOCTYPE, any other `<!` a declaration,
+ *   `<?` a PI (the XML declaration included), `</` an end tag, anything
+ *   else a start tag -- an empty-element tag when the byte right before its
+ *   closing `>` in the source is `/` (`<a/>`, `<a b="1"/>`; not `<a / >`).
+ * - **Where a construct ends.** The search starts after the opener. A
+ *   comment ends at the first `-->`, a CDATA section at the first `]]>`, a
+ *   PI at the first `?>`. A tag ends at its first `>` outside a quoted
+ *   attribute value; a quote opens a value only as the first
+ *   non-whitespace byte after a `=` (so the apostrophe in `<a b=don't>`
+ *   opens nothing), and the same quote closes it. A declaration ends at its
+ *   first `>` outside a quoted literal (a double or a single quote opens one); a
+ *   DOCTYPE likewise, and also outside its `[...]` internal subset,
+ *   stepping over the comments and PIs inside the subset whole. So `<!-->`
+ *   and `<?>` do not end where they start, `<![CDA>` is a declaration, and
+ *   `<!-` cut off by the end of the input an unterminated one.
+ * - **Unterminated.** A construct that does not end -- an unclosed quote, a
+ *   `<` with no `>`, a comment with no `-->` -- runs to the end of the input
+ *   and is written raw, as it stands, on its own line. It counts by its
+ *   opener for depth (an unterminated `</a` dedents before it is written)
+ *   but never forms a leaf.
+ * - **Lines.** With #AXL_XML_INDENT(n) each construct starts a new line,
+ *   indented n spaces per level of depth; nothing is written before the
+ *   first one (a byte order mark sits at the start of the first line), and
+ *   the output ends with one line break when anything was written. The pass
+ *   ADDS no line break inside a construct, and writes a terminated tag so
+ *   it stays on one line: outside a quoted value each run of whitespace
+ *   (space, TAB, CR, LF) becomes one space, wherever it sits (`<a >` and `<a />` stay
+ *   that way; `</M` CRLF `odifier>` is written `</M odifier>` -- laid out,
+ *   not repaired); inside a quoted value each CRLF, CR or LF becomes one
+ *   space and a TAB is kept, which is the value attribute-value
+ *   normalization reads anyway. A comment, PI, CDATA section, DOCTYPE or
+ *   declaration is copied as authored, its own line breaks included.
+ *   Without an indent (compact) the pass adds no line break or indentation
+ *   at all; tags are still written as above.
+ * - **Depth.** It goes up by one after a start tag and down by one before
+ *   an end tag, clamped at 0, whatever the names: `<a><b></a></b>` is laid
+ *   out as if it nested. Every other construct leaves it unchanged. The
+ *   count is unbounded; the indentation stops growing at
+ *   #AXL_XML_WRITER_MAX_DEPTH levels, the deepest the well-formed path
+ *   writes, so a run of unclosed tags cannot make the output quadratic.
+ * - **Text.** A text run is the bytes between two constructs. A
+ *   whitespace-only run (space, TAB, CR, LF) is dropped, except in a leaf.
+ *   Any other run is copied raw -- CRLFs, references and leading or
+ *   trailing whitespace included -- on its own line at the current depth.
+ * - **Leaves.** A start tag, then text runs and CDATA sections only, then a
+ *   terminated end tag (any end tag: names are not compared) is written on
+ *   one line, `<a>text</a>`, as without this flag; so is a start tag
+ *   directly followed by an end tag, `<a></a>`. The leaf keeps all of its
+ *   text, whitespace-only included (`<a> </a>`: there it is the value).
+ *   A comment or PI between them makes it no leaf, unless
+ *   #AXL_XML_REFORMAT_DROP_MARKUP leaves it out.
+ * - **Byte order mark, NULs.** A leading UTF-8 byte order mark is written
+ *   as without this flag (not under #AXL_XML_REFORMAT_ASCII_OUT). A run of
+ *   NULs at the end of the input is ignored, as without this flag; one
+ *   inside it is a text byte.
+ * - **Streaming.** The pass streams to @p out in the same ~4 KiB pieces,
+ *   a long construct included (an unterminated one can be the rest of the
+ *   input). Deciding a leaf is a byte scan ahead, not a copy.
+ * - **Failures.** An invalid argument is still #AXL_INVALID with
+ *   @p err_msg NULL, and an allocation failure in the validating pass
+ *   #AXL_NO_RESOURCES with nothing written and @p err_msg NULL. A failure
+ *   DURING the layout pass is #AXL_NO_RESOURCES or #AXL_IO_ERROR, output
+ *   truncated as during the normal pass -- with the error out-params still
+ *   naming the document's error. Read the status first.
+ *
+ * With the other reformat flags:
+ *
+ * - #AXL_XML_REFORMAT_ASCII_OUT: the recovered output is still pure ASCII.
+ *   Every non-ASCII byte and every control character other than TAB, LF
+ *   and CR is escaped everywhere -- element and attribute names, attribute
+ *   values, text, comments, PIs, the XML declaration, the DOCTYPE --
+ *   with the references this flag writes in text (`&#xHHHH;` for a
+ *   character, the Latin-1 reference for a stray byte, a Control Picture
+ *   for a C0 control). Most of those places carry no reference in XML, but
+ *   the output is already not well-formed, so ASCII and losing nothing
+ *   matter more; this flag's markup refusals do not apply in the layout
+ *   pass. A terminated CDATA section is closed and reopened around escaped
+ *   runs, as this flag does (content longer than ~4 KiB is escaped a piece
+ *   at a time, so a run crossing a piece boundary is written as two
+ *   adjacent sections: the same character data); in an unterminated one
+ *   the bytes after `<![CDATA[` are escaped as in text. The bytes are judged as ONE output
+ *   stream, as #AXL_XML_REFORMAT_LATIN1_OUT judges them: a character that
+ *   two adjacent text runs split (#AXL_XML_REFORMAT_DROP_MARKUP) is one
+ *   reference. On input the call accepts without #AXL_XML_REFORMAT_RECOVER,
+ *   this flag behaves as without it, refusals included -- and a refusal is
+ *   an error, so a document it refuses is laid out by the layout pass,
+ *   returning #AXL_OK with the refusal in @p err_msg.
+ * - #AXL_XML_UTF8_STRICT: an ill-formed sequence is an error like any
+ *   other, so it triggers the layout pass, which copies the byte as it came
+ *   -- or, with #AXL_XML_REFORMAT_ASCII_OUT, as its Latin-1 reference.
+ * - #AXL_XML_REFORMAT_LATIN1_OUT: maps the recovered output stream as it
+ *   maps the normal one (#AXL_XML_REFORMAT_ASCII_OUT governs it, as there).
+ * - #AXL_XML_REFORMAT_DROP_MARKUP: the layout pass leaves out every
+ *   TERMINATED comment, PI (the XML declaration included), DOCTYPE and
+ *   declaration. An unterminated one is written: leaving it out would drop
+ *   the rest of the document. CDATA and the byte order mark stay. Two text
+ *   runs it brings together are written adjacent and never escaped at the
+ *   join, even where they spell `]]>`.
+ * - #AXL_XML_REFORMAT_KEEP_BLANKS: the source's whitespace is the only
+ *   layout. The layout pass adds no line break or indentation, even
+ *   outside what would be the root (unlike the normal path), keeps
+ *   whitespace-only text and copies every construct as authored, tags
+ *   included -- so the recovered output is the input itself, less the
+ *   trailing NULs and what #AXL_XML_REFORMAT_DROP_MARKUP,
+ *   #AXL_XML_REFORMAT_ASCII_OUT or #AXL_XML_REFORMAT_LATIN1_OUT change.
+ *
+ * Empty, all-NUL or whitespace-only input is malformed (`no root element`)
+ * and recovers to empty output (whitespace-only input to itself under
+ * #AXL_XML_REFORMAT_KEEP_BLANKS).
+ *
+ * axl_xml_reformat() only: the writer and the reader refuse it. Bit 30,
+ * which JSON does not define. */
+#define AXL_XML_REFORMAT_RECOVER  ((AxlXmlFlags)1 << 30)
 
 /** Every bit axl_xml_reformat() accepts: the writer's, the reformat-only
  *  bits, and #AXL_XML_UTF8_STRICT. */
 #define AXL_XML_REFORMAT_KNOWN_MASK                                  \
     (AXL_XML_KNOWN_MASK | AXL_XML_REFORMAT_LATIN1_OUT |              \
      AXL_XML_REFORMAT_KEEP_BLANKS | AXL_XML_REFORMAT_DROP_MARKUP |   \
+     AXL_XML_REFORMAT_ASCII_OUT | AXL_XML_REFORMAT_RECOVER |         \
      AXL_XML_UTF8_STRICT)
 
 /**
@@ -991,7 +1229,8 @@ axl_xml_token_local_name_eq(
  *   element): O(size x depth) over the document, linear in practice.
  * - The XML declaration, PIs, comments and the DOCTYPE are kept, each on
  *   its own line in indent mode; so is a leading byte order mark
- *   (#AXL_XML_REFORMAT_DROP_MARKUP leaves out all but the mark).
+ *   (#AXL_XML_REFORMAT_DROP_MARKUP leaves out all but the mark;
+ *   #AXL_XML_REFORMAT_ASCII_OUT leaves out the mark).
  * - A run of NUL bytes at the END of @p in is ignored: a buffer dumped
  *   from memory is often NUL-terminated or padded.
  * - The bytes are not checked as UTF-8 (the reader is byte-transparent), so
@@ -1000,13 +1239,16 @@ axl_xml_token_local_name_eq(
  *   makes an ill-formed sequence #AXL_INVALID instead, with nothing
  *   written.
  *   #AXL_XML_REFORMAT_LATIN1_OUT writes such a byte as its Latin-1
- *   character instead, for display.
+ *   character instead, for display; #AXL_XML_REFORMAT_ASCII_OUT writes it,
+ *   and every other non-ASCII character, as a character reference, for a
+ *   file that must be pure ASCII.
  *
  * So (without #AXL_XML_REFORMAT_LATIN1_OUT) parse(in) and parse(output)
  * yield the same element, attribute and text sequence, modulo the dropped
- * whitespace-only runs. An entity a DOCTYPE declares (`&foo;`) is a
- * parse error, as it is for the reader: the DOCTYPE is passed through,
- * never interpreted.
+ * whitespace-only runs (and, with #AXL_XML_REFORMAT_ASCII_OUT, the CDATA
+ * sections it splits and the control characters it maps). An entity a
+ * DOCTYPE declares (`&foo;`) is a parse error, as it is for the reader:
+ * the DOCTYPE is passed through, never interpreted.
  *
  * STREAMING: output goes to @p out in chunks of about 4 KiB as it is
  * produced, so the output side never holds more than a chunk plus one
@@ -1016,20 +1258,32 @@ axl_xml_token_local_name_eq(
  * MALFORMED INPUT WRITES NOTHING: the document is parsed once to validate
  * it before any output, so a caller can fall back to another printer on
  * #AXL_INVALID without the two outputs mixing. That costs one extra parse
- * (no output, no layout) and keeps the streaming. A failure DURING output
+ * (no output, no layout) and keeps the streaming. With
+ * #AXL_XML_REFORMAT_RECOVER a malformed document is laid out tag by tag
+ * instead, and the call returns #AXL_OK with the first error in the error
+ * out-params (see that flag). A failure DURING output
  * is different: after #AXL_IO_ERROR how much reached @p out is unknown,
  * and after #AXL_NO_RESOURCES the output is truncated. A caller that needs
  * all-or-nothing for those too writes to a buffer stream (axl_bufopen())
  * and copies on success.
  *
  * Each error out-param is optional, and all are set on every return:
- * @p err_msg is non-NULL EXACTLY when the input was malformed, which is
- * how to tell that #AXL_INVALID from a bad argument.
+ * @p err_msg is non-NULL EXACTLY when the validating pass found an error in
+ * the document (a parse error, or an #AXL_XML_REFORMAT_ASCII_OUT refusal),
+ * which is how to tell that #AXL_INVALID from a bad argument -- and, under
+ * #AXL_XML_REFORMAT_RECOVER, a recovered #AXL_OK from a plain one. It is
+ * NULL for a bad argument and for an allocation failure in the validating
+ * pass. Without #AXL_XML_REFORMAT_RECOVER, #AXL_OK, #AXL_NO_RESOURCES and
+ * #AXL_IO_ERROR always leave it NULL; with it, a failure during the layout
+ * pass keeps the document's error, so read the status first.
  *
- * @return #AXL_OK; #AXL_INVALID if @p in is malformed (with the 1-based
- *     @p err_line / @p err_col of the first error and its @p err_msg, as
- *     axl_xml_reader_error reports them; a second DOCTYPE is malformed
- *     too) or if an argument is invalid
+ * @return #AXL_OK (under #AXL_XML_REFORMAT_RECOVER also for a malformed
+ *     or refused document, laid out, with its error in @p err_line,
+ *     @p err_col and @p err_msg); #AXL_INVALID if @p in is malformed (with
+ *     the 1-based @p err_line / @p err_col of the first error and its
+ *     @p err_msg, as axl_xml_reader_error reports them; a second DOCTYPE
+ *     is malformed too; under #AXL_XML_REFORMAT_RECOVER only UTF-16 input
+ *     is) or if an argument is invalid
  *     (NULL @p out, NULL @p in with nonzero @p len, or a bit in @p flags
  *     outside #AXL_XML_REFORMAT_KNOWN_MASK; @p err_msg NULL);
  *     #AXL_NO_RESOURCES on allocation failure; #AXL_IO_ERROR if @p out

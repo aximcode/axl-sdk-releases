@@ -127,9 +127,12 @@ check_true "test_port standalone slots 0 and 1 differ" \
 check "test_port standalone is stable for a repeated slot" "$a0again" "$a0"
 
 # --- test_port: two standalone runs do not collide ----------------------
+# `wait $!`, not a bare `wait`: under bash 5.3 a bare `wait` inside $(...)
+# also waits on the parent's jobs and spins when there are any.
 r1=$(bash -c 'source ./common-test.sh; test_port 0; sleep 1' &
+     _bg=$!
      bash -c 'source ./common-test.sh; test_port 0; sleep 1'
-     wait) || true
+     wait "$_bg") || true
 check "two concurrent standalone test_port runs differ" \
   "$(echo "$r1" | sort -u | wc -l)" "2"
 

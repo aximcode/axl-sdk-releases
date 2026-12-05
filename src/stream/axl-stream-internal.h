@@ -2,8 +2,11 @@
 /* Copyright 2026 AximCode */
 
 /** @file axl-stream-internal.h
-    Internal AxlStream layout, with exactly ONE consumer: `axl-stream.c`, the
-    dispatch logic and console backend that owns this struct. It exports no
+    Internal AxlStream layout, with exactly TWO consumers: `axl-stream.c`, the
+    dispatch logic and console backend that owns this struct, and
+    `axl-stream-raw.c`, the raw console pair split out of it so an image
+    that never names them does not link them (axl-stream-console.h). Both
+    fill the struct for statics in .data. It exports no
     functions at all — every backend and wrapper in `src/stream/` (file,
     buffer, text, compress) builds and serves itself through the PUBLIC
     `axl_stream_open_custom` / `axl_stream_ctx` / `axl_read` and names nothing

@@ -231,10 +231,13 @@ drags pytest in.
     UTF-8 as `é`; within UTF-8, "printable" is glibc's rule, which disagrees
     with Python's on characters such as U+00A0 and U+200B. `runner.quote`
     follows the process's own codeset, as bash does.
-11. Unicode versions differ (P1): Python 3.12 has Unicode 15.0, this host's
-    glibc 15.1 -- 627 code points apart. `runner.quote` carries the
-    difference, and its full code-point sweep fails the day either side moves
-    (a new Python, an older glibc): that failure is the signal to update it.
+11. Unicode versions differ (P1): Python 3.12 has Unicode 15.0 against
+    glibc 2.39's 15.1 (627 code points apart); Python 3.14 has 16.0 against
+    glibc 2.43's 17.0 (4803 apart, Ubuntu 26.04). A table of the difference
+    was right only until either side moved, so `runner.quote` asks the C
+    library's own `iswprint_l` (ctypes, one `newlocale` per locale name,
+    cached) and holds no Unicode data of its own. Its full code-point sweep
+    against bash is what fails if that ever stops being true.
 12. `AXL_IT_POOL` changes WHAT a listing contains, not only whether it waits
     (P1, measured): off 526 tests, unset 525 (no `integration.pool`), `auto`
     527 (adds `integration.pool-keys`). affected-tests lists without setting
@@ -748,6 +751,33 @@ one full suite; phases are batched to keep that to one per phase.
     not counted as hearing the peer (alive-ssh-answers: 2 probes, dropped,
     exit 255); the silent drop a tick early (both 6000-10000 ms bands and
     probe counts).
+  - **Batch 28, idle-hostile** (2026-12-04): test-ssh-idle-hostile-pause,
+    -control and -churn-qemu.sh and lib/ssh-idle-hostile-cases.sh, as
+    `test_the_idle_rules_bound_hostile_peers[pause|control|churn]` in
+    net/ssh/test_ssh_idle_hostile.py: x64 49/36/25 s and aa64 53/38/25 s
+    a part against the bash's 51/42/33 and 54/45/33 (est 84/71/55, the
+    bash's). The parts are asserted at import to cover every scenario in
+    the one boot's order, as batch 27's. It reuses `axltest.ssh_idle`, which
+    gains the readers around a paused peer (stream_sends, probes_between,
+    chan_probes_around_pause, chans_open_at_line, server_ms, line_of,
+    wait_probe_quiet -- timed on the host's clock, so its quiet stretch is
+    never shorter than asked -- paused_transcript, norm, answered), and
+    `axltest.load_witness` gains host_load_sampler / host_contention_factor
+    (HostLoadSampler, contention_factor) for pause-mid-rekey's load-scaled
+    bound; each pinned in harness/. Their last bash users gone,
+    ssh-idle-lib.sh and ssh-channel-lib.sh are deleted, and so are
+    ssh-hostile-lib.sh's rekey and tx tails, its pause audit, stream_file
+    and the HOSTILE_SCENARIOS_ALL check (axltest.ssh_rekey is the one copy).
+    Every drop time is still read off the server's own clock.
+    Sabotage, each caught by its own rows: the silent drop never firing
+    (paused-half-close's band, INFO, CONTROL and follow-up rows); the
+    silent drop a tick early (its 6000-10000 ms band alone, 4564 ms); a
+    keepalive not held in our exchange (held-in-rekey: `got 80 inside
+    the server's exchange`, rc 3); a probe queued while paused (the
+    no-probe-after-the-pause row alone); the unused clock restarting on
+    any started channel's free (churn's last-release and exactly-3000-ms
+    rows); a half-closed session counted as unused (the eof variant's
+    two rows, rc 4).
   - What boots cost, measured 2026-12-01 (the full verify of 10562942's
     parent): 2.5-3 s each, 22% of the booting tests' wall (x64 291 of 1294 s,
     aa64 225 of 1044 s); the rest is waits inside the tests. Half of the boot

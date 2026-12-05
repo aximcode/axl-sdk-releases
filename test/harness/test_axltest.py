@@ -1874,7 +1874,7 @@ def test_a_host_only_node_takes_no_record(pytester: pytest.Pytester,
 
 def test_what_a_subprocess_stages_on_the_lease_is_credited(
         pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, fake_pool: Path) -> None:
-    # run-qemu.sh or `axlpool exec` run on the lease (guest.env) stage through
+    # run-qemu.sh or `axlvmpool exec` run on the lease (guest.env) stage through
     # axl_observe_staged, which appends to AXL_STAGE_OBSERVE: the node is
     # credited with those too -- and an UNOBSERVABLE one leaves it unknown.
     write(pytester, "test_s", """
@@ -2465,7 +2465,7 @@ POOL_COMPONENTS: dict[str, Callable[[PoolRig], object]] = {
     "agent": lambda p: p.agents.__setitem__("X64", {"path": "/a", "sha256": "b" * 64}),
     "class-file": _change_fw,
     # The machine the class is NOW -- a firmware installed on the host, which
-    # no class argument names, changes it (`axlpool class-keys`).
+    # no class argument names, changes it (`axlvmpool class-keys`).
     "class-key": _change_machine,
     "allow-cli": _change_cli,
     "default-cli": _change_default_cli,

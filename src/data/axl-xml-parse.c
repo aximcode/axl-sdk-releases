@@ -1216,14 +1216,11 @@ axl_xml_reader_new_full(const char *buf, size_t len, AxlXmlFlags flags)
         set_error(r, "unknown reader flag");
         return r;
     }
-    const unsigned char *u = (const unsigned char *)buf;
-    if (len >= 2 && ((u[0] == 0xFF && u[1] == 0xFE) ||
-                     (u[0] == 0xFE && u[1] == 0xFF)))
-    {
+    if (axl_xml_utf16_bom(buf, len)) {
         set_error(r, "UTF-16 input is not supported");
         return r;
     }
-    if (len >= 3 && u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) {
+    if (axl_xml_utf8_bom(buf, len)) {
         r->pos = 3;  /* UTF-8 BOM: not content, and not a column either */
     }
     if ((flags & AXL_XML_UTF8_STRICT) != 0) {

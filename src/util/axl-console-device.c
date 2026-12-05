@@ -1001,7 +1001,7 @@ evict_other_conout_devices(AxlConsoleDevice *d)
         d->evicted_err[d->evicted_count] = err;
         d->evicted[d->evicted_count++]   = handles[i];
     }
-    gBS->FreePool(handles);  /* axl-pool-direct: LocateHandleBuffer result */
+    axl_backend_free(handles);  /* firmware pool: LocateHandleBuffer result */
 }
 
 /* Re-tag the handles we evicted -- a screen's StdErr tag with its ConOut one --
@@ -1193,7 +1193,7 @@ evict_other_conin_devices(AxlConsoleDevice *d)
             }
         }
     }
-    gBS->FreePool(handles);  /* axl-pool-direct: LocateHandleBuffer result */
+    axl_backend_free(handles);  /* firmware pool: LocateHandleBuffer result */
 }
 
 /* Re-tag + reconnect the evicted keyboards — the inverse of eviction, so
@@ -1289,7 +1289,7 @@ evict_pointer_devices(AxlConsoleDevice *d)
             evict_one_pointer_handle(d, handles[i]);
         }
     }
-    gBS->FreePool(handles);  /* axl-pool-direct: LocateHandleBuffer result */
+    axl_backend_free(handles);  /* firmware pool: LocateHandleBuffer result */
 }
 
 /* Reinstall every cached pointer interface, so a guest that starts after teardown

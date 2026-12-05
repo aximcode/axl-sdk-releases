@@ -6515,6 +6515,45 @@ test_stream_init_resets_the_static_streams(void)
 }
 
 // ---------------------------------------------------------------------------
+// The two raw console streams are reset by axl_stream_init as well, though
+// they live in their own object (axl-stream-raw.c) and axl_stream_init reaches
+// them only through a weak hook, so an image that never names them links
+// neither them nor the console decoder. Naming them -- as this binary does --
+// must bind that hook: a re-init that skipped it would leave a caller's
+// buffering and encoding on the shared static for every later caller.
+// ---------------------------------------------------------------------------
+
+static void
+test_stream_init_resets_the_raw_streams(void)
+{
+    AxlStream *out_before = axl_stdout_raw;
+    AxlStream *err_before = axl_stderr_raw;
+
+    axl_stream_set_buffering(axl_stdout_raw, AXL_STREAM_BUF_FULL, 64);
+    axl_stream_set_encoding(axl_stderr_raw, AXL_ENC_UCS2_LE);
+    axl_stream_set_interactive(axl_stdout_raw, true);
+
+    axl_stream_init();
+
+    test_check(axl_stream_get_buffering(axl_stdout_raw) == AXL_STREAM_BUF_NONE,
+               "streaminit: axl_stdout_raw back to unbuffered");
+    test_check(axl_stream_get_encoding(axl_stderr_raw) == AXL_ENC_UTF8,
+               "streaminit: axl_stderr_raw back at UTF-8");
+    test_check(axl_stream_get_interactive(axl_stdout_raw) == false,
+               "streaminit: axl_stdout_raw's interactive mark cleared");
+    test_check(axl_stdout_raw == out_before && axl_stderr_raw == err_before,
+               "streaminit: the raw globals still point at the same statics");
+    test_check(axl_strcmp(axl_stream_name(axl_stdout_raw), "stdout-raw") == 0
+               && axl_strcmp(axl_stream_name(axl_stderr_raw), "stderr-raw") == 0,
+               "streaminit: ... which are the raw console streams");
+
+    /* Undo by hand too, so a regression here cannot leak into later tests. */
+    axl_stream_set_buffering(axl_stdout_raw, AXL_STREAM_BUF_NONE, 0);
+    axl_stream_set_encoding(axl_stderr_raw, AXL_ENC_UTF8);
+    axl_stream_set_interactive(axl_stdout_raw, false);
+}
+
+// ---------------------------------------------------------------------------
 // axl_fclose on the five static console streams.
 //
 // Registered LAST on purpose: before the guard existed this handed a .data
@@ -7119,6 +7158,7 @@ test_io_main(int argc, char **argv)
     test_fread_fwrite_zero_sized_requests();
     test_positional_io_sets_the_error_flag();
     test_stream_init_resets_the_static_streams();
+    test_stream_init_resets_the_raw_streams();
     test_fclose_frees_a_heap_stream();
     test_fclose_leaves_the_static_streams_usable();
     test_failed_open_is_quiet_at_info();

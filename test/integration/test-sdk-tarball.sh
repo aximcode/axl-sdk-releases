@@ -241,12 +241,20 @@ else
     test_host_fail "the extracted axl-cc compiles a program"
     tail -8 "$WORK/cc.log" | sed 's/^/      /'
 fi
-if [[ -f "$WORK/hello.efi" ]] && \
-   file "$WORK/hello.efi" 2>/dev/null | grep -q 'PE32+.*EFI application'; then
+# file(1) has spelled a PE32+ EFI application two ways, so both are exact:
+#   <= 5.45  PE32+ executable (EFI application) x86-64 (stripped to external
+#            PDB), for MS Windows, 9 sections
+#   5.46     PE32+ executable for EFI (application), x86-64 (stripped to
+#            external PDB), 9 sections   (Ubuntu 26.04)
+# Read as a value, not `file | grep -q` (a match would SIGPIPE file).
+PE_EFI_OLD_RE='^PE32\+ executable \(EFI application\) x86-64( \(stripped to external PDB\))?, for MS Windows, [0-9]+ sections$'
+PE_EFI_NEW_RE='^PE32\+ executable for EFI \(application\), x86-64( \(stripped to external PDB\))?, [0-9]+ sections$'
+hello_kind=""
+[[ -f "$WORK/hello.efi" ]] && hello_kind=$(file -b "$WORK/hello.efi" 2>&1)
+if [[ "$hello_kind" =~ $PE_EFI_OLD_RE || "$hello_kind" =~ $PE_EFI_NEW_RE ]]; then
     test_host_pass "and the result is a PE32+ EFI application"
 else
-    test_host_fail "and the result is a PE32+ EFI application"
-    file "$WORK/hello.efi" 2>/dev/null | sed 's/^/      /'
+    test_host_fail "and the result is a PE32+ EFI application (file says '$hello_kind')"
 fi
 
 # The archive must not carry an absolute path from the build machine into a

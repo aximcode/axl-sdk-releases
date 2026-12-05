@@ -30,6 +30,8 @@
 #include <axl/axl-mem.h>
 #include <axl/axl-str.h>
 
+#include "axl-xml-internal.h"
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -155,6 +157,27 @@ is_pretty(const AxlXmlWriter *w)
     return (w->flags & AXL_XML_HAS_INDENT) != 0;
 }
 
+bool
+axl_xml_append_break(AxlString *out, size_t levels, uint32_t width)
+{
+    if (axl_string_append_c(out, '\n') != AXL_OK) {
+        return false;
+    }
+    /* In runs of up to 64 spaces: a large document would otherwise pay one
+       append per indent byte, millions of calls. */
+    static const char spaces[] =
+        "                                                                ";
+    size_t remaining = levels * width;
+    while (remaining > 0) {
+        size_t n = remaining < sizeof(spaces) - 1 ? remaining : sizeof(spaces) - 1;
+        if (axl_string_append_len(out, spaces, n) != AXL_OK) {
+            return false;
+        }
+        remaining -= n;
+    }
+    return true;
+}
+
 /* Emit pretty-mode line break + indent at @p depth. No-op when not pretty. */
 static void
 pretty_break(AxlXmlWriter *w, uint32_t depth)
@@ -162,16 +185,8 @@ pretty_break(AxlXmlWriter *w, uint32_t depth)
     if (!is_pretty(w) || w->error) {
         return;
     }
-    append_c(w, '\n');
-    /* In runs of up to 64 spaces: a large document would otherwise pay one
-       append per indent byte, millions of calls. */
-    static const char spaces[] =
-        "                                                                ";
-    size_t remaining = (size_t)depth * AXL_XML_INDENT_OF(w->flags);
-    while (remaining > 0) {
-        size_t n = remaining < sizeof(spaces) - 1 ? remaining : sizeof(spaces) - 1;
-        append_n(w, spaces, n);
-        remaining -= n;
+    if (!axl_xml_append_break(w->out, depth, AXL_XML_INDENT_OF(w->flags))) {
+        fail(w);
     }
 }
 

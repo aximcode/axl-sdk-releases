@@ -1876,7 +1876,7 @@ axl_gfx_query_mode(
     out->stride = mi->PixelsPerScanLine;
 
     /* QueryMode allocates the info via AllocatePool; the caller owns it. */
-    axl_bs()->FreePool(mi);  /* axl-pool-direct: GOP QueryMode info buffer */
+    axl_backend_free(mi);  /* firmware pool: GOP QueryMode info buffer */
     return AXL_OK;
 }
 

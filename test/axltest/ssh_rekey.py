@@ -1,6 +1,7 @@
-"""ssh_rekey.py -- the AxlSsh server's rekey and tx lines, the one Python
-copy (lib/ssh-hostile-lib.sh's SSH_REKEY_*_TAIL and SSH_TX_*_TAIL), and the
-pause audit that judges them (its ssh_tx_pause_audit / ssh_tx_pause_seen).
+"""ssh_rekey.py -- the AxlSsh server's rekey and tx lines, the one copy
+(ported from lib/ssh-hostile-lib.sh's SSH_REKEY_*_TAIL and SSH_TX_*_TAIL,
+which went with their last bash user), and the pause audit that judges them
+(its ssh_tx_pause_audit / ssh_tx_pause_seen).
 
 Each TAIL is the part after the console's `[DEBUG] ssh:func:line: `
 prefix; a test puts DBG in front and matches the line WHOLE:

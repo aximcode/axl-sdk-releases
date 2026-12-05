@@ -1277,9 +1277,10 @@ axl_ucs2_to_utf8(const unsigned short *s)
         }
     }
 
+    /* No log on failure: this is reachable above TPL_CALLBACK (an
+       axl_ucs2_pool_to_utf8 at TPL_NOTIFY), where nothing may log. */
     out = (char *)axl_malloc(bytes + 1);
     if (out == NULL) {
-        axl_debug("ucs2_to_utf8 allocation failed");
         return NULL;
     }
 
@@ -1300,6 +1301,16 @@ axl_ucs2_to_utf8(const unsigned short *s)
     }
     out[i] = '\0';
 
+    return out;
+}
+
+char *
+axl_ucs2_pool_to_utf8(unsigned short *s)
+{
+    /* The input is the firmware's either way: released whether or not the
+       copy could be made, so the caller never owns it. */
+    char *out = axl_ucs2_to_utf8(s);
+    axl_free_pool(s);
     return out;
 }
 

@@ -14,6 +14,7 @@
     write* via the public <axl/axl-pci.h>.
 **/
 
+#include "../backend/axl-backend.h"
 #include "axl-pci-internal.h"
 #include <axl/axl-log.h>
 #include <axl/axl-mem.h>
@@ -139,18 +140,18 @@ axl_pci_ext_cap_id_str(uint16_t cap_id)
 // Capability walk (legacy)
 // ---------------------------------------------------------------------------
 
-int
-axl_pci_cap_next(
+/* One step of the legacy capability walk. AXL_OK with the next
+   capability; AXL_NOT_FOUND at the end of the chain (or no chain, or an
+   absent function); AXL_IO_ERROR when a config read fails -- the
+   distinction axl_pci_cap_next folds away and the VPD lookup needs. */
+static int
+cap_step(
     AxlPciAddr  addr,
     uint16_t    prev_off,
     uint16_t   *out_off,
     uint16_t   *out_id
     )
 {
-    if (out_off == NULL || out_id == NULL || axl_pci_ensure_init() != 0) {
-        return AXL_ERR;
-    }
-
     uint16_t next;
     if (prev_off == 0) {
         /* Absent-function check at walk entry. ECAM reads to a
@@ -161,27 +162,28 @@ axl_pci_cap_next(
            then re-reads the same offset forever. Surfaced on aa64
            QEMU virt where 0:1f.0 doesn't exist. */
         uint16_t vid;
-        if (axl_pci_read_config_16(addr, PCI_VENDOR_ID_OFFSET, &vid) != 0
-            || vid == 0xFFFF)
-        {
-            return AXL_ERR;
+        if (axl_pci_read_config_16(addr, PCI_VENDOR_ID_OFFSET, &vid) != 0) {
+            return AXL_IO_ERROR;
+        }
+        if (vid == 0xFFFF) {
+            return AXL_NOT_FOUND;
         }
         uint16_t status;
         if (axl_pci_read_config_16(addr, PCI_STATUS_OFFSET, &status) != 0) {
-            return AXL_ERR;
+            return AXL_IO_ERROR;
         }
         if ((status & PCI_STATUS_CAP_LIST) == 0) {
-            return AXL_ERR;
+            return AXL_NOT_FOUND;
         }
         uint8_t cap_ptr;
         if (axl_pci_read_config_8(addr, PCI_CAP_PTR_OFFSET, &cap_ptr) != AXL_OK) {
-            return AXL_ERR;
+            return AXL_IO_ERROR;
         }
         next = (uint16_t)(cap_ptr & 0xFC);
     } else {
         uint8_t np;
         if (axl_pci_read_config_8(addr, (uint16_t)(prev_off + 1), &np) != AXL_OK) {
-            return AXL_ERR;
+            return AXL_IO_ERROR;
         }
         next = (uint16_t)(np & 0xFC);
     }
@@ -192,7 +194,7 @@ axl_pci_cap_next(
        otherwise loop (e.g. a cap whose `next` points back into the
        header). */
     if (next < 0x40 || next > 0xFC) {
-        return AXL_ERR;
+        return AXL_NOT_FOUND;
     }
     /* Self-loop guard ONLY — NOT a monotonic guard. PCI/PCIe cap lists are
        not required to ascend, and real hardware routinely chains DOWNWARD
@@ -204,15 +206,29 @@ axl_pci_cap_next(
        iter. Multi-hop cycles are the caller's iteration-bound concern —
        this step is stateless. */
     if (next == prev_off) {
-        return AXL_ERR;
+        return AXL_NOT_FOUND;
     }
     uint8_t cap_id;
     if (axl_pci_read_config_8(addr, next, &cap_id) != AXL_OK) {
-        return AXL_ERR;
+        return AXL_IO_ERROR;
     }
     *out_off = next;
     *out_id  = cap_id;
     return AXL_OK;
+}
+
+int
+axl_pci_cap_next(
+    AxlPciAddr  addr,
+    uint16_t    prev_off,
+    uint16_t   *out_off,
+    uint16_t   *out_id
+    )
+{
+    if (out_off == NULL || out_id == NULL || axl_pci_config_ready() != 0) {
+        return AXL_ERR;
+    }
+    return cap_step(addr, prev_off, out_off, out_id) == AXL_OK ? AXL_OK : AXL_ERR;
 }
 
 // ---------------------------------------------------------------------------
@@ -227,7 +243,7 @@ axl_pci_ext_cap_next(
     uint16_t   *out_id
     )
 {
-    if (out_off == NULL || out_id == NULL || axl_pci_ensure_init() != 0) {
+    if (out_off == NULL || out_id == NULL || axl_pci_config_ready() != 0) {
         return AXL_ERR;
     }
 
@@ -278,34 +294,49 @@ axl_pci_ext_cap_next(
 #define VPD_ADDR_OFFSET    0x02   /* relative to cap base */
 #define VPD_DATA_OFFSET    0x04
 #define VPD_F_BIT          0x8000u
+#define VPD_ADDR_MASK      0x7FFCu  /* dword address bits of the address register */
 
 #define VPD_TAG_ID_STRING  0x82
 #define VPD_TAG_RO         0x90
 #define VPD_TAG_RW         0x91
 #define VPD_TAG_END        0x78
 
+/* A legacy capability list holds at most 48 capabilities (0x40..0xFC in
+   4-byte steps); a longer walk is a cycle. */
+#define PCI_CAP_MAX_HOPS   48
+
+/* Locate the VPD capability. AXL_OK, AXL_UNSUPPORTED (absent function,
+   no list, no 0x03 in it) or AXL_IO_ERROR (a config read failed). */
 static int
-find_vpd_cap(
+vpd_find_cap(
     AxlPciAddr  addr,
     uint16_t   *out_cap_off
     )
 {
-    AxlPciAddr a = addr;
-    uint16_t   off = 0;
-    uint16_t   id;
-    while (axl_pci_cap_next(a, off, &off, &id) == AXL_OK) {
+    uint16_t off = 0;
+    uint16_t id;
+    for (int hop = 0; hop < PCI_CAP_MAX_HOPS; hop++) {
+        int rc = cap_step(addr, off, &off, &id);
+        if (rc == AXL_IO_ERROR) {
+            return AXL_IO_ERROR;
+        }
+        if (rc != AXL_OK) {
+            return AXL_UNSUPPORTED;
+        }
         if (id == PCI_CAP_ID_VPD) {
             *out_cap_off = off;
-            return 0;
+            return AXL_OK;
         }
     }
-    return -1;
+    return AXL_UNSUPPORTED;
 }
 
-/* Trigger a read of the 32-bit VPD word starting at @vpd_addr.
-   Returns 0 on success with the data in @out, -1 on timeout. */
+/* Read the VPD dword at @vpd_addr (dword-aligned): write the address
+   with F clear, read the flag at once and then up to
+   AXL_PCI_VPD_POLL_COUNT more times AXL_PCI_VPD_POLL_INTERVAL_US apart,
+   then read the data register. AXL_OK, AXL_TIMEOUT or AXL_IO_ERROR. */
 static int
-vpd_read32(
+vpd_read_dword(
     AxlPciAddr  addr,
     uint16_t    cap_off,
     uint16_t    vpd_addr,
@@ -315,51 +346,172 @@ vpd_read32(
     uint16_t addr_reg = (uint16_t)(cap_off + VPD_ADDR_OFFSET);
     uint16_t data_reg = (uint16_t)(cap_off + VPD_DATA_OFFSET);
 
-    /* Write address with F=0 to start a read. */
-    if (axl_pci_write_config_16(addr, addr_reg, vpd_addr) != 0) {
-        return -1;
+    if (axl_pci_write_config_16(addr, addr_reg, (uint16_t)(vpd_addr & VPD_ADDR_MASK)) != 0) {
+        return AXL_IO_ERROR;
     }
-    /* Spin on F bit. PCI 3.0 says completion is "essentially
-       instantaneous"; the budget here is generous for slow VPD
-       implementations. */
-    for (int i = 0; i < 10000; i++) {
+    for (uint32_t poll = 0; ; poll++) {
         uint16_t status;
         if (axl_pci_read_config_16(addr, addr_reg, &status) != 0) {
-            return -1;
+            return AXL_IO_ERROR;
         }
         if (status & VPD_F_BIT) {
-            return axl_pci_read_config_32(addr, data_reg, out);
+            break;
         }
+        if (poll == AXL_PCI_VPD_POLL_COUNT) {
+            return AXL_TIMEOUT;
+        }
+        /* A busy wait: axl_usleep rounds up to a whole timer tick
+           (1-10 ms), which would turn the 310 ms budget into seconds. */
+        axl_backend_stall(AXL_PCI_VPD_POLL_INTERVAL_US);
     }
-    return -1;
+    return axl_pci_read_config_32(addr, data_reg, out) == 0 ? AXL_OK : AXL_IO_ERROR;
 }
 
+/* Copy VPD bytes [start, start + len) into @buf through the covering
+   dwords. The caller has checked the range lies inside the VPD space.
+   *got counts the bytes copied, which are only ever those of dwords
+   that completed. Byte n of a dword is bits 8n+7:8n of the data
+   register, whatever the host's byte order. */
+static int
+vpd_read_span(
+    AxlPciAddr  addr,
+    uint16_t    cap_off,
+    size_t      start,
+    uint8_t    *buf,
+    size_t      len,
+    size_t     *got
+    )
+{
+    *got = 0;
+    while (*got < len) {
+        size_t   a = start + *got;
+        uint32_t word;
+        int rc = vpd_read_dword(addr, cap_off, (uint16_t)(a & ~(size_t)3), &word);
+        if (rc != AXL_OK) {
+            return rc;
+        }
+        for (size_t b = a & 3; b < 4 && *got < len; b++) {
+            buf[(*got)++] = (uint8_t)(word >> (8 * b));
+        }
+    }
+    return AXL_OK;
+}
+
+/* vpd_read_span for the tag walkers: 0, or -1 on any failure or on a
+   range that leaves the VPD space (malformed VPD). */
 static int
 vpd_read_bytes(
     AxlPciAddr  addr,
     uint16_t    cap_off,
-    uint16_t    start,
+    size_t      start,
     uint8_t    *buf,
     size_t      len
     )
 {
-    uint16_t off = start;
-    size_t   wrote = 0;
-
-    /* Align reads to 32-bit boundaries — VPD data window is dword-only. */
-    while (wrote < len) {
-        uint16_t aligned = (uint16_t)(off & ~0x3u);
-        uint32_t word;
-        if (vpd_read32(addr, cap_off, aligned, &word) != 0) {
-            return -1;
-        }
-        const uint8_t *bytes = (const uint8_t *)&word;
-        for (size_t b = (off - aligned); b < 4 && wrote < len; b++) {
-            buf[wrote++] = bytes[b];
-            off++;
-        }
+    size_t got;
+    if (start > AXL_PCI_VPD_SIZE || len > AXL_PCI_VPD_SIZE - start) {
+        return -1;
     }
-    return 0;
+    return vpd_read_span(addr, cap_off, start, buf, len, &got) == AXL_OK ? 0 : -1;
+}
+
+/* A function address the config accessors can take: dev 0..31, func 0..7. */
+static bool
+vpd_addr_valid(
+    AxlPciAddr  addr
+    )
+{
+    return addr.dev <= 31 && addr.func <= 7;
+}
+
+int
+axl_pci_vpd_read_raw(
+    AxlPciAddr   addr,
+    size_t       offset,
+    void        *buf,
+    size_t       len,
+    size_t      *out_got
+    )
+{
+    if (out_got == NULL) {
+        return AXL_INVALID;
+    }
+    *out_got = 0;
+    if ((buf == NULL && len > 0) || !vpd_addr_valid(addr)
+        || offset > AXL_PCI_VPD_SIZE || len > AXL_PCI_VPD_SIZE - offset)
+    {
+        return AXL_INVALID;
+    }
+    uint16_t cap_off;
+    int rc = vpd_find_cap(addr, &cap_off);
+    if (rc != AXL_OK) {
+        return rc;
+    }
+    return vpd_read_span(addr, cap_off, offset, (uint8_t *)buf, len, out_got);
+}
+
+int
+axl_pci_vpd_ident(
+    AxlPciAddr   addr,
+    char        *buf,
+    size_t       buflen,
+    size_t      *out_len
+    )
+{
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    if (buf != NULL && buflen > 0) {
+        buf[0] = '\0';
+    }
+    if (out_len == NULL || (buf == NULL && buflen > 0) || !vpd_addr_valid(addr)) {
+        return AXL_INVALID;
+    }
+    uint16_t cap_off;
+    int rc = vpd_find_cap(addr, &cap_off);
+    if (rc != AXL_OK) {
+        return rc;
+    }
+
+    /* Each step reads a large-resource header (tag + 16-bit length) and
+       moves past the resource, so the walk ends within the 32 KiB
+       space. Only VPD-R and VPD-W are stepped over; anything else --
+       End, a small tag, blank 0x00/0xFF -- ends it. */
+    size_t off = 0;
+    while (off + 3 <= AXL_PCI_VPD_SIZE) {
+        uint8_t hdr[3];
+        size_t  got;
+        rc = vpd_read_span(addr, cap_off, off, hdr, sizeof(hdr), &got);
+        if (rc != AXL_OK) {
+            return rc;
+        }
+        uint8_t tag = hdr[0];
+        if (tag != VPD_TAG_ID_STRING && tag != VPD_TAG_RO && tag != VPD_TAG_RW) {
+            return AXL_NOT_FOUND;
+        }
+        size_t data = off + 3;
+        size_t len  = (size_t)hdr[1] | ((size_t)hdr[2] << 8);
+        if (len > AXL_PCI_VPD_SIZE - data) {
+            return AXL_NOT_FOUND;
+        }
+        if (tag == VPD_TAG_ID_STRING) {
+            size_t n = (buflen > 0) ? (len < buflen - 1 ? len : buflen - 1) : 0;
+            rc = vpd_read_span(addr, cap_off, data, (uint8_t *)buf, n, &got);
+            if (rc != AXL_OK) {
+                if (buflen > 0) {
+                    buf[0] = '\0';
+                }
+                return rc;
+            }
+            if (buflen > 0) {
+                buf[n] = '\0';
+            }
+            *out_len = len;
+            return AXL_OK;
+        }
+        off = data + len;
+    }
+    return AXL_NOT_FOUND;
 }
 
 /* Inner VPD walker — produces every keyword and dispatches to a
@@ -375,30 +527,26 @@ typedef int (*VpdWalkCb)(const char keyword[2],
 static int
 vpd_walk(AxlPciAddr addr, VpdWalkCb cb, void *ctx)
 {
-    if (cb == NULL || axl_pci_ensure_init() != 0) {
+    if (cb == NULL) {
         return -1;
     }
 
     uint16_t cap_off;
-    if (find_vpd_cap(addr, &cap_off) != 0) {
+    if (vpd_find_cap(addr, &cap_off) != AXL_OK) {
         return -1;
     }
 
-    /* Walk VPD resource tags starting at offset 0. The on-device
-       VPD area is bounded but malformed firmware can fail to emit
-       the End tag; the bytes-consumed budget guarantees we exit
-       even then. 32 KiB is well above any real VPD size. */
-    const uint16_t  budget    = 0x8000;
-    uint16_t        off       = 0;
-    uint16_t        consumed  = 0;
+    /* Walk VPD resource tags starting at offset 0. Every read is
+       bounds-checked against the 32 KiB VPD space, so malformed VPD
+       that never emits the End tag ends the walk there. */
+    size_t off = 0;
 
-    while (consumed < budget) {
+    while (off < AXL_PCI_VPD_SIZE) {
         uint8_t tag;
         if (vpd_read_bytes(addr, cap_off, off, &tag, 1) != 0) {
             return -1;
         }
         off++;
-        consumed++;
 
         if (tag == VPD_TAG_END) {
             return 0;
@@ -410,37 +558,39 @@ vpd_walk(AxlPciAddr addr, VpdWalkCb cb, void *ctx)
            comparison below uses large-tag constants
            (VPD_TAG_RO=0x90, VPD_TAG_RW=0x91), so small-tag entries
            are correctly ignored — RO/RW are large-tag-only. */
-        uint16_t len;
+        size_t len;
         if (tag & 0x80) {
             uint8_t lenbuf[2];
             if (vpd_read_bytes(addr, cap_off, off, lenbuf, 2) != 0) {
                 return -1;
             }
             off += 2;
-            consumed = (uint16_t)(consumed + 2);
-            len = (uint16_t)(lenbuf[0] | ((uint16_t)lenbuf[1] << 8));
+            len = (size_t)lenbuf[0] | ((size_t)lenbuf[1] << 8);
         } else {
-            len = (uint16_t)(tag & 0x07);
+            len = (size_t)(tag & 0x07);
             tag &= 0xF8;
         }
 
         if (tag != VPD_TAG_RO && tag != VPD_TAG_RW) {
-            /* Skip ID String and any unknown tags */
-            off = (uint16_t)(off + len);
-            consumed = (uint16_t)(consumed + len);
+            /* Skip the Identifier String (axl_pci_vpd_ident reads it)
+               and any unknown tags. */
+            off += len;
             continue;
         }
 
         /* RO/RW resource: walk keyword entries within. */
-        uint16_t inner_end = (uint16_t)(off + len);
+        size_t inner_end = off + len;
+        if (inner_end > AXL_PCI_VPD_SIZE) {
+            return -1;
+        }
         while (off < inner_end) {
             uint8_t ent[3];
             if (vpd_read_bytes(addr, cap_off, off, ent, 3) != 0) {
                 return -1;
             }
-            uint16_t kdata = (uint16_t)(off + 3);
-            uint8_t  klen  = ent[2];
-            uint16_t next  = (uint16_t)(kdata + klen);
+            size_t  kdata = off + 3;
+            uint8_t klen  = ent[2];
+            size_t  next  = kdata + klen;
 
             /* A malformed entry whose length spills past the
                resource's end is treated as fatal — there's no
@@ -463,9 +613,8 @@ vpd_walk(AxlPciAddr addr, VpdWalkCb cb, void *ctx)
             }
             off = next;
         }
-        consumed = (uint16_t)(consumed + len);
     }
-    /* Budget exhausted without seeing END — treat as malformed. */
+    /* Ran off the VPD space without seeing END — treat as malformed. */
     return -1;
 }
 

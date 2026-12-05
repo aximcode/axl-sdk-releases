@@ -89,7 +89,7 @@ meson's files, and every tool then relinks with whatever compiler is current.
 | `0002-virtio-net-add-x-link-down-property.patch` | adds an `x-link-down` virtio-net property that realizes the NIC with its link down | the link-down tests in `test-netload-qemu.sh` and friends use QMP `set_link off` instead (`lib/linkdown-lib.sh`), or skip when neither is available |
 | `0003-e1000-keep-frame-queued-on-full-rx-ring.patch` | e1000 keeps a frame queued, as e1000e does, when the guest's rx ring has no free descriptor, rather than dropping it | `test-e1000-upload-stall-qemu.sh` skips |
 | `0004-virtio-net-bound-the-rx-hold.patch` | virtio-net's hold for a full rx ring is bounded at 64 frames per queue pair, dropping the oldest, instead of the net layer's 10000 | `test-virtio-net-rx-hold-qemu.sh` skips; a guest flooded while its ring is full can be deaf for minutes |
-| `share/qemu/efi-e1000.rom`, `efi-e1000e.rom` (a ROM, not a patch) | replaces QEMU's bundled iPXE option ROMs for e1000 and e1000e with AlmaLinux's packaged ones | x64 guests can wedge their NIC under load (below); `test-qemu-ipxe-rom.sh` fails |
+| `share/qemu/efi-e1000.rom`, `efi-e1000e.rom` (a ROM, not a patch) | replaces QEMU's bundled iPXE option ROMs for e1000 and e1000e with the distribution's packaged ones (`scripts/qemu-patches/install-ipxe-roms.sh`) | x64 guests can wedge their NIC under load (below); `test-qemu-ipxe-rom.sh` fails |
 
 **Why the e1000 one.** Stock 10.0.0's `e1000_receive_iov` returns -1 when
 the ring is full, and the net layer reads -1 as *consumed*: the frame is
@@ -168,43 +168,69 @@ buffer lists. Under load, typically after a pool guest's snapshot restore, a
 DEBUG OVMF ASSERTs. A release OVMF spins a vCPU at 100% with a dead NIC, and
 the pool agent stops answering. The x64 guests' NIC is e1000 (above), and
 iPXE's ROM is the driver OVMF binds to it, so every x64 guest is exposed;
-virtio-net guests load no iPXE. The fix is the ROMs from AlmaLinux's
-`ipxe-roms-qemu-20240119-5.gitde8a0821.el10.alma.1` (iPXE de8a0821, which
-restores the TPL it was entered at): `/usr/share/ipxe/qemu/efi-e1000.rom`
-and `efi-e1000e.rom`, symlinks to `/usr/share/ipxe.efi/8086100e.rom` and
-`808610d3.rom`. With them, the same load shows no nesting, no ASSERT, and a
-vCPU near 9%. The newer iPXE still posts 8 rx descriptors on a 16-entry
-ring (`INTEL_RX_FILL`), so the e1000 patch above is still needed: its ring
-fills just as often (measured with its trace event during
+virtio-net guests load no iPXE. The fix is a ROM built from iPXE v1.21.1 or
+later, which restores the TPL it was entered at. Both distribution families
+this tree is developed on package one:
+
+| Family | Package | ROMs | iPXE they carry |
+|--------|---------|------|-----------------|
+| Fedora / RHEL / AlmaLinux | `ipxe-roms-qemu` | `/usr/share/ipxe/qemu/efi-e1000.rom`, `efi-e1000e.rom` (symlinks into `/usr/share/ipxe.efi/`) | `1.0.0+ (de8a0821)` on AlmaLinux 10: a tarball build, which iPXE versions 1.0.0, naming its commit |
+| Debian / Ubuntu | `ipxe-qemu` | `/usr/share/qemu/efi-e1000.rom`, `efi-e1000e.rom` | `1.21.1+git-20250829.969ce2c55+dfsg-3ubuntu2` on Ubuntu 26.04 |
+
+With them, the same load shows no nesting, no ASSERT, and a vCPU near 9%.
+The newer iPXE still posts 8 rx descriptors on a 16-entry ring
+(`INTEL_RX_FILL`), so the e1000 patch above is still needed: its ring fills
+just as often (measured with its trace event during
 `test-e1000-upload-stall-qemu.sh`).
 
 `ninja install` in the QEMU build, or any rebuild that installs
-`share/qemu`, puts the stock ROMs back. Reinstall them the same atomic way
-(the package path can change, so copy the content rather than linking it):
+`share/qemu`, puts the stock ROMs back. Install the distribution's over them
+(again after every such rebuild):
 
 ```bash
-Q=<qemu-install>/share/qemu
-for r in e1000 e1000e; do
-    cp --dereference /usr/share/ipxe/qemu/efi-$r.rom "$Q/.efi-$r.rom.new"
-    mv -f "$Q/.efi-$r.rom.new" "$Q/efi-$r.rom"
-done
-sha256sum "$Q"/efi-e1000*.rom
+scripts/qemu-patches/install-ipxe-roms.sh <qemu-install>
 ```
+
+It judges each candidate before copying it, and copies the first judged
+fixed over `<qemu-install>/share/qemu/efi-<nic>.rom` atomically (a copy and
+a rename; copied rather than linked, because a package update can move the
+file). With neither package installed it refuses, names them, and changes
+nothing. `--from DIR` looks somewhere else.
+
+**How a ROM is judged.** The iPXE version is in the ROM's EFI driver, which
+is UEFI-compressed (the EFI image header's compression type 1), so nothing in
+the ROM file itself says it. `test/integration/lib/efi-rom-image.py` cuts the
+x64 driver out, expands it with its own port of EDK2's
+`BaseUefiDecompressLib` (no `TianoCompress`: Ubuntu packages none), and reads
+the version string iPXE keeps after its short name. A version from v1.21.1 on
+(the first release holding e10a40d41f) is fixed and an older one stale --
+QEMU 10.0.0's are `1.20.1+ (g4bd0)`. A tarball build reports `1.0.0` whatever
+it is (iPXE's `src/Makefile` versions only a git checkout), so its version
+cannot tell; it is judged by the commit it names, against a short list of
+commits checked to descend from e10a40d41f (`FIXED_COMMITS` in that script:
+`de8a0821` for now), and an unlisted one is unknown. A version, not a list of
+sha256s, so a distribution's rebuild of a fixed iPXE passes without the tree
+learning its bytes; the list exists only for the one case a version cannot
+answer.
 
 A QEMU reads the ROM when it starts, so a running guest keeps the old one,
 and so does a pool guest restored from a snapshot taken before the swap (the
 ROM's code is in the snapshot's RAM): discard those snapshots.
 `test-qemu-ipxe-rom.sh` fails when the QEMU `find_qemu` resolves would load
-either stock ROM (it asks the binary for its data directories with
-`-L help`), passes on the fixed ones, and skips on a ROM it does not know
-(a distro QEMU's own iPXE build).
+a stale ROM or one it cannot judge (it asks the binary for its data
+directories with `-L help`), passes on a fixed one, and skips on an
+unversioned build of a commit it does not know.
+`test/harness/test_efi_rom_image.py` holds the decompressor to EDK2's output
+on vectors and on each of these ROMs a host has:
 
-| File | sha256 |
-|------|--------|
-| stock `efi-e1000.rom` (QEMU 10.0.0) | `f37222fcdf0481bfbaf7a16d9aaf740aeb41d3d24c187801eb6e9a628cec0fc8` |
-| stock `efi-e1000e.rom` (QEMU 10.0.0) | `102c20348be2d0ebe45a77b076b31848182c2f7b4364775b6bc2ece6e97b4024` |
-| fixed `efi-e1000.rom` (`8086100e.rom`) | `6a96abd6265172b16e5963bea3f96a8cb89876d8f01a4ac0a6f731d123e99158` |
-| fixed `efi-e1000e.rom` (`808610d3.rom`) | `30beb76dfd5496a3bd4c864952d7eccfe9a05df349c844ddebb9abbf3690a0ac` |
+| ROM | sha256 | iPXE |
+|-----|--------|------|
+| stock `efi-e1000.rom` (QEMU 10.0.0) | `f37222fcdf0481bfbaf7a16d9aaf740aeb41d3d24c187801eb6e9a628cec0fc8` | `1.20.1+ (g4bd0)`, stale |
+| stock `efi-e1000e.rom` (QEMU 10.0.0) | `102c20348be2d0ebe45a77b076b31848182c2f7b4364775b6bc2ece6e97b4024` | `1.20.1+ (g4bd0)`, stale |
+| AlmaLinux 10 `8086100e.rom` (`efi-e1000.rom`) | `6a96abd6265172b16e5963bea3f96a8cb89876d8f01a4ac0a6f731d123e99158` | `1.0.0+ (de8a0821)`, fixed |
+| AlmaLinux 10 `808610d3.rom` (`efi-e1000e.rom`) | `30beb76dfd5496a3bd4c864952d7eccfe9a05df349c844ddebb9abbf3690a0ac` | `1.0.0+ (de8a0821)`, fixed |
+| Ubuntu 26.04 `efi-e1000.rom` | `73e68ac2bde85830847d087724f848f286d3691ae2440100a5a13e7337100c40` | `1.21.1+git-20250829.969ce2c55+dfsg-3ubuntu2`, fixed |
+| Ubuntu 26.04 `efi-e1000e.rom` | `906f3dda016547c44608cd1ed7c8192d7dc15e536571324ceab1367ac86abe3a` | `1.21.1+git-20250829.969ce2c55+dfsg-3ubuntu2`, fixed |
 
 ---
 

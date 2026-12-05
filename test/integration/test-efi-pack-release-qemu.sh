@@ -255,7 +255,12 @@ SSHD_TARGET=204800
 #              image's LZMA stream crossed one 512 B step. Measured on
 #              2026-12-03 over the 281,600 B tree above (93136600):
 #              packed sshd.efi 281,600 -> 282,112 B.
-SSHD_LIMIT=282112
+#   282,624 B  AxlArgsStatus (+512): every axl-args refusal records its
+#              code, the parse state carries the run's status, and the
+#              library's firmware-buffer frees go through axl_backend_free.
+#              Measured on 2026-12-04 over the 282,112 B tree above:
+#              packed sshd.efi 282,112 -> 282,624 B.
+SSHD_LIMIT=282624
 # Every assertion below is counted once per arch, run or skipped.
 TOTAL=38
 SKIPPED=0
@@ -340,9 +345,16 @@ fi
 # on aa64, and every strong definition is larger (final review F10). So ANY
 # strong seam in a shipped image is caught, whichever file defines it -- not
 # only the hook's. strong_seams prints the test points whose size is not the
-# stub's; "nm-failed" when nm could not read the image, and "no-seams" when
-# it found no test point at all, so a blind nm cannot pass. sshd-t's driver
-# is the control: it must list the hook's four.
+# stub's; "nm-failed: <why>" when nm could not read the image, "no-nm: <why>"
+# when the tree's nm is not there, and "no-seams" when it found no test point
+# at all, so a blind nm cannot pass -- and a mismatch prints what it got, so
+# the cause is in the log, not only the check's name. sshd-t's driver is the
+# control: it must list the hook's four.
+#
+# THE NM IS THE TREE'S: the binutils of the toolchain that linked these
+# images (test_tree_binutil), never a distro cross name. A hard-coded
+# aarch64-linux-gnu-nm is installed on one distro and not another, and its
+# absence failed all four checks below on Ubuntu, naming nothing.
 #
 # THE CONVENTION IT RESTS ON: every seam is named `*_test_point` (each seam's
 # declaration says so). A seam named otherwise is invisible here. And the
@@ -350,28 +362,30 @@ fi
 # (`mov w0, #1; ret`) is 8 bytes, the weak stub's size, so only x64 -- where
 # `return true` is 6 bytes against the stub's 3 -- tells them apart. Both
 # arches build the same sources, so the x64 job catches it.
-NM_BIN=nm
 WEAK_SEAM_RE='^0*3$'
-if [[ "$NATIVE" == aa64 ]]; then
-    NM_BIN=aarch64-linux-gnu-nm
-    WEAK_SEAM_RE='^0*8$'
-fi
+[[ "$NATIVE" == aa64 ]] && WEAK_SEAM_RE='^0*8$'
+NM_ERR=""
+NM_BIN=$(test_tree_binutil "$REL" nm 2> "$TEST_TMPDIR/nm.err") || NM_ERR=$(< "$TEST_TMPDIR/nm.err")
 strong_seams() {
+    [[ -z "$NM_ERR" ]] || { echo "no-nm: $NM_ERR"; return; }
     local out
-    out=$("$NM_BIN" -S "$1" 2>/dev/null) || { echo "nm-failed"; return; }
+    out=$("$NM_BIN" -S "$1" 2> "$TEST_TMPDIR/nm.err") \
+        || { echo "nm-failed: $NM_BIN -S $1: $(head -n 1 "$TEST_TMPDIR/nm.err")"; return; }
     awk -v weak="$WEAK_SEAM_RE" '
         NF == 4 && $4 ~ /_test_point$/ { n++; if ($2 !~ weak) print $4 }
         END { if (n == 0) print "no-seams" }' <<<"$out" | sort | paste -sd' '
 }
-check "seams: the test build sshd-t's driver carries the hook's four (the control)" \
-    test "$(strong_seams "$REL/build/sshd-t-dxe.so")" = \
-        "_axl_console_device_test_point _axl_ssh_host_key_test_point _axl_tcp_test_point _sshd_test_point"
-check "seams: the RELEASE sshd driver carries no strong test seam" \
-    test "$(strong_seams "$REL/build/sshd-dxe.so")" = ""
-check "seams: the RELEASE sshd launcher carries none either" \
-    test "$(strong_seams "$REL/tools/sshd.so")" = ""
-check "seams: nor the RELEASE sshd-full launcher" \
-    test "$(strong_seams "$REL/tools/sshd-full.so")" = ""
+check_seams() {   # LABEL IMAGE WANT
+    local got
+    got=$(strong_seams "$2")
+    if [[ "$got" == "$3" ]]; then pass "$1"; else fail "$1 -- got '$got', want '$3'"; fi
+}
+check_seams "seams: the test build sshd-t's driver carries the hook's four (the control)" \
+    "$REL/build/sshd-t-dxe.so" \
+    "_axl_console_device_test_point _axl_ssh_host_key_test_point _axl_tcp_test_point _sshd_test_point"
+check_seams "seams: the RELEASE sshd driver carries no strong test seam" "$REL/build/sshd-dxe.so" ""
+check_seams "seams: the RELEASE sshd launcher carries none either" "$REL/tools/sshd.so" ""
+check_seams "seams: nor the RELEASE sshd-full launcher" "$REL/tools/sshd-full.so" ""
 
 for t in sshd grep lspci 9p netload; do
     check "host: the shipped $t.efi is the axl-pack stub" \

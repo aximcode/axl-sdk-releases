@@ -322,7 +322,7 @@ _test_pool_console_watch() {
         --until "$TEST_POOL_NO_SCRIPT" --timeout 86400 > "$TEST_TMPDIR/exec.out" 2>&1 &
 }
 
-# The leased guest back to its clean snapshot, the lease kept (axlpool
+# The leased guest back to its clean snapshot, the lease kept (axlvmpool
 # restore; AXL_POOL_CLI replaces the command line, as for run-qemu.sh).
 # _test_pool_restore_fresh: the leased guest restored for this test's next
 # run, the console streamed from here on.
@@ -494,6 +494,31 @@ test_build_prefix() {
 # staging path wants. Both come from the same answer.
 test_build_dir() {
     printf '%s/%s\n' "$PROJECT_DIR" "$(test_build_prefix "$@")"
+}
+
+# The binutils of the toolchain that BUILT a tree: TREE's TOOL (nm, objdump,
+# readelf, size, ...) under the prefix its first configure recorded
+# (AXL_TC_BINUTILS_PREFIX in its CMakeCache.txt, cmake/AxlToolchain.cmake),
+# the same prefix the CTest gates get as CROSS / --binutils-prefix. Never a
+# distro cross name: `aarch64-linux-gnu-nm` is a package one distro installs
+# and another does not, and its absence once failed four checks on Ubuntu
+# with no word of why. Prints the tool's path; when the tree records no
+# prefix or the tool is not there, says which on stderr and returns 1 -- so
+# a caller can tell "the tool could not run" from "it found nothing".
+test_tree_binutil() {   # TREE TOOL
+    local tree="$1" tool="$2" prefix
+    prefix=$(sed -n '/^AXL_TC_BINUTILS_PREFIX:INTERNAL=/{s///p;q;}' \
+        "$tree/CMakeCache.txt" 2>/dev/null)
+    if [[ -z "$prefix" ]]; then
+        echo "test_tree_binutil: $tree records no AXL_TC_BINUTILS_PREFIX (not configured?)" >&2
+        return 1
+    fi
+    # command -v: a prefix may be a bare one (AXL_X64_BINUTILS_PREFIX=x86_64-elf-)
+    # resolved on PATH as well as a directory.
+    if ! command -v "$prefix$tool"; then
+        echo "test_tree_binutil: $tree's $tool ($prefix$tool) is not there" >&2
+        return 1
+    fi
 }
 
 # The STAGED SDK -- a different question from test_build_dir, with different
@@ -1740,11 +1765,12 @@ _test_boot_bound() {
 
 # Run QEMU in foreground with timeout. Serial output goes to TEST_LOG.
 #
-# If `ts` (moreutils) is available every output line is prefixed with
-# the elapsed seconds since QEMU start, which lets test_count_results
-# compute per-binary wall-clock times and pinpoint the binary that
-# owned any stall. Falls back to untimestamped output if `ts` isn't
-# installed.
+# If `ts` (moreutils; AXL_TS names another, a test's seam) is available
+# every output line is prefixed with the elapsed seconds since QEMU start,
+# which lets test_count_results compute per-binary wall-clock times and
+# pinpoint the binary that owned any stall. Falls back to untimestamped
+# output if `ts` isn't installed -- and the pooled unit budget then FAILS,
+# naming it (lib/unit-ratchet.sh): it times each binary by those stamps.
 test_run_foreground() {
     if _test_pooled; then
         _test_run_pooled "${1:-20}"
@@ -1775,11 +1801,11 @@ test_run_foreground() {
     _tm_begin booted fg
     local _tm_i=$_TM_CUR
     axl_timing_now TEST_FG_LAUNCH_US
-    if command -v ts &>/dev/null; then
+    if command -v "${AXL_TS:-ts}" &>/dev/null; then
         _TM_LOG[_tm_i]="$TEST_LOG"   # stamped: the boot reading comes from it
         _TM_LOGBASE[_tm_i]="$TEST_FG_LAUNCH_US"
         ( timeout "$_cap" "${TEST_QEMU_NAMED[@]}" "${TEST_QEMU_CMD[@]}" 2>&1 \
-            | ts '[%.s]' > "$TEST_LOG" ) &
+            | "${AXL_TS:-ts}" '[%.s]' > "$TEST_LOG" ) &
     else
         ( timeout "$_cap" "${TEST_QEMU_NAMED[@]}" "${TEST_QEMU_CMD[@]}" > "$TEST_LOG" 2>&1 ) &
     fi
@@ -2163,9 +2189,9 @@ _test_pool_stream_start() {   # [bg]: no samplers -- a booted background run has
     # test waits on is often a prompt that has none (test-stderr-row-qemu.sh's
     # last `FS0:\>` row went missing through it). A foreground run's log is
     # read after the run, so its stamps cost nothing.
-    if [[ "${1:-}" != bg ]] && command -v ts &>/dev/null; then
+    if [[ "${1:-}" != bg ]] && command -v "${AXL_TS:-ts}" &>/dev/null; then
         ( tail -c "+$(( ${TEST_POOL_SERIAL_OFFSET:-${AXL_POOL_SERIAL_OFFSET:-0}} + 1 ))" -s 0.05 --pid="$sentinel" -f "$AXL_POOL_SERIAL" \
-            | ts -s '[%.s]' > "$TEST_LOG" ) &
+            | "${AXL_TS:-ts}" -s '[%.s]' > "$TEST_LOG" ) &
     else
         ( tail -c "+$(( ${TEST_POOL_SERIAL_OFFSET:-${AXL_POOL_SERIAL_OFFSET:-0}} + 1 ))" -s 0.05 --pid="$sentinel" -f "$AXL_POOL_SERIAL" \
             > "$TEST_LOG" ) &
@@ -2695,7 +2721,7 @@ test_run_background() {
 # so QEMU never sees EOF between writes (a write-only open would close after
 # each printf and QEMU would stop watching stdin).
 #
-# On a pooled guest the same bytes go to the lease's serial input (axlpool
+# On a pooled guest the same bytes go to the lease's serial input (axlvmpool
 # type: the pool's FIFO on the guest's QEMU stdin -- plain stdio there, no
 # HMP mux, so a Ctrl-A is the guest's, not QEMU's escape; no test types
 # one), and test_run_background hands the console

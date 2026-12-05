@@ -365,7 +365,7 @@ if _test_pooled; then
     sed 's/^/  | /' "$TEST_STAGING/$TEST_NSH"
     test_build_image
     # The UDP echo (10.0.2.2:35555, the host's loopback) is the POOL
-    # SERVICE's, served for its whole life (axlpool serve --udp-echo-port): an
+    # SERVICE's, served for its whole life (axlvmpool serve --udp-echo PORT): an
     # echo this run started could be killed by its cleanup while a concurrent
     # run's AxlTestNet (the other arch, say) still used it.
 else

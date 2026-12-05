@@ -7,10 +7,12 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
-from axltest.load_witness import (Readings, cpu_mcores, span_wait, starved, thread_run_delays,
+from axltest.load_witness import (HostLoadSampler, Readings, contention_factor, cpu_mcores,
+                                  procs_running, span_wait, starved, thread_run_delays,
                                   window_max_ms)
 
 T0 = 1794000000000
@@ -124,3 +126,33 @@ def test_cpu_mcores_with_no_process_to_read_is_no_sample_never_idle() -> None:
 def test_cpu_mcores_refuses_a_window_under_a_second() -> None:
     with pytest.raises(ValueError, match="at least 1 s"):
         cpu_mcores(os.getpid(), 0)
+
+
+# --- the host's contention (scripts/axl-common.sh host_load_sampler /
+# host_contention_factor) -------------------------------------------------------
+
+def test_contention_is_mean_runnable_per_cpu_floored_at_one_and_capped() -> None:
+    assert contention_factor(30, 10, 2) == 1.5
+    assert contention_factor(10, 10, 12) == 1.0          # an idle box reads 1.00
+    assert contention_factor(1000, 10, 4) == 3.0         # the cap, 3x by default
+    assert contention_factor(1000, 10, 4, cap=5) == 5.0
+    assert contention_factor(25, 3, 4) == 2.08           # two decimals, as the bash printed
+
+
+def test_contention_without_samples_is_unmeasured_never_one() -> None:
+    assert contention_factor(0, 0, 4) is None
+
+
+def test_procs_running_reads_the_hosts_runnable_count() -> None:
+    n = procs_running()
+    assert n is not None and n >= 1                      # this test is running
+
+
+def test_the_sampler_samples_until_it_is_stopped() -> None:
+    with HostLoadSampler(interval=0.05) as s:
+        time.sleep(0.4)
+    n = s.samples
+    assert n >= 3 and s.total >= n
+    time.sleep(0.2)
+    assert s.samples == n                                # stopped on leaving
+    assert s.factor() == contention_factor(s.total, s.samples, os.sysconf("SC_NPROCESSORS_ONLN"))

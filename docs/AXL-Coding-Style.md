@@ -130,10 +130,12 @@ pointer it lands mid-block, fails the pool-head signature check, and
 ASSERTs (`[DxeCore] … Pool.c`) on DEBUG firmware — or silently corrupts the
 free list on RELEASE. Conversely, memory the firmware allocated for you
 (`LocateHandleBuffer`, `ProtocolsPerHandle`, `QueryMode`, `GetMemoryMap`,
-`Usb*Descriptor`, …) must be released with `gBS->FreePool`, never
+`Usb*Descriptor`, …) must be released with the firmware's `FreePool`, never
 `axl_free` — the block has no AXL header for `axl_free` to find. Never
 cross the streams: free firmware memory with `FreePool` and AXL memory with
-`axl_free`.
+`axl_free`. Library code reaches `FreePool` as `axl_backend_free`; code on
+the public API (tools, examples, consumers) as `axl_free_pool`, which also
+refuses a live `axl_malloc` block in DEBUG builds.
 
 **Mark every deliberate firmware-pool call.** A raw `AllocatePool` /
 `FreePool` / `AllocatePages` / `FreePages` outside the base layer must

@@ -1,8 +1,9 @@
-"""ssh_channel.py -- the transcript side of lib/ssh-channel-lib.sh, the one
-Python copy: the lines a scripted ssh-peer.py login prints for the fixture
-shell's channels (ssh-server-selftest.c, `channels=1`), and the helpers the
-channel suites grade them with. The message BODIES are axltest.ssh_selftest's
-(chan_open, chan_req, exec_req, chan_data, chan_adjust, u32, sstr).
+"""ssh_channel.py -- the transcript side of lib/ssh-channel-lib.sh (gone
+with its last bash user), the one copy: the lines a scripted ssh-peer.py
+login prints for the fixture shell's channels (ssh-server-selftest.c,
+`channels=1`), and the helpers the channel suites grade them with. The
+message BODIES are axltest.ssh_selftest's (chan_open, chan_req, exec_req,
+chan_data, chan_adjust, u32, sstr).
 
 A scripted login's transcript is compared WHOLE, after its
 `peer: authenticated`, with its exit (channel_transcript). The server's

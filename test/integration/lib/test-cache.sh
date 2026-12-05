@@ -252,7 +252,7 @@ cache_key_text() {
         pool_cli="pool_cli=$cli $cli_sha"
         # The MACHINE of each class the test runs on: its class key -- the
         # firmware, Shell, launcher, QEMU and ROMs the service boots, none of
-        # them in the tree -- as the service would use it NOW (`axlpool
+        # them in the tree -- as the service would use it NOW (`axlvmpool
         # class-keys`, asked once per run after the prep's build: the file
         # AXL_POOL_CLASS_KEYS names, lib/pool-keys.sh). The classes are the test's own
         # header's (guest=, leases=). A firmware installed on the host left

@@ -4,7 +4,7 @@
 # running BEFORE it retries, and before it returns.
 #
 # The shape that needs it: a test that runs a command under its OWN
-# `timeout` (test/integration/lib/pool-cases-lib.sh's run_cases did). GNU
+# `timeout` (the retired lib/pool-cases-lib.sh's run_cases did). GNU
 # timeout puts itself in a new process group, so when the runner's timeout
 # kills the test's group the inner one is not in it: it and its command run
 # on, reparented to run-one.sh (the subreaper). Before this, run-one.sh
@@ -109,36 +109,6 @@ run_one_fake "$WORK/fake-exiting.sh" > /dev/null 2>&1
 check "a child exiting just after its test returns: no leftover line" \
     "$(grep -ac '^run-one: attempt' "$WORK/logs/fake-exiting.sh.log")" "0"
 check "...and it was let finish, not signalled" "$(cat "$WORK/exiting.done" 2>/dev/null)" "finished"
-
-echo "=== lib/pool-cases-lib.sh: a cases script killed mid-run ==="
-# The pool tests run their cases under the lib's own bound. Killed by an
-# outer `timeout` -- no runner, so nothing reaps for it -- the cases script
-# must die with the test, and the lines it printed before the kill must be
-# in the test's output: they name the case it was stuck in. Before, the
-# bound was a `timeout` in its own group (it ran on) and the output was
-# captured whole, so a killed attempt showed only its header.
-cat > "$WORK/fake-cases.py" <<EOF
-import os, sys, time
-open("$WORK/pid.cases", "w").write(str(os.getpid()))
-print("  PASS: the first case")
-print("  PASS: the second case")
-time.sleep(300)
-EOF
-cat > "$WORK/fake-pool-test.sh" <<EOF
-#!/bin/bash
-source "$SCRIPT_DIR/lib/pool-cases-lib.sh"
-WORK="$WORK/cases-work"; mkdir -p "\$WORK"
-echo "=== fake cases ==="
-run_cases python3 "$WORK/fake-cases.py"
-pool_cases_result fake
-EOF
-chmod +x "$WORK/fake-pool-test.sh"
-timeout 3 bash "$WORK/fake-pool-test.sh" > "$WORK/fake-pool.out" 2>&1
-check "the test's output keeps the lines printed before the kill" \
-    "$(cat "$WORK/fake-pool.out")" "=== fake cases ===
-  PASS: the first case
-  PASS: the second case"
-check "the cases script died with the test" "$(alive "$WORK/pid.cases")" "gone"
 
 echo "run-one leftovers: $PASS passed, $FAIL failed"
 (( FAIL == 0 && PASS > 0 ))

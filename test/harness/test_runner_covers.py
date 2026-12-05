@@ -9,6 +9,7 @@ what it refuses.
 """
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -46,12 +47,36 @@ def run(capsys: pytest.CaptureFixture[str], argv: list[str],
     return rc, got.out, got.err
 
 
-def test_its_answer_is_the_previews_for_those_paths() -> None:
+def snapshot_store(dest: Path) -> Path:
+    """A copy of the observed-record STORE at @dest, to hold it still.
+
+    The store is live: every green test (re)writes its record as it ends, so
+    under a concurrent run (verify.sh) a node with no record at one preview
+    has one at the next -- and the two previews of one test then judged two
+    different stores (a test_ssh_policy.py bundle in one answer and not the
+    other). A writer's temporary (a dot file) is left out, and a record that
+    vanishes mid-copy is absent from the copy: each file is whole, as the
+    writer's rename makes it."""
+    dest.mkdir()
+    for p in sorted(STORE.rglob("*")) if STORE.is_dir() else []:
+        if p.name.startswith(".") or not p.is_file():
+            continue
+        q = dest / p.relative_to(STORE)
+        q.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copyfile(p, q)
+        except FileNotFoundError:
+            continue
+    return dest
+
+
+def test_its_answer_is_the_previews_for_those_paths(tmp_path: Path) -> None:
     configured()
+    store = snapshot_store(tmp_path / "store")
     paths = ({"tools/grep.c"}, set[str](), set[str]())
     with patch.object(affected, "changed_paths", return_value=paths):
-        by_git = affected.preview(REPO, TREE, "X64", "HEAD", STORE, fmt="ctest")
-    given = affected.preview(REPO, TREE, "X64", "HEAD", STORE, fmt="ctest", change=paths)
+        by_git = affected.preview(REPO, TREE, "X64", "HEAD", store, fmt="ctest")
+    given = affected.preview(REPO, TREE, "X64", "HEAD", store, fmt="ctest", change=paths)
     assert given == by_git
     # ...and the control: it is no empty agreement -- grep's case (or, when
     # every node of the file is selected, its bundle) is in it.

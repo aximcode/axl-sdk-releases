@@ -15,9 +15,11 @@ from typing import cast
 import pytest
 
 from axltest.ssh_idle import (INACTIVE, SILENT, SILENT_FOR, UNUSED_FOR, SlotHolders,
-                              above_within, accepted_port, drop_ms, idle_count, info_line_count,
-                              run_stamped, ts_gap, within)
-from axltest.ssh_selftest import SelftestServer
+                              above_within, accepted_port, answered, chan_probes_around_pause,
+                              chans_open_at_line, drop_ms, idle_count, info_line_count, line_of,
+                              norm, pause_ms, paused_transcript, probes_between, run_stamped,
+                              server_secs, stream_sends, ts_gap, wait_probe_quiet, within)
+from axltest.ssh_selftest import GuestLog, SelftestServer
 
 INFO_UNUSED = "10:00:01.250 [INFO]  ssh: terminating inactive connection from user root 10.0.2.2 port 40001"
 DEBUG_UNUSED = ("10:00:02.5 [DEBUG] ssh:log_audit:2571: terminating inactive connection from "
@@ -256,3 +258,171 @@ def test_slot_holders_kill_a_holder_that_ignores_sigterm(tmp_path: Path) -> None
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(p.pid, signal.SIGKILL)
+
+
+# --- the hostile-idle readers --------------------------------------------------------
+
+def _dbg(text: str, at: str = "10:00:00.000100") -> str:
+    return f"{at} [DEBUG] ssh:f_x:12: {text}"
+
+
+PROBE_G = _dbg("idle: keepalive probe 1, as a global request")
+PROBE_C = _dbg("idle: keepalive probe 2, as a channel request")
+PAUSE = _dbg("tx: pausing input, 140000 bytes queued")
+
+
+def test_stream_sends_counts_the_stream_sized_sends_and_their_bytes() -> None:
+    lines = [_dbg("tx: 3 frames, 8192 bytes"), _dbg("tx: 1 frames, 8191 bytes"),
+             _dbg("tx: 9 frames, 65536 bytes"), "noise"]
+    assert stream_sends(lines) == (2, 8192 + 65536)
+    assert stream_sends([]) == (0, 0)
+
+
+@pytest.mark.parametrize("line", [
+    _dbg("tx: 3 frames, 8192 bytes") + " extra",                      # a longer line
+    _dbg("tx: 3 frames, 8192 bytes").replace("[DEBUG]", "[INFO] "),   # another level
+    _dbg("tx: 3 frames, 8192bytes"),                                  # reshaped
+    "x" + _dbg("tx: 3 frames, 8192 bytes"),                           # anything before
+])
+def test_stream_sends_counts_no_reshaped_line(line: str) -> None:
+    assert stream_sends([line]) == (0, 0)
+
+
+def test_probes_between_counts_strictly_inside_the_first_span() -> None:
+    a, b = _dbg("rekey: begin"), _dbg("rekey: end")
+    lines = [PROBE_G, a, PROBE_G, PROBE_C, PROBE_G + " x", b, PROBE_C, a, PROBE_G, b]
+    assert probes_between(lines, r".* rekey: begin", r".* rekey: end") == 2
+    # No end: to the last line. No start: none.
+    assert probes_between([a, PROBE_G, PROBE_C], r".* rekey: begin", r".* rekey: end") == 2
+    assert probes_between([PROBE_G, b], r".* rekey: begin", r".* rekey: end") == 0
+
+
+def test_chan_probes_around_pause_splits_at_the_first_pause_line() -> None:
+    lines = [PROBE_C, PROBE_G, PROBE_C, PAUSE, PROBE_C, PAUSE, PROBE_C + " x"]
+    assert chan_probes_around_pause(lines) == (2, 1)
+    assert chan_probes_around_pause([PROBE_C, PAUSE]) == (1, 0)
+
+
+def test_chan_probes_around_pause_is_none_without_a_pause_line() -> None:
+    # "No after to count", never 0 after.
+    assert chan_probes_around_pause([PROBE_C, PAUSE + " x"]) is None
+
+
+def test_chans_open_at_line_counts_from_the_logs_start_to_the_line() -> None:
+    o, c = _dbg("chan 0: open"), _dbg("chan 0: closed")
+    at = r"idle: dropping, nothing heard for [0-9]+ ms"
+    drop = _dbg("idle: dropping, nothing heard for 7000 ms")
+    lines = [o, o, c, o, drop, c, c, drop]
+    # Opens before the mark count; only a line AFTER the mark is the one.
+    assert chans_open_at_line(lines, 0, at) == 2
+    assert chans_open_at_line(lines, 5, at) == 0
+    assert chans_open_at_line([o, _dbg("chan 0: open x"), drop], 0, at) == 1
+    assert chans_open_at_line([o, drop], 2, at) is None
+
+
+# A 300 ms input pause whose stamps run BACKWARDS, as one did on Ubuntu 26.04:
+# a stamp's seconds are the RTC's and its fraction a monotonic counter's, so
+# within one RTC second the fraction can wrap below an earlier line's
+# (axl-log.c). Read off the stamps, this pause was 86,399,700 ms -- a day.
+PAUSE_BACKWARDS = [_dbg("tx: pausing input, 131100 bytes queued", "12:00:00.900000"),
+                   _dbg("tx: resuming input, peak 131100 bytes queued", "12:00:00.600000"),
+                   _dbg("tx: input was paused for 300 ms", "12:00:00.600040")]
+PAUSE_AT, RESUME_AT = r".* tx: pausing input, [0-9]+ bytes queued", r".* tx: resum.*"
+
+
+def test_pause_ms_is_the_servers_own_monotonic_measure_not_its_stamps() -> None:
+    assert pause_ms(PAUSE_BACKWARDS) == 300
+    assert pause_ms(PAUSE_BACKWARDS[:2]) is None
+    # One pause, one measure: a second line is not chosen between.
+    assert pause_ms([*PAUSE_BACKWARDS, PAUSE_BACKWARDS[2]]) is None
+    assert pause_ms([_dbg("tx: input was paused for 300 ms trailing")]) is None
+
+
+def test_server_secs_reads_whole_seconds_and_refuses_a_sub_second_span() -> None:
+    # The fraction is never read, so a span inside one RTC second is refused
+    # -- never a day, never a guess.
+    assert server_secs(PAUSE_BACKWARDS, PAUSE_AT, RESUME_AT) is None
+    lines = [_dbg("tx: pausing input, 9 bytes queued", "23:59:58.900000"),
+             _dbg("tx: resumes", "23:59:59.100000"), _dbg("tx: resumes", "00:00:09.0")]
+    assert server_secs(lines, PAUSE_AT, RESUME_AT) == 1
+    # A stamp whose fraction was 0 has none (axl-log.c), and still reads.
+    assert server_secs([_dbg("tx: pausing input, 9 bytes queued", "10:00:00"),
+                        _dbg("tx: resumes", "10:00:03.5")], PAUSE_AT, RESUME_AT) == 3
+    # A span across midnight wraps once.
+    assert server_secs([lines[0], lines[2]], PAUSE_AT, RESUME_AT) == 11
+    assert server_secs(lines[:1], PAUSE_AT, RESUME_AT) is None
+    assert server_secs(lines[1:], PAUSE_AT, RESUME_AT) is None
+
+
+def test_line_of_is_the_first_whole_match_counted_from_one() -> None:
+    assert line_of(["a", "bb", "b", "b"], "b") == 3
+    assert line_of(["bb"], "b") is None
+
+
+def test_wait_probe_quiet_needs_its_whole_quiet_stretch(tmp_path: Path) -> None:
+    serial = tmp_path / "serial.log"
+    serial.write_text("")
+    log = GuestLog(serial)
+
+    last_write = [0.0]
+
+    def probe_for(secs: float) -> None:
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            # Stamped BEFORE the write, so it never postdates the line
+            # wait_probe_quiet sees.
+            last_write[0] = time.monotonic()
+            with serial.open("a") as f:
+                f.write(PROBE_G + "\n")
+            time.sleep(0.1)
+    t = threading.Thread(target=probe_for, args=(1.0,), daemon=True)
+    t.start()
+    assert wait_probe_quiet(log, 0.6, 5)
+    done = time.monotonic()
+    t.join()
+    # Quiet only once the probes stopped, and for the whole stretch after
+    # the LAST one -- not after the 1.0 s the thread was asked for: under
+    # load its last write lands up to a sleep's overshoot before that.
+    assert last_write[0] > 0.0
+    assert done - last_write[0] >= 0.6
+    t = threading.Thread(target=probe_for, args=(3.0,), daemon=True)
+    t.start()
+    assert not wait_probe_quiet(log, 0.6, 1.5)
+    t.join()
+
+
+PAUSED = ["peer: authenticated", "peer: sent 90 seq=2",
+          "peer: got 91 sender=3 window=0 maxpkt=32768", "peer: sent 98 seq=3",
+          "peer: chattered 4", "peer: writing 8000 x 90 seqs=8..8007", "peer: wrote 8000 x 90",
+          "peer: shut down writing"]
+
+
+def test_paused_transcript_takes_either_ending_of_the_flood_whole() -> None:
+    assert paused_transcript("\n".join(PAUSED) + "\n")
+    cut = [*PAUSED[:6], "peer: flood cut short", PAUSED[7]]
+    assert paused_transcript("\n".join(cut) + "\n")
+
+
+@pytest.mark.parametrize("lines", [
+    [*PAUSED[:5], "peer: writing 8000 x 90 seqs=7..8006", *PAUSED[6:]],   # seqs off by one
+    PAUSED[:-1],                                                         # no half-close
+    [*PAUSED, "peer: closed"],                                           # anything more
+    [ln for ln in PAUSED if not ln.startswith("peer: chattered")],       # no chatter count
+    [*PAUSED[:2], "peer: got 91 sender=3 window=9 maxpkt=32768", *PAUSED[3:]],
+])
+def test_paused_transcript_refuses_any_other(lines: list[str]) -> None:
+    assert not paused_transcript("\n".join(lines) + "\n")
+
+
+def test_norm_drops_probe_answers_and_server_rekeys_and_every_seq() -> None:
+    text = ("peer: authenticated\npeer: sent 90 seq=2\npeer: answered keepalive 98\n"
+            "peer: rekeyed, started by the server\npeer: sent 97 seq=9\n"
+            "peer: answered keepalive 80 x\npeer: sent 97 seq=x\n")
+    assert norm(text) == ["peer: authenticated", "peer: sent 90", "peer: sent 97",
+                          "peer: answered keepalive 80 x", "peer: sent 97 seq=x"]
+    assert answered(text) == 1
+
+
+def test_paused_transcript_refuses_a_second_chatter_count() -> None:
+    lines = [*PAUSED[:5], "peer: chattered 4", *PAUSED[5:]]
+    assert not paused_transcript("\n".join(lines) + "\n")

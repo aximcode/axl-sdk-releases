@@ -1874,14 +1874,15 @@ axl_json_decode_string(
  * `axl_json_get_number_str()`, which P4 adds. */
 #define AXL_JSON_EXTENDED  ((AxlJsonFlags)1 << 20)
 
-/* Bits 24-28 are RESERVED for XML (AXL_XML_SKIP_BLANKS,
+/* Bits 24-30 are RESERVED for XML (AXL_XML_SKIP_BLANKS,
  * AXL_XML_REPORT_MARKUP, AXL_XML_REFORMAT_LATIN1_OUT,
- * AXL_XML_REFORMAT_KEEP_BLANKS and AXL_XML_REFORMAT_DROP_MARKUP in
- * axl-xml.h). The two modules share one flag layout so a flag reaching the
- * wrong writer is either correct or refused; a JSON flag placed here would
- * give an XML-only bit a JSON meaning. The XML unit test asserts no JSON
- * flag overlaps them. AXL_XML_UTF8_STRICT shares bits 10-11 on purpose: it
- * IS AXL_JSON_UTF8_STRICT's value, with the same read-side meaning, so a
+ * AXL_XML_REFORMAT_KEEP_BLANKS, AXL_XML_REFORMAT_DROP_MARKUP,
+ * AXL_XML_REFORMAT_ASCII_OUT and AXL_XML_REFORMAT_RECOVER in axl-xml.h).
+ * The two modules share one flag layout so a flag reaching the wrong
+ * writer is either correct or refused; a JSON flag placed here would give
+ * an XML-only bit a JSON meaning. The XML unit test asserts no JSON flag
+ * overlaps them. AXL_XML_UTF8_STRICT shares bits 10-11 on purpose: it IS
+ * AXL_JSON_UTF8_STRICT's value, with the same read-side meaning, so a
  * change to that field's values changes XML's flag too. */
 
 /**

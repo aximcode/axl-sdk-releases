@@ -207,13 +207,21 @@ CONC_WIDTH=4
 conc_total=0
 conc_ok=0
 for _round in $(seq 1 $CONC_ROUNDS); do
-    conc_codes=$(for _i in $(seq 1 $CONC_WIDTH); do
-        # -w always emits exactly one line (000 on connect/handshake
-        # failure), so no `|| echo` fallback -- that double-counts a
-        # failing request and inflates the total.
-        ( test_curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}\n' \
-              "${BASE_URL}/plain" || true ) &
-    done; wait)
+    # Wait on THESE pids, never a bare `wait`: under bash 5.3 a bare `wait`
+    # inside $(...) also waits on the parent's jobs (the background QEMU),
+    # which it cannot reap -- it loops printing "pid N is not a child of
+    # this shell" on a pegged CPU until the test's time limit.
+    conc_codes=$(
+        _pids=()
+        for _i in $(seq 1 $CONC_WIDTH); do
+            # -w always emits exactly one line (000 on connect/handshake
+            # failure), so no `|| echo` fallback -- that double-counts a
+            # failing request and inflates the total.
+            ( test_curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}\n' \
+                  "${BASE_URL}/plain" || true ) &
+            _pids+=($!)
+        done
+        wait "${_pids[@]}")
     while IFS= read -r _code; do
         conc_total=$((conc_total + 1))
         [[ "$_code" == "200" ]] && conc_ok=$((conc_ok + 1))

@@ -15,9 +15,11 @@
 #include <axl/axl-console.h>   /* axl_console_readline (interactive stdin fallback) */
 #include <axl/axl-fs.h>
 #include <axl/axl-debug.h>   /* AXL_DEBUG_ASSERT (axl_setvbuf buf==NULL guard) */
-#include "axl-console-decode.h"   /* raw bytes bound for the console */
 #include "axl-console-transcode.h"   /* UTF-8 text bound for the console */
 #include "axl-stream-internal.h"
+/* The raw pair's hook, referenced WEAKLY from here alone. */
+#define AXL_STREAM_RAW_INIT_WEAK
+#include "axl-stream-console.h"
 #include "axl-stream-eof.h"
 #include <axl/axl-format.h>
 #include <axl/axl-log.h>
@@ -232,8 +234,8 @@ console_transcode_alloc(
     return true;
 }
 
-static axl_ssize_t
-console_write_via(
+axl_ssize_t
+_axl_console_write_via(
     AxlConsoleTextState  *state,
     bool                  keep_cr,
     const void           *data,
@@ -331,8 +333,9 @@ stdout_interactive_for(AxlFileHandle h)
 
 /* What axl_stdout's or axl_stderr's text carries from one write to the next
    (axl-console-transcode.h), and whose stream it was carried for: the Shell
-   handle and the launcher dispatch lending it, as RawConsoleSink keys its
-   decoder -- a resident driver's launchers all hand it the same console
+   handle and the launcher dispatch lending it, as RawConsoleSink
+   (axl-stream-raw.c) keys its decoder -- a resident driver's launchers all
+   hand it the same console
    file, so the handle alone would let one launcher's held bytes or pending
    '\r' reach the next. */
 typedef struct {
@@ -385,7 +388,8 @@ console_write(void *ctx, const void *data, size_t count)
     if (h != NULL && !stdout_interactive_for(h)) {
         return console_write_shell_ucs2(st, h, data, count);
     }
-    return console_write_via(st, false, data, count, axl_backend_console_write);
+    return _axl_console_write_via(st, false, data, count,
+                                  axl_backend_console_write);
 }
 
 /* stderr text sink — identical transcode to console_write but emits to
@@ -402,8 +406,9 @@ console_write_err(void *ctx, const void *data, size_t count)
     /* A `2>` file keeps a pending '\r' as stdout's `>` route does; the
        screen (or no handle: a driver between launchers) does not. */
     bool          to_file = h != NULL && !axl_backend_shell_handle_is_console(h, true);
-    return console_write_via(text_sink_state(&mStderrText, h, owner), to_file,
-                             data, count, axl_backend_console_write_err);
+    return _axl_console_write_via(text_sink_state(&mStderrText, h, owner),
+                                  to_file, data, count,
+                                  axl_backend_console_write_err);
 }
 
 static AxlStream mStdout = {
@@ -563,170 +568,10 @@ static AxlStream mStdin = {
     .name   = "stdin",
 };
 
-/* Raw bytes straight to Shell handle @p h, as they are. -1 when there is
-   no handle -- there's no sensible fallback for binary bytes. */
-static axl_ssize_t
-console_write_raw_to(
-    AxlFileHandle  h,
-    const void    *data,
-    size_t         count
-    )
-{
-    if (data == NULL || count == 0) {
-        return 0;
-    }
-    if (h == NULL) {
-        return -1;
-    }
-    size_t n = count;
-    if (axl_backend_file_write(h, &n, data) != AXL_OK) {
-        return -1;
-    }
-    return (axl_ssize_t)n;
-}
-
-/* One raw sink's console decoder, and whose stream it decodes: the handle
-   and the launcher dispatch lending it (0 for this image's own). Either
-   changing starts a fresh decoder -- a resident driver's launchers all hand
-   it the same Shell console file, so the handle alone would let one
-   launcher's mode and held bytes reach the next. */
-typedef struct {
-    AxlFileHandle        h;
-    uint64_t             owner;
-    AxlConsoleDecoder    d;
-    AxlConsoleTextState  text;   ///< the decoded text's own carry
-} RawConsoleSink;
-
-static RawConsoleSink mRawOutConsole;
-static RawConsoleSink mRawErrConsole;
-
-/* Raw bytes whose Shell handle IS the console file: shown as text. That
-   file prints its buffer as a NUL-terminated UCS-2 string whatever size it
-   is given (FileInterfaceStdOutWrite / FileInterfaceStdErrWrite), so handed
-   the bytes it reads on past their end. The writer may hand them over in
-   any pieces, so the sink's decoder carries the encoding (from the first
-   bytes: UTF-16LE with its mark, as the Shell's pipes and files are, else
-   UTF-8) and any partial character from one write to the next
-   (axl-console-decode.h); the text goes through the text path, which ends
-   it with a NUL. */
-static axl_ssize_t
-console_write_raw_as_text(
-    RawConsoleSink  *sink,
-    AxlFileHandle    h,
-    uint64_t         owner,
-    const void      *data,
-    size_t           count,
-    void           (*emit)(const unsigned short *)
-    )
-{
-    char   stack_text[256];
-    char  *text = stack_text;
-    if (data == NULL || count == 0) {
-        return 0;
-    }
-    if (sink->h != h || sink->owner != owner) {
-        sink->h     = h;
-        sink->owner = owner;
-        axl_console_decoder_reset(&sink->d);
-        sink->text = (AxlConsoleTextState){ 0 };
-    }
-    if (count > SIZE_MAX / 3u - 3u) {
-        return -1;
-    }
-    size_t cap = AXL_CONSOLE_DECODE_BOUND(count);
-    if (cap > sizeof(stack_text)) {
-        text = axl_malloc(cap);
-        if (text == NULL) {
-            return -1;
-        }
-    }
-    size_t      len = axl_console_decode(&sink->d, data, count, text);
-    axl_ssize_t n   = (len == 0) ? 0
-                                 : console_write_via(&sink->text, false, text,
-                                                     len, emit);
-    if (text != stack_text) {
-        axl_free(text);
-    }
-    return (n < 0) ? -1 : (axl_ssize_t)count;
-}
-
-/**
- * Raw-bytes write to the shell's StdOut handle, bypassing the
- * UTF-8→UCS-2 console_write conversion. For binary output (a tool
- * dumping a RAM-disk image, captured SPD blob, etc.) where the
- * caller wants bytes to traverse a pipe intact. The handle is fetched
- * ONCE per write: it decides the route and is the one written to.
- *
- * Returns -1 if the shell-params protocol isn't published — there's
- * no sensible fallback for binary bytes (the firmware console
- * would mangle them via CHAR16 conversion, which is exactly what
- * this path exists to avoid).
- */
-static axl_ssize_t
-console_write_raw(void *ctx, const void *data, size_t count)
-{
-    (void)ctx;
-    uint64_t      owner;
-    AxlFileHandle h = axl_backend_shell_stdout_owned(&owner);
-    if (axl_backend_shell_handle_is_console(h, false)) {
-        return console_write_raw_as_text(&mRawOutConsole, h, owner, data, count,
-                                         axl_backend_console_write);
-    }
-    return console_write_raw_to(h, data, count);
-}
-
-static AxlStream mStdoutRaw = {
-    .ctx    = NULL,
-    .read   = NULL,
-    .write  = console_write_raw,
-    .pread  = NULL,
-    .pwrite = NULL,
-    .close  = NULL,
-    .name   = "stdout-raw",
-};
-
-/* stderr binary sink — identical to console_write_raw but over the shell
-   StdErr handle so `2>` captures the raw bytes (see axl_backend_shell_stderr,
-   which gains a driver-bridge fallback so this also works out of a resident
-   driver, not just a launched app). */
-static axl_ssize_t
-console_write_err_raw(void *ctx, const void *data, size_t count)
-{
-    (void)ctx;
-    /* As console_write_raw: to the console, the stderr text path (the
-       console splitter, as axl_stderr writes). */
-    uint64_t      owner;
-    AxlFileHandle h = axl_backend_shell_stderr_owned(&owner);
-    if (axl_backend_shell_handle_is_console(h, true)) {
-        return console_write_raw_as_text(&mRawErrConsole, h, owner, data, count,
-                                         axl_backend_console_write_err);
-    }
-    return console_write_raw_to(h, data, count);
-}
-
-static AxlStream mStderrRaw = {
-    .ctx    = NULL,
-    .read   = NULL,
-    .write  = console_write_err_raw,
-    .pread  = NULL,
-    .pwrite = NULL,
-    .close  = NULL,
-    .name   = "stderr-raw",
-};
-
 AxlStream *axl_stdout     = NULL;
 AxlStream *axl_stderr     = NULL;
 AxlStream *axl_stdin      = NULL;
-AxlStream *axl_stdout_raw = NULL;
-AxlStream *axl_stderr_raw = NULL;
-
-/* Defined down with the buffering machinery it drains through, but needed
-   here: axl_stream_init and axl_fclose must agree on what "ground state"
-   means, and two hand-written copies of that list would drift. */
-static void
-stream_reset_to_ground(
-    AxlStream *s
-    );
+/* axl_stdout_raw / axl_stderr_raw are axl-stream-raw.c's (axl-stream-console.h). */
 
 void
 axl_stream_init(void)
@@ -744,11 +589,9 @@ axl_stream_init(void)
        exactly as axl_fclose on a static does. What it does discard is
        configuration, which is what "initialize the standard streams" asks
        for. */
-    stream_reset_to_ground(&mStdout);
-    stream_reset_to_ground(&mStderr);
-    stream_reset_to_ground(&mStdin);
-    stream_reset_to_ground(&mStdoutRaw);
-    stream_reset_to_ground(&mStderrRaw);
+    _axl_stream_reset_to_ground(&mStdout);
+    _axl_stream_reset_to_ground(&mStderr);
+    _axl_stream_reset_to_ground(&mStdin);
     mStdoutText = (TextConsoleSink){ 0 };
     mStderrText = (TextConsoleSink){ 0 };
 
@@ -758,8 +601,13 @@ axl_stream_init(void)
     axl_stdout     = &mStdout;
     axl_stderr     = &mStderr;
     axl_stdin      = &mStdin;
-    axl_stdout_raw = &mStdoutRaw;
-    axl_stderr_raw = &mStderrRaw;
+
+    /* The raw pair, when this image links it (axl-stream-console.h): weak,
+       so an image that never names axl_stdout_raw / axl_stderr_raw carries
+       neither them nor the console decoder. */
+    if (_axl_stream_raw_init != NULL) {
+        _axl_stream_raw_init();
+    }
 }
 
 bool
@@ -1517,8 +1365,8 @@ axl_fwrite(const void *buf, size_t size, size_t count, AxlStream *s)
    needs to observe one flushes explicitly first, see the axl_fclose docs),
    and the sticky `err` it sets is cleared below along with everything else,
    which is right: the stream really is back at its ground state. */
-static void
-stream_reset_to_ground(
+void
+_axl_stream_reset_to_ground(
     AxlStream *s
     )
 {
@@ -1544,7 +1392,7 @@ axl_fclose(AxlStream *s)
     if (s == NULL) {
         return;
     }
-    stream_reset_to_ground(s);
+    _axl_stream_reset_to_ground(s);
 
     if (!s->on_heap) {
         /* One of the five console statics (axl_stdout et al.). They live in

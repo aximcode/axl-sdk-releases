@@ -1,5 +1,5 @@
 """axltest.ssh_channel and the message-body builders in axltest.ssh_selftest:
-the one Python copy of lib/ssh-channel-lib.sh's transcript lines and
+the one copy of the (deleted) lib/ssh-channel-lib.sh's transcript lines and
 helpers, which every channel suite's exact transcripts are built from -- a
 wrong one makes every expectation built on it wrong in the same way."""
 from __future__ import annotations

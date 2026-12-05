@@ -1054,6 +1054,248 @@ test_tpl_refusal_pages(void)
 }
 
 // ---------------------------------------------------------------------------
+// Firmware-pool memory: axl_free_pool, axl_ucs2_pool_to_utf8
+// ---------------------------------------------------------------------------
+
+/* A firmware-pool buffer this large is served straight from pages (EDK2's
+   CoreAllocatePoolI: over the largest pool bucket) and its pages go straight
+   back on FreePool, so whether it was freed is observable: its first page
+   can be claimed with axl_alloc_pages_at only once it has been. */
+#define FW_POOL_BYTES  (64u * 1024u)
+
+/* Allocate @a n bytes from the firmware pool, as a vendor protocol would
+   for a buffer it hands to its caller. */
+static
+void *
+fw_pool_alloc(
+    size_t  n
+    )
+{
+    void *p = NULL;
+
+    if (EFI_ERROR(gBS->AllocatePool(EfiBootServicesData, n, &p))) {
+        return NULL;
+    }
+    return p;
+}
+
+/* The page a page-served pool buffer starts in. */
+static
+uint64_t
+fw_pool_page(
+    const void  *p
+    )
+{
+    return (uint64_t)(uintptr_t)p & ~(uint64_t)0xFFFu;
+}
+
+/* Whether the firmware still owns the page at @a page: if it does not, the
+   page is claimed and released again. */
+static
+bool
+fw_page_in_use(
+    uint64_t  page
+    )
+{
+    if (axl_alloc_pages_at(page, 1) == AXL_OK) {
+        axl_free_pages(page, 1);
+        return false;
+    }
+    return true;
+}
+
+static void
+test_free_pool(void)
+{
+    AxlMemStats  before;
+    AxlMemStats  after;
+    void        *p;
+    uint64_t     page;
+
+    /* NULL returns before anything else: even above TPL_NOTIFY it is not
+       a refused call, so the next legal call has no refusal to report. */
+    {
+        unsigned  prev;
+        void     *legal;
+        size_t    hits;
+
+        test_log_quiet_begin("mem");
+        prev = axl_tpl_raise(AXL_TPL_HIGH_LEVEL);
+        axl_free_pool(NULL);
+        axl_tpl_restore(prev);
+        legal = axl_malloc(8);            /* would report a pending refusal */
+        axl_free(legal);
+        hits = test_log_quiet_hits;
+        test_log_quiet_abort();
+        test_check(hits == 0, "free_pool(NULL): a no-op, even above TPL_NOTIFY");
+    }
+
+    p = fw_pool_alloc(FW_POOL_BYTES);
+    test_check(p != NULL, "free_pool: the firmware allocates a pool buffer");
+    if (p == NULL) {
+        test_skip_n(3, "free_pool: no firmware buffer");
+        return;
+    }
+    page = fw_pool_page(p);
+    test_check(fw_page_in_use(page),
+               "free_pool: the pool buffer holds its page before the free");
+
+    axl_mem_get_stats(&before);
+    axl_free_pool(p);
+    axl_mem_get_stats(&after);
+    test_check(!fw_page_in_use(page),
+               "free_pool: the free returns the buffer to the firmware");
+    test_check(after.count == before.count && after.bytes == before.bytes
+               && after.total_count == before.total_count,
+               "free_pool: the buffer is never counted by AxlMem");
+}
+
+/* Above TPL_NOTIFY the firmware pool may not be called: the free is
+   refused, the buffer stays allocated, and the refusal is reported like
+   axl_free's. */
+static void
+test_free_pool_tpl_refusal(void)
+{
+    void      *p;
+    uint64_t   page;
+    unsigned   prev;
+    size_t     hits;
+    bool       held;
+    char       got[sizeof(test_log_quiet_first_msg)];
+
+    p = fw_pool_alloc(FW_POOL_BYTES);
+    if (p == NULL) {
+        test_skip_n(3, "free_pool tpl: no firmware buffer");
+        return;
+    }
+    page = fw_pool_page(p);
+
+    test_log_quiet_begin("mem");
+    prev = axl_tpl_raise(AXL_TPL_HIGH_LEVEL);
+    axl_free_pool(p);                     /* refused: the buffer stays */
+    axl_tpl_restore(prev);
+    held = fw_page_in_use(page);
+    axl_mem_dump_leaks();                 /* reports the pending refusal */
+    hits = test_log_quiet_hits;
+    axl_strlcpy(got, test_log_quiet_first_msg, sizeof(got));
+    test_log_quiet_abort();
+
+    test_check(held, "free_pool tpl: a refused free leaves the buffer allocated");
+    if (axl_strcmp(got, "refused 1 call(s) above TPL_NOTIFY; first: "
+                        "axl_free_pool") != 0) {
+        axl_printf("      got:  %s\n", got);
+    }
+    test_check(hits >= 1
+               && axl_strcmp(got, "refused 1 call(s) above TPL_NOTIFY; "
+                                  "first: axl_free_pool") == 0,
+               "free_pool tpl: the refusal is reported, exactly");
+
+    axl_free_pool(p);
+    test_check(!fw_page_in_use(page),
+               "free_pool tpl: a legal free then releases it");
+}
+
+/* An AxlMem block handed to axl_free_pool would give the firmware an
+   address it never allocated. DEBUG builds recognise a live block and
+   refuse it, so it can still be freed the right way. */
+static void
+test_free_pool_rejects_axl_block(void)
+{
+#ifdef AXL_MEM_DEBUG
+    AxlMemStats  before;
+    AxlMemStats  after;
+    char        *q;
+    int          line;
+    size_t       hits;
+    char         got[sizeof(test_log_quiet_first_msg)];
+    char         want[sizeof(test_log_quiet_first_msg)];
+
+    q = axl_malloc(32);
+    line = __LINE__ - 1;
+    if (q == NULL) {
+        test_skip_n(3, "free_pool misuse: no block");
+        return;
+    }
+    axl_strlcpy(q, "still mine", 32);
+    axl_mem_get_stats(&before);
+
+    test_log_quiet_begin("mem");
+    axl_free_pool(q);
+    hits = test_log_quiet_hits;
+    axl_strlcpy(got, test_log_quiet_first_msg, sizeof(got));
+    test_log_quiet_abort();
+    axl_mem_get_stats(&after);
+
+    axl_snprintf(want, sizeof(want),
+                 "axl_free_pool: %p is an AxlMem block from %s:%d; "
+                 "free it with axl_free", (void *)q, __FILE__, line);
+    if (axl_strcmp(got, want) != 0) {
+        axl_printf("      got:  %s\n      want: %s\n", got, want);
+    }
+    test_check(hits == 1 && axl_strcmp(got, want) == 0,
+               "free_pool misuse: an AxlMem block is refused and named, exactly");
+    test_check(after.count == before.count
+               && axl_strcmp(q, "still mine") == 0,
+               "free_pool misuse: the block stays live and intact");
+    axl_free(q);
+    axl_mem_get_stats(&after);
+    test_check(after.count == before.count - 1,
+               "free_pool misuse: the block then frees with axl_free");
+#else
+    test_skip_n(3, "free_pool misuse: DEBUG-only detection");
+#endif
+}
+
+static void
+test_ucs2_pool_to_utf8(void)
+{
+    /* "h<e-acute>llo <euro>": one, two and three UTF-8 bytes per char. */
+    static const unsigned short src[] = {
+        'h', 0x00E9, 'l', 'l', 'o', ' ', 0x20AC, 0
+    };
+    unsigned short *s;
+    uint64_t        page;
+    char           *out;
+
+    test_check(axl_ucs2_pool_to_utf8(NULL) == NULL,
+               "ucs2_pool_to_utf8(NULL): NULL");
+
+    s = (unsigned short *)fw_pool_alloc(FW_POOL_BYTES);
+    if (s == NULL) {
+        test_skip_n(4, "ucs2_pool_to_utf8: no firmware buffer");
+        return;
+    }
+    for (size_t i = 0; i < sizeof(src) / sizeof(src[0]); i++) {
+        s[i] = src[i];
+    }
+    page = fw_pool_page(s);
+    out = axl_ucs2_pool_to_utf8(s);
+    test_check(out != NULL
+               && axl_strcmp(out, "h\xc3\xa9llo \xe2\x82\xac") == 0,
+               "ucs2_pool_to_utf8: converts to UTF-8, exactly");
+    test_check(!fw_page_in_use(page),
+               "ucs2_pool_to_utf8: the firmware's string is freed");
+    axl_free(out);
+
+    /* The input is consumed even when the conversion cannot allocate. */
+    s = (unsigned short *)fw_pool_alloc(FW_POOL_BYTES);
+    if (s == NULL) {
+        test_skip_n(2, "ucs2_pool_to_utf8 OOM: no firmware buffer");
+        return;
+    }
+    s[0] = 'x';
+    s[1] = 0;
+    page = fw_pool_page(s);
+    axl_mem_fail_next_alloc(1);
+    out = axl_ucs2_pool_to_utf8(s);
+    axl_mem_fail_next_alloc(0);
+    test_check(out == NULL, "ucs2_pool_to_utf8 OOM: returns NULL");
+    test_check(!fw_page_in_use(page),
+               "ucs2_pool_to_utf8 OOM: the firmware's string is still freed");
+    axl_free(out);
+}
+
+// ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -1081,6 +1323,10 @@ test_mem_main(int argc, char **argv)
     test_tpl_refusal();
     test_tpl_refusal_dump();
     test_tpl_refusal_pages();
+    test_free_pool();
+    test_free_pool_tpl_refusal();
+    test_free_pool_rejects_axl_block();
+    test_ucs2_pool_to_utf8();
 
     return test_print_results();
 }

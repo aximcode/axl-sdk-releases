@@ -167,10 +167,10 @@ fi
 _ci="$PROJECT_DIR/.github/workflows/ci.yml"
 _exported=$(awk '/^  plan:/{p=1;next} p&&/^  [A-Za-z]/{p=0}
                  p&&/^    outputs:/{o=1;next} o&&!/^      /{o=0}
-                 o&&/^      [a-z_]+:/{sub(/^ +/,"");sub(/:.*/,"");print}' "$_ci" | sort -u)
-_read=$(grep -o 'needs\.plan\.outputs\.[a-z_]*' "$_ci" | sed 's/.*\.//' | sort -u)
-_emitted=$(cd "$PROJECT_DIR" && "$PLAN" HEAD HEAD | sed 's/=.*//' | sort -u)
-_unexported=$(comm -23 <(printf '%s\n' "$_read") <(printf '%s\n' "$_exported"))
+                 o&&/^      [a-z_]+:/{sub(/^ +/,"");sub(/:.*/,"");print}' "$_ci" | LC_ALL=C sort -u)
+_read=$(grep -o 'needs\.plan\.outputs\.[a-z_]*' "$_ci" | sed 's/.*\.//' | LC_ALL=C sort -u)
+_emitted=$(cd "$PROJECT_DIR" && "$PLAN" HEAD HEAD | sed 's/=.*//' | LC_ALL=C sort -u)
+_unexported=$(LC_ALL=C comm -23 <(printf '%s\n' "$_read") <(printf '%s\n' "$_exported"))
 if [[ -n "$_exported" && -n "$_read" && -z "$_unexported" ]]; then
     pass "every plan output ci.yml reads is exported ($(tr '\n' ' ' <<< "$_read"))"
 else

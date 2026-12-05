@@ -77,6 +77,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import sys
 import uuid
 from collections.abc import Callable
@@ -372,12 +373,20 @@ def select(arch: str, dirs: list[Path], required: dict[str, uuid.UUID] | None = 
 def _file_state(path: Path) -> str | None:
     """None when @path is a regular file this account can read; "" when it
     is not there; else why it cannot be read (a strerror) -- "not there" and
-    "could not look" are different facts, and each caller says which."""
+    "could not look" are different facts, and each caller says which.
+
+    stat() itself, not Path.is_file(): from Python 3.14 is_file() answers
+    False for EVERY OSError, so a file inside a directory this account may
+    not search read as "not there" (Ubuntu 26.04's python3)."""
     try:
-        if not path.is_file():
-            return ""
+        st = path.stat()
     except OSError as exc:
+        # The errors 3.12's is_file() itself read as "not there".
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP):
+            return ""
         return exc.strerror or "cannot be read"
+    if not stat.S_ISREG(st.st_mode):
+        return ""
     return None if os.access(path, os.R_OK) else os.strerror(errno.EACCES)
 
 

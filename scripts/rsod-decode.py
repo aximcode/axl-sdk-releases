@@ -544,44 +544,134 @@ class RsodData:
 # Toolchain
 # ═══════════════════════════════════════════════════════════════
 
+# Where each arch's binutils may be, in order: the locator the SDK's own
+# build and axl-cc honour (AXL_<ARCH>_BINUTILS_PREFIX -- an explicit choice,
+# never passed over), the SDK's toolchain as axl-toolchains.conf names it,
+# then names on PATH: the SDK toolchain's bare prefix, then the distro's.
+# The distro's aarch64-linux-gnu- alone found nothing on a host with only the
+# SDK's toolchain (Ubuntu 26.04 has no such package unless asked), and told
+# the user to install one.
+_BINUTILS: dict[str, tuple[str, str, list[str]]] = {
+    # arch: (locator, conf key, prefixes on PATH)
+    "AARCH64": ("AXL_AA64_BINUTILS_PREFIX", "AXL_AA64_BINUTILS_PREFIX_DEFAULT",
+                ["aarch64-none-elf-", "aarch64-linux-gnu-"]),
+    "X64": ("AXL_X64_BINUTILS_PREFIX", "AXL_X64_BINUTILS_PREFIX_DEFAULT",
+            ["x86_64-elf-", ""]),
+}
+
+
+def _toolchain_conf() -> Optional[Path]:
+    """The SDK's axl-toolchains.conf: beside this script (a source tree's
+    scripts/), else <prefix>/share/axl/ (an installed SDK, where this is
+    <prefix>/libexec/axl/rsod-decode.py) -- the two places axl-cc reads."""
+    here = Path(__file__).resolve().parent
+    for conf in (here / "axl-toolchains.conf",
+                 here.parent.parent / "share" / "axl" / "axl-toolchains.conf"):
+        if conf.is_file():
+            return conf
+    return None
+
+
+def _conf_value(conf: Path, key: str) -> str:
+    """@key's value in the shell-assignment file @conf (`KEY=value` or
+    `KEY="value"`), or "" when it has none."""
+    try:
+        text = conf.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    m = re.search(rf'^{re.escape(key)}="?([^"\n]*)"?[ \t]*$', text, re.M)
+    return m.group(1) if m else ""
+
+
 class Toolchain:
+    """The binutils (addr2line, nm, objdump) for @arch, found by the
+    _BINUTILS ladder. A prefix is taken when both addr2line and nm are there;
+    objdump only adds disassembly and is checked where it is used."""
+
     def __init__(self, arch: str):
         self.arch = arch
-        if arch == "AARCH64":
-            self.prefix = "aarch64-linux-gnu-"
+        locator, conf_key, on_path = _BINUTILS.get(arch, ("", "", [""]))
+        self.locator = locator
+        explicit = os.environ.get(locator, "") if locator else ""
+        # (prefix, where it came from), in the order tried.
+        self.tried: list[tuple[str, str]] = []
+        if explicit:
+            self.tried.append((explicit, locator))
         else:
-            self.prefix = ""
-        self.addr2line = f"{self.prefix}addr2line"
-        self.nm = f"{self.prefix}nm"
-        self.objdump = f"{self.prefix}objdump"
+            conf = _toolchain_conf()
+            from_conf = _conf_value(conf, conf_key) if conf and conf_key else ""
+            if conf and from_conf:
+                self.tried.append((from_conf, str(conf)))
+            self.tried += [(pfx, "on PATH") for pfx in on_path]
+        self.prefix: Optional[str] = next(
+            (pfx for pfx, _ in self.tried if _which(f"{pfx}addr2line") and _which(f"{pfx}nm")),
+            None)
+        # None found: the last name tried, so a run gdb answers is unchanged.
+        prefix = self.tried[-1][0] if self.prefix is None else self.prefix
+        self.addr2line = f"{prefix}addr2line"
+        self.nm = f"{prefix}nm"
+        self.objdump = f"{prefix}objdump"
         # Prefer gdb for symbol resolution (single tool, handles stripped binaries)
         self.gdb = "gdb" if _which("gdb") else ""
         self.use_gdb = bool(self.gdb)
 
     def check(self):
-        if self.use_gdb:
+        if self.use_gdb or self.prefix is not None:
             return  # gdb is sufficient for all resolution
-        for tool in [self.addr2line, self.nm]:
-            if not _which(tool):
-                print(f"Error: {tool} not found on PATH (install gdb or binutils)", file=sys.stderr)
-                is_win = sys.platform == "win32"
-                if self.arch == "AARCH64":
-                    if is_win:
-                        print("Install: MSYS2 with 'pacman -S mingw-w64-x86_64-binutils aarch64-none-elf-binutils'", file=sys.stderr)
-                    else:
-                        print("Install: sudo dnf install gcc-aarch64-linux-gnu  (or apt install gcc-aarch64-linux-gnu)", file=sys.stderr)
-                else:
-                    if is_win:
-                        print("Install: MSYS2 with 'pacman -S mingw-w64-x86_64-binutils'", file=sys.stderr)
-                        print("  or add your GCC toolchain's bin/ directory to PATH", file=sys.stderr)
-                    else:
-                        print("Install: sudo dnf install binutils  (or apt install binutils)", file=sys.stderr)
-                sys.exit(1)
+        what = f"{self.arch} binutils (addr2line and nm)"
+        if self.locator and os.environ.get(self.locator, ""):
+            head = f"Error: {self.locator}={self.tried[0][0]} names no {what}; tried:"
+        else:
+            head = f"Error: no {what} found; tried:"
+        lines = [head] + [f"  {pfx or '(no prefix)'} ({src})" for pfx, src in self.tried]
+        also = f", install gdb, or set {self.locator}." if self.locator else ", or install gdb."
+        is_win = sys.platform == "win32"
+        if self.arch == "AARCH64" and is_win:
+            lines.append("Install: MSYS2 with 'pacman -S mingw-w64-x86_64-binutils "
+                         f"aarch64-none-elf-binutils'{also}")
+        elif self.arch == "AARCH64":
+            lines.append("Install the SDK's toolchain (scripts/install-toolchain.sh aa64, "
+                         f"installed as axl-install-toolchain){also}")
+        elif is_win:
+            lines.append("Install: MSYS2 with 'pacman -S mingw-w64-x86_64-binutils', or add "
+                         f"your GCC toolchain's bin/ directory to PATH{also}")
+        else:
+            lines.append(f"Install binutils (dnf or apt install binutils){also}")
+        print("\n".join(lines), file=sys.stderr)
+        sys.exit(1)
 
 
 def _which(cmd: str) -> bool:
     """Check if a command exists on PATH (cross-platform)."""
     return shutil.which(cmd) is not None
+
+
+def _llvm_tool(name: str) -> str:
+    """Full path of LLVM tool @name, or "" when there is none.
+
+    Debian and Ubuntu install LLVM versioned (`llvm-addr2line-22`); the
+    unversioned name exists only with the `llvm` metapackage, which installing
+    clang does not pull in. Asking for the bare name alone reported "not on
+    PATH" on such a host with the tool sitting in /usr/bin. Prefers the bare
+    name (the distro's or the user's chosen default), else the newest version.
+    """
+    found = shutil.which(name)
+    if found:
+        return found
+    pat = re.compile(rf"^{re.escape(name)}-(\d+)(\.exe)?$", re.IGNORECASE)
+    best: tuple[int, str] = (-1, "")
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        try:
+            entries = os.listdir(d or ".")
+        except OSError:
+            continue
+        for e in entries:
+            m = pat.match(e)
+            path = os.path.join(d or ".", e)
+            if (m and int(m.group(1)) > best[0]
+                    and os.access(path, os.X_OK) and not os.path.isdir(path)):
+                best = (int(m.group(1)), path)
+    return best[1]
 
 
 def _run(cmd: list[str]) -> str:
@@ -1276,8 +1366,8 @@ def _resolve_pdb(img: Image, hdr: Optional[PeHeader], named_pdb: str,
                         f"the symbolizer - no line numbers")
         return
 
-    if not _which("llvm-addr2line"):
-        img.sym_note = ("No PDB: llvm-addr2line not on PATH, so "
+    if not _llvm_tool("llvm-addr2line"):
+        img.sym_note = ("No PDB: llvm-addr2line (any version) not on PATH, so "
                         f"{os.path.basename(candidate)} cannot be read - "
                         "no line numbers")
         return
@@ -1898,7 +1988,7 @@ def _resolve_address_pe_dwarf(efi_path: str, offset_hex: str,
     (preferred base + offset), not just the offset.
     """
     result = ResolveResult()
-    llvm_a2l = shutil.which("llvm-addr2line")
+    llvm_a2l = _llvm_tool("llvm-addr2line")
     if not llvm_a2l:
         return result
 

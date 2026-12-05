@@ -106,8 +106,10 @@ def test_random_strings_quote_as_bash_quotes_them(utf8: bool, locale: str) -> No
 
 def test_every_code_point_is_printable_exactly_when_bash_says() -> None:
     """The whole of Unicode under UTF-8, after a printable ASCII byte (so the
-    rule is which character forces $'...'): this is what catches the C
-    library and Python's unicodedata disagreeing on a Unicode version."""
+    rule is which character forces $'...'): this is what catches a quoter
+    that decides printability from anything but this host's C library --
+    Python's unicodedata carries its own Unicode version, 4803 code points
+    behind glibc 2.43's (Python 3.14, Ubuntu 26.04)."""
     cps = [cp for cp in range(0x80, 0x110000) if not 0xD800 <= cp <= 0xDFFF]
     bad: list[str] = []
     for i in range(0, len(cps), 20000):

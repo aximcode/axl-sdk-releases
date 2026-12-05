@@ -76,6 +76,49 @@ else
     head -4 <<< "$out" | indent
 fi
 
+echo "=== 3. only the tool table's rows are tool rows ==="
+# README.md has other tables whose rows begin with a backticked word (the test
+# host packages: `ts`). They document no tool and must not be read as one; a
+# tool's row moved OUT of the tool table no longer documents it.
+T3="$WORK/othertable"; build_tree "$T3"
+printf '\n| Needed for | Package |\n|---|---|\n| `zzz-not-a-tool`, a host command | `pkg` |\n' >> "$T3/README.md"
+if out="$(run_gate "$T3")"; then
+    pass "a backticked row in another table is not read as a tool"
+else
+    fail "a backticked row in another table was read as a tool"
+    head -4 <<< "$out" | indent
+fi
+T4="$WORK/moved"; build_tree "$T4"
+row="$(grep -m1 '^| `grep` ' "$T4/README.md")"
+if [[ -n "$row" ]]; then
+    pass "fixture: README.md has a grep row"
+    grep -vxF -- "$row" "$T4/README.md" > "$T4/README.tmp"
+    printf '\n| Other | Table |\n|---|---|\n%s\n' "$row" >> "$T4/README.tmp"
+    mv "$T4/README.tmp" "$T4/README.md"
+    WANT4="check-tool-docs: \`grep\` ships but has no row in README.md's tool table (which is also the releases-site front page)"
+    if out="$(run_gate "$T4")"; then
+        fail "grep's row moved out of the tool table still counted as documenting it"
+    elif grep -qxF -- "$WANT4" <<<"$out"; then
+        pass "a tool row outside the tool table FAILS with the exact message"
+    else
+        fail "gate failed but not with the exact message"
+        head -4 <<< "$out" | indent
+    fi
+else
+    fail "fixture: README.md has no grep row -- case 3b proves nothing"
+fi
+T5="$WORK/notable"; build_tree "$T5"
+sed -i 's/^| Tool  *| Description |$/| Utility | Description |/' "$T5/README.md"
+WANT5="check-tool-docs: README.md has 0 tool tables (a header row '| Tool | Description |'), want exactly 1"
+if out="$(run_gate "$T5")"; then
+    fail "a README with no tool table passed"
+elif grep -qxF -- "$WANT5" <<<"$out"; then
+    pass "no tool table FAILS with the exact message"
+else
+    fail "gate failed but not with the exact message"
+    head -4 <<< "$out" | indent
+fi
+
 echo ""
 echo "tool-docs-gate: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

@@ -238,6 +238,94 @@ typedef struct {
 } AxlArgDesc;
 
 // ---------------------------------------------------------------------------
+// Parse status
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief Why axl_args_run() refused a command line: a stable code for each
+ *     failure kind the parser reports.
+ *
+ * Read it from axl_args_run_status()'s out-parameter, or after
+ * axl_args_run() with axl_args_last_status(). The printed messages are for
+ * people and may be reworded; these codes are for programs (a test
+ * asserting WHICH error a command line produced, a caller choosing its own
+ * wording). Numeric values are part of the contract: they never change,
+ * and a new kind only ever extends the negative range.
+ *
+ * Each code is listed with the first line the parser prints for it. In
+ * those lines `PATH` is the breadcrumb of the level that failed (`mytool`,
+ * `mytool bios`), an upper-case word is a value filled in, and everything
+ * else is literal -- the angle brackets of `<NAME>` included. A value check
+ * names a positional with `--` too, as it does a flag: a bad positional
+ * `count` reads `PATH: 'VALUE' for --count ...`. Unless the entry says
+ * otherwise, the line is followed by a blank line and the failing level's
+ * help.
+ *
+ * A numeric @c default_value that does not parse or is out of range prints
+ * its message (with `default` as the `PATH`) on every run but refuses
+ * nothing: the run's status is not affected.
+ */
+typedef enum {
+    /// The command line parsed: a handler ran (whatever it returned), or
+    /// `--help` / `-h` / `?` / a branch's bare `help` printed help.
+    AXL_ARGS_OK               =   0,
+    /// A flag no level declares (a parent's flags count). Long, short, or
+    /// a letter inside a short bundle:
+    /// `PATH: unknown flag --NAME` or `PATH: unknown flag -C`.
+    AXL_ARGS_UNKNOWN_FLAG     =  -1,
+    /// A value-taking flag was the last token, with no value attached:
+    /// `PATH: --NAME requires a value` or `PATH: -C requires a value`.
+    AXL_ARGS_MISSING_VALUE    =  -2,
+    /// A numeric flag or positional whose value does not parse as an
+    /// integer in its declared base -- including one that overflows
+    /// `AXL_ARG_U64` / `AXL_ARG_S64`, and a negative value for an unsigned
+    /// type: `PATH: 'VALUE' for --NAME is not a valid integer`.
+    AXL_ARGS_NOT_AN_INTEGER   =  -3,
+    /// An `AXL_ARG_U8` / `U16` / `U32` value too large for its type:
+    /// `PATH: 'VALUE' for --NAME exceeds the type's range`.
+    AXL_ARGS_TYPE_RANGE       =  -4,
+    /// A numeric value under the descriptor's @c min:
+    /// `PATH: 'VALUE' for --NAME is below min MIN`.
+    AXL_ARGS_BELOW_MIN        =  -5,
+    /// A numeric value over the descriptor's @c max:
+    /// `PATH: 'VALUE' for --NAME exceeds max MAX`.
+    AXL_ARGS_ABOVE_MAX        =  -6,
+    /// An `AXL_ARG_CHOICE` value not in its @c choices:
+    /// `PATH: 'VALUE' for --NAME is not one of: CHOICES` (comma-separated).
+    AXL_ARGS_NOT_A_CHOICE     =  -7,
+    /// A positional past the last one a leaf declares, when the leaf
+    /// declares positionals and has no `AXL_ARG_MULTI` tail (a leaf that
+    /// declares none accepts any number):
+    /// `PATH: unexpected argument 'VALUE'`.
+    AXL_ARGS_UNEXPECTED_ARG   =  -8,
+    /// A @c required positional was not given:
+    /// `PATH: missing required argument <NAME>`.
+    AXL_ARGS_MISSING_ARG      =  -9,
+    /// A branch's first non-flag token names none of its verbs:
+    /// `PATH: unknown verb 'WORD'`.
+    AXL_ARGS_UNKNOWN_VERB     = -10,
+    /// A branch with no default handler was given no verb. Prints no
+    /// message line: only the branch's help.
+    AXL_ARGS_MISSING_VERB     = -11,
+    /// The node tree itself is wrong -- a program bug, not a user error.
+    /// Refused before parsing that level, with no help:
+    /// `PATH: misconfigured (no verbs and no handler)` or
+    /// `PATH: misconfigured (branch nodes cannot have positionals)`, and
+    /// silently for a NULL node or node name. Refused mid-parse, with no
+    /// message line but with help: a value given to a descriptor whose
+    /// @c type is not an #AxlArgType (such a flag given no value at all
+    /// reports #AXL_ARGS_MISSING_VALUE first, as any value-taking flag
+    /// does).
+    AXL_ARGS_MISCONFIGURED    = -12,
+    /// The breadcrumb of nested verb names exceeds the parser's 255-byte
+    /// buffer: `args: command path too long`. No help follows.
+    AXL_ARGS_PATH_TOO_LONG    = -13,
+    /// The parser could not allocate its own state. Prints no message
+    /// line (help follows only when the failure came mid-parse).
+    AXL_ARGS_NO_MEMORY        = -14,
+} AxlArgsStatus;
+
+// ---------------------------------------------------------------------------
 // Node tree
 // ---------------------------------------------------------------------------
 
@@ -400,8 +488,11 @@ struct AxlArgsNode {
  *    that level to stdout and returns 0.
  *  - Unknown flags / unknown verbs / missing required positionals /
  *    out-of-range typed args print a breadcrumb-prefixed error to
- *    stderr followed by the usage line and return 1.
+ *    stdout, then a blank line and that level's help, and return 1.
  *  - Successful dispatch returns whatever the leaf handler returned.
+ *  - axl_args_run_status() (or axl_args_last_status() afterwards) names
+ *    the failure kind: a stable #AxlArgsStatus code beside the printed
+ *    message, for a caller or a test that must not depend on the wording.
  *
  * Return value is **POSIX exit-code shaped**, not AxlStatus —
  * tools doing `return axl_args_run(...)` from main propagate it as
@@ -416,6 +507,58 @@ axl_args_run(
     int                    argc,
     char                 **argv,
     const AxlArgsNode     *root
+);
+
+/**
+ * @brief axl_args_run(), also reporting why a command line was refused.
+ *
+ * Identical to axl_args_run() -- same parsing, output and return value --
+ * and stores the run's #AxlArgsStatus in @a status: #AXL_ARGS_OK when the
+ * command line parsed (its handler ran, whatever the handler returned, or
+ * help was printed), otherwise the code naming the failure it printed and
+ * returned 1 for. A handler's own non-zero return is not a parse failure
+ * and leaves #AXL_ARGS_OK.
+ *
+ * @return as axl_args_run().
+ */
+int
+axl_args_run_status(
+    int                    argc,     ///< argument count
+    char                 **argv,     ///< argument vector
+    const AxlArgsNode     *root,     ///< root node of the command tree
+    AxlArgsStatus         *status    ///< [out] the run's status; may be NULL
+);
+
+/**
+ * @brief The status of the most recent axl_args_run() or
+ *     axl_args_run_status() to return.
+ *
+ * For a caller that cannot change how the run is invoked (a test driving a
+ * tool's `main`). Each run sets it as it returns, so a handler that itself
+ * runs a nested command line overwrites it only until the outer run
+ * returns and sets its own. #AXL_ARGS_OK before any run. Where the run is
+ * yours to call, prefer axl_args_run_status(): nothing that runs between
+ * the call and the read can change its answer.
+ *
+ * @return the status of the most recent run to return.
+ */
+AxlArgsStatus
+axl_args_last_status(
+    void
+);
+
+/**
+ * @brief The stable spelling of an #AxlArgsStatus, for logs and test
+ *     output: the enumerator's name without its `AXL_ARGS_` prefix, in
+ *     lower case with dashes (`AXL_ARGS_UNKNOWN_FLAG` -> `"unknown-flag"`,
+ *     #AXL_ARGS_OK -> `"ok"`).
+ *
+ * @return a static string, never NULL: `"invalid"` for a value that is not
+ *     an #AxlArgsStatus.
+ */
+const char *
+axl_args_status_name(
+    AxlArgsStatus  status  ///< code to name
 );
 
 /**

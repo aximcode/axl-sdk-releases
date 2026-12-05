@@ -194,7 +194,7 @@ driver_append_file_to_vol_dp(
 static void
 driver_free_dp(EFI_DEVICE_PATH_PROTOCOL *dp)
 {
-    axl_bs()->FreePool(dp);  /* axl-pool-direct: device path for LoadImage */
+    axl_backend_free(dp);  /* firmware pool: device path for LoadImage */
 }
 
 static EFI_DEVICE_PATH_PROTOCOL *
@@ -510,10 +510,10 @@ image_dp_teardown(EFI_HANDLE handle, EFI_DEVICE_PATH_PROTOCOL *dp,
        refused (one still open) would otherwise point at freed pool. */
     if (axl_bs()->UninstallProtocolInterface(
             handle, &EFI_LOADED_IMAGE_DEVICE_PATH_PROTOCOL_GUID, dp) == EFI_SUCCESS) {
-        axl_bs()->FreePool(dp);  /* axl-pool-direct: installed loaded-image device path */
+        axl_backend_free(dp);  /* firmware pool: installed loaded-image device path */
     }
     if (file_path != NULL) {
-        axl_bs()->FreePool(file_path);  /* axl-pool-direct: LoadedImage FilePath copy */
+        axl_backend_free(file_path);  /* firmware pool: LoadedImage FilePath copy */
     }
 }
 
@@ -531,7 +531,7 @@ image_dp_track(EFI_HANDLE handle, EFI_DEVICE_PATH_PROTOCOL *dp,
         if (EFI_ERROR(axl_bs()->InstallProtocolInterface(
                 &handle, (EFI_GUID *)&AXL_IMAGE_DP_RECORD_GUID,
                 EFI_NATIVE_INTERFACE, rec))) {
-            axl_bs()->FreePool(rec);  /* axl-pool-direct: record installed as handle protocol */
+            axl_backend_free(rec);  /* firmware pool: record installed as handle protocol */
             rec = NULL;
         }
     }
@@ -635,7 +635,7 @@ image_dp_release(AxlDriverHandle handle)
          * li->FilePath=NULL write no-ops safely (LoadedImage is already gone). */
         image_dp_teardown((EFI_HANDLE)handle, rec->dp, NULL);
     }
-    axl_bs()->FreePool(rec);  /* axl-pool-direct: record installed as handle protocol */
+    axl_backend_free(rec);  /* firmware pool: record installed as handle protocol */
     return image_alive;
 }
 
@@ -695,7 +695,7 @@ driver_apply_image_identity(
             EFI_NATIVE_INTERFACE, full);
     }
     if (EFI_ERROR(is)) {
-        axl_bs()->FreePool(full);  /* axl-pool-direct: installed loaded-image device path */
+        axl_backend_free(full);  /* firmware pool: installed loaded-image device path */
         axl_warning("driver load: install loaded-image device path failed: 0x%llx",
                     (unsigned long long)is);
         return;
@@ -1314,7 +1314,7 @@ axl_driver_connect(
         axl_bs()->ConnectController(handles[i], NULL, NULL, TRUE);
     }
     axl_backend_child_image_leave();
-    axl_bs()->FreePool(handles);  /* axl-pool-direct: LocateHandleBuffer result */
+    axl_backend_free(handles);  /* firmware pool: LocateHandleBuffer result */
     axl_backend_exit_if_deferred();     /* after the FreePool: firmware pool */
     return AXL_OK;
 }

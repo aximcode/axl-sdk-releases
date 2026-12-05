@@ -25,7 +25,7 @@ AXL_LOG_DOMAIN("driverinfo");
 // ---------------------------------------------------------------------------
 
 /* Snapshot every handle in the system (LocateHandleBuffer AllHandles).
-   Caller frees *handles via FreePool. Returns AXL_OK / AXL_ERR. */
+   Caller frees *handles via axl_backend_free (a firmware buffer). Returns AXL_OK / AXL_ERR. */
 static int
 all_handles(EFI_HANDLE **handles, UINTN *count)
 {
@@ -122,9 +122,9 @@ controller_managed_by(EFI_HANDLE controller, EFI_HANDLE driver)
                 break;
             }
         }
-        axl_bs()->FreePool(info);  /* axl-pool-direct: OpenProtocolInformation result */
+        axl_backend_free(info);  /* firmware pool: OpenProtocolInformation result */
     }
-    axl_bs()->FreePool(protos);  /* axl-pool-direct: ProtocolsPerHandle result */
+    axl_backend_free(protos);  /* firmware pool: ProtocolsPerHandle result */
     return managed;
 }
 
@@ -209,7 +209,7 @@ collect_unbound_nics(EFI_HANDLE *out, UINTN cap)
             out[found++] = hs[i];
         }
     }
-    axl_bs()->FreePool(hs);  /* axl-pool-direct: LocateHandleBuffer result */
+    axl_backend_free(hs);  /* firmware pool: LocateHandleBuffer result */
     return found;
 }
 
@@ -303,9 +303,9 @@ axl_driver_list_loaded(AxlDriverInfo *out, size_t cap, size_t *count)
     }
 
     if (handles != NULL) {
-        axl_bs()->FreePool(handles);  /* axl-pool-direct: LocateHandleBuffer result */
+        axl_backend_free(handles);  /* firmware pool: LocateHandleBuffer result */
     }
-    axl_bs()->FreePool(drivers);  /* axl-pool-direct: LocateHandleBuffer result */
+    axl_backend_free(drivers);  /* firmware pool: LocateHandleBuffer result */
     return AXL_OK;
 }
 
@@ -371,9 +371,9 @@ controller_driver(EFI_HANDLE controller)
                 break;
             }
         }
-        axl_bs()->FreePool(info);  /* axl-pool-direct: OpenProtocolInformation result */
+        axl_backend_free(info);  /* firmware pool: OpenProtocolInformation result */
     }
-    axl_bs()->FreePool(protos);  /* axl-pool-direct: ProtocolsPerHandle result */
+    axl_backend_free(protos);  /* firmware pool: ProtocolsPerHandle result */
     return drv;
 }
 
@@ -412,7 +412,7 @@ axl_pci_to_handle(AxlPciAddr addr, AxlHandle *out)
             break;
         }
     }
-    axl_bs()->FreePool(hs);  /* axl-pool-direct: LocateHandleBuffer result */
+    axl_backend_free(hs);  /* firmware pool: LocateHandleBuffer result */
     return rc;
 }
 
@@ -522,7 +522,7 @@ axl_handle_list(const AxlGuid *protocol, AxlHandle *out, size_t cap,
         out[i] = (AxlHandle)hs[i];
     }
     *count = (size_t)nh;
-    axl_bs()->FreePool(hs);  /* axl-pool-direct: LocateHandleBuffer result */
+    axl_backend_free(hs);  /* firmware pool: LocateHandleBuffer result */
     return AXL_OK;
 }
 
@@ -548,7 +548,7 @@ axl_handle_protocols(AxlHandle h, AxlGuid *out, size_t cap, size_t *count)
         axl_memcpy(&out[i], protos[i], sizeof(AxlGuid));
     }
     *count = (size_t)nproto;
-    axl_bs()->FreePool(protos);  /* axl-pool-direct: ProtocolsPerHandle result */
+    axl_backend_free(protos);  /* firmware pool: ProtocolsPerHandle result */
     return AXL_OK;
 }
 
@@ -661,9 +661,9 @@ collect_open_info(EFI_HANDLE controller, uint32_t attr_mask,
             }
             distinct++;
         }
-        axl_bs()->FreePool(info);  /* axl-pool-direct: OpenProtocolInformation result */
+        axl_backend_free(info);  /* firmware pool: OpenProtocolInformation result */
     }
-    axl_bs()->FreePool(protos);  /* axl-pool-direct: ProtocolsPerHandle result */
+    axl_backend_free(protos);  /* firmware pool: ProtocolsPerHandle result */
     *count = distinct;
     return AXL_OK;
 }
@@ -762,9 +762,9 @@ handle_produces_child(EFI_HANDLE parent, EFI_HANDLE child)
                 break;
             }
         }
-        axl_bs()->FreePool(info);  /* axl-pool-direct: OpenProtocolInformation result */
+        axl_backend_free(info);  /* firmware pool: OpenProtocolInformation result */
     }
-    axl_bs()->FreePool(protos);  /* axl-pool-direct: ProtocolsPerHandle result */
+    axl_backend_free(protos);  /* firmware pool: ProtocolsPerHandle result */
     return found;
 }
 
@@ -800,7 +800,7 @@ axl_handle_parents(AxlHandle controller, AxlHandle *out, size_t cap,
         }
         distinct++;
     }
-    axl_bs()->FreePool(hs);  /* axl-pool-direct: LocateHandleBuffer result */
+    axl_backend_free(hs);  /* firmware pool: LocateHandleBuffer result */
     *count = distinct;
     return AXL_OK;
 }

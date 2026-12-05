@@ -132,6 +132,70 @@ axl_pci_write_config_16(AxlPciAddr addr, uint16_t reg, uint16_t value);
 int
 axl_pci_write_config_32(AxlPciAddr addr, uint16_t reg, uint32_t value);
 
+// ---------------------------------------------------------------------------
+// Config-space access routing (caller-provided register access)
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief Caller-provided configuration-space register access.
+ *
+ * Installed with axl_pci_set_config_access, it replaces ECAM as the
+ * target of the six `axl_pci_read_config_*` / `axl_pci_write_config_*`
+ * calls, and so of everything AxlPci builds on them: the capability
+ * walks, the slot-caps reader, the VPD readers, axl_pci_dump. It exists
+ * so a device AxlPci talks to through a register PROTOCOL (VPD's
+ * address/flag/data handshake is the reason it was added) can be
+ * tested against a model of that device without hardware, and so a
+ * captured or remote config space can be read through the same API.
+ *
+ * The accessors check their own arguments first (a NULL out pointer,
+ * dev above 31, func above 7, reg above 4095 are refused without a
+ * call); the callbacks then receive the address and register exactly
+ * as the caller passed them, unaligned ones included, and a width of
+ * 1, 2 or 4 bytes. A read's value is taken from the low width bytes of
+ * its out value; the upper bytes are ignored. Each callback returns
+ * AXL_OK, or any other value for a register that could not be
+ * accessed, which the public accessor reports as AXL_ERR.
+ *
+ * Enumeration (axl_pci_next, axl_pci_tree_for_each, the find helpers)
+ * still takes its candidate addresses from MCFG -- and finds nothing
+ * without it -- but reads each one through the installed access. A
+ * model is therefore best addressed directly, not found by a walk.
+ */
+typedef struct {
+    /** Read `width` bytes at `reg` of `addr` into the low bytes of `*out`. */
+    int (*read)(void *ctx, AxlPciAddr addr, uint16_t reg, uint8_t width,
+                uint32_t *out) AXL_CB_NOEXCEPT;
+    /** Write the low `width` bytes of `value` at `reg` of `addr`. */
+    int (*write)(void *ctx, AxlPciAddr addr, uint16_t reg, uint8_t width,
+                 uint32_t value) AXL_CB_NOEXCEPT;
+} AxlPciConfigAccess;
+
+/**
+ * @brief Route configuration-space access through @p access, or back
+ *     to ECAM.
+ *
+ * Process-global: it affects every AxlPci call until the next call
+ * here, and is not synchronised -- install and remove it while no
+ * other processor is inside an AxlPci call. Pass NULL to restore
+ * ECAM. AxlPci keeps the @p access pointer, not a copy: the struct
+ * and @p ctx must outlive the installation. The
+ * routing in force before the call is returned through @p out_prev and
+ * @p out_prev_ctx (NULL and NULL for ECAM), so a caller that installs
+ * one temporarily can put back whatever it replaced.
+ *
+ * @return AXL_OK; AXL_INVALID if @p access is non-NULL but either
+ *     callback is NULL -- the routing is then unchanged, and the out
+ *     parameters are not written.
+ */
+AXL_WARN_UNUSED int
+axl_pci_set_config_access(
+    const AxlPciConfigAccess   *access,        ///< callbacks, or NULL for ECAM
+    void                       *ctx,           ///< passed to each callback
+    const AxlPciConfigAccess  **out_prev,      ///< [out] previous callbacks (NULL = ECAM); may be NULL
+    void                      **out_prev_ctx   ///< [out] previous ctx; may be NULL
+);
+
 /// Capacity of a function's full PCIe ECAM config space.
 #define AXL_PCI_CONFIG_SPACE_MAX  4096
 
@@ -757,6 +821,136 @@ axl_pci_vpd_iter(
         void          *ctx
     ),
     void        *ctx
+);
+
+/**
+ * @name VPD address space and completion timing
+ * @brief The bounds and the per-dword poll budget of every VPD read.
+ *
+ * VPD is read through the capability's address/data window one dword
+ * at a time: software writes the dword's address with the F flag
+ * (bit 15) clear, the device latches the dword into the data register
+ * and sets F. AxlPci reads the flag at once, then up to
+ * #AXL_PCI_VPD_POLL_COUNT more times #AXL_PCI_VPD_POLL_INTERVAL_US
+ * apart -- 310 ms in all, the budget of the legacy reader these
+ * helpers were matched against (31 polls 10 ms apart), polled finer so
+ * a device that answers in microseconds does not pay 10 ms a dword. A
+ * dword whose flag is still clear after the last poll is a timeout.
+ * The wait between polls is a busy wait (a firmware stall, not a timer
+ * sleep), so the budget is wall time and a stuck device holds the CPU
+ * for at most 310 ms a dword.
+ * The budget applies to axl_pci_vpd_read and axl_pci_vpd_iter too.
+ *
+ * @{
+ */
+#define AXL_PCI_VPD_SIZE              0x8000u  ///< bytes of VPD address space (15-bit address, 0..0x7FFF)
+#define AXL_PCI_VPD_POLL_COUNT        3100u    ///< flag re-reads after the first, per dword
+#define AXL_PCI_VPD_POLL_INTERVAL_US  100u     ///< microseconds slept before each re-read
+/** @} */
+
+/**
+ * @brief Read raw bytes from a function's VPD address space.
+ *
+ * Copies the @p len bytes starting at VPD address @p offset into
+ * @p buf, uninterpreted: no resource-tag walk, no checksum, no stop at
+ * an End tag. Byte @c n of each dword is the data register's bits
+ * <tt>8n+7:8n</tt> (VPD is little-endian), on every host.
+ *
+ * VPD is dword-addressed, but @p offset and @p len need not be: the
+ * covering dwords are read and only the requested bytes copied, so
+ * reading byte 5 alone costs one dword read (of address 4). The range
+ * must lie inside the VPD space -- @p offset at most #AXL_PCI_VPD_SIZE
+ * and @p len at most <tt>AXL_PCI_VPD_SIZE - offset</tt>, so no sum can
+ * wrap -- and is refused (not truncated) otherwise. A @p len of 0
+ * still looks the capability up, so it is a cheap "does this function
+ * have VPD?" probe.
+ *
+ * The range is not checked against the device's own VPD size: VPD
+ * implementations are commonly smaller than the 32 KiB address space,
+ * and what a device returns for -- or how it reacts to -- a read past
+ * its End tag is device-defined (some alias, some return 0xFF, some
+ * stall). Read what the resource tags describe.
+ *
+ * No precondition is placed on the F flag before a read starts: the
+ * address is written and the flag polled, as the PCI spec describes. A
+ * caller wanting the legacy "F must already read 1, or treat the
+ * device as having no VPD" check reads the VPD Address register
+ * itself first: the capability (ID 0x03) found with axl_pci_cap_next,
+ * then axl_pci_read_config_16 at its offset + 2, bit 15.
+ *
+ * "No VPD capability" means the function does not answer (vendor ID
+ * 0xFFFF), has no capability list, or its list holds no capability
+ * 0x03; a configuration access that fails during that lookup is
+ * AXL_IO_ERROR, not AXL_UNSUPPORTED -- and that includes an address no
+ * MCFG segment maps, or any address on a platform without MCFG (unless
+ * a config access is installed), since its registers cannot be read.
+ *
+ * Bytes are delivered in address order. On any failure after the
+ * argument checks, @c *out_got is the number of leading bytes of
+ * @p buf that were read and are valid -- every byte of each dword that
+ * completed -- and @p buf past them is untouched. A mid-read timeout
+ * therefore leaves the prefix the device did deliver.
+ *
+ * @return AXL_OK when all @p len bytes were read (@c *out_got ==
+ *     @p len);
+ *     AXL_INVALID if @p out_got is NULL, @p buf is NULL with a
+ *     non-zero @p len, @p addr has dev above 31 or func above 7, or
+ *     the range runs past #AXL_PCI_VPD_SIZE
+ *     (@c *out_got is 0 when @p out_got is non-NULL);
+ *     AXL_UNSUPPORTED if the function has no VPD capability (above);
+ *     AXL_TIMEOUT if a dword's F flag was not set within the poll
+ *     budget above;
+ *     AXL_IO_ERROR if a configuration-space access failed.
+ */
+AXL_WARN_UNUSED int
+axl_pci_vpd_read_raw(
+    AxlPciAddr   addr,       ///< target function
+    size_t       offset,     ///< first VPD address to read (any alignment)
+    void        *buf,        ///< [out] receives the bytes
+    size_t       len,        ///< bytes to read (any length)
+    size_t      *out_got     ///< [out] bytes of @p buf read, also on failure
+);
+
+/**
+ * @brief Read a function's VPD Identifier String (large resource 0x82).
+ *
+ * The identifier string is the product name the card reports ("Broadcom
+ * NetXtreme Gigabit Ethernet"). It is a resource of its own, not a
+ * keyword inside the Read-Only or Read/Write sections, so neither
+ * axl_pci_vpd_read nor axl_pci_vpd_iter reports it.
+ *
+ * Walks the resource tags from VPD address 0, stepping over Read-Only
+ * (0x90) and Read/Write (0x91) resources, and returns the first
+ * Identifier String (the spec places it first; one after a VPD-R or
+ * VPD-W resource is accepted too). Any other tag -- the End tag, or a
+ * byte that is no VPD resource at all, as blank (all-0x00 or all-0xFF)
+ * VPD reads -- ends the walk with AXL_NOT_FOUND, so a card with no
+ * real VPD costs a dword read or two, not a crawl through 32 KiB.
+ * Copies at most <tt>buflen - 1</tt> of its
+ * bytes into @p buf, raw, and NUL-terminates; @c *out_len is the
+ * string's length on the device, so <tt>*out_len >= buflen</tt> means
+ * truncation. Pass a NULL @p buf with @p buflen 0 to learn the length.
+ * The bytes are not validated: an embedded NUL is copied as is, and
+ * ends the C string early while @c *out_len still counts past it.
+ *
+ * @return AXL_OK on success;
+ *     AXL_INVALID if @p out_len is NULL, @p buf is NULL with a
+ *     non-zero @p buflen, or @p addr has dev above 31 or func above 7;
+ *     AXL_UNSUPPORTED if the function has no VPD capability;
+ *     AXL_NOT_FOUND if the walk ends (above), or runs off the end of
+ *     the VPD space, without an Identifier String -- malformed VPD
+ *     included;
+ *     AXL_TIMEOUT / AXL_IO_ERROR as axl_pci_vpd_read_raw.
+ *     On any failure @c *out_len is 0 (when @p out_len is non-NULL)
+ *     and @p buf, when non-NULL with a non-zero @p buflen, holds the
+ *     empty string.
+ */
+AXL_WARN_UNUSED int
+axl_pci_vpd_ident(
+    AxlPciAddr   addr,       ///< target function
+    char        *buf,        ///< [out] NUL-terminated identifier, or NULL
+    size_t       buflen,     ///< capacity of @p buf, including the NUL
+    size_t      *out_len     ///< [out] identifier's length on the device
 );
 
 // ---------------------------------------------------------------------------

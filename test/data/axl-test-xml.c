@@ -1632,7 +1632,8 @@ test_reader_flags_clear_of_json(void)
         "reader-flags: no JSON flag overlaps the XML reader's own bits");
     const AxlXmlFlags reformat_only =
         AXL_XML_REFORMAT_LATIN1_OUT | AXL_XML_REFORMAT_KEEP_BLANKS |
-        AXL_XML_REFORMAT_DROP_MARKUP;
+        AXL_XML_REFORMAT_DROP_MARKUP | AXL_XML_REFORMAT_ASCII_OUT |
+        AXL_XML_REFORMAT_RECOVER;
     test_check((reformat_only & json_all) == 0 &&
                (reformat_only & AXL_XML_READER_KNOWN_MASK) == 0 &&
                (reformat_only & AXL_XML_KNOWN_MASK) == 0,
@@ -2922,6 +2923,1224 @@ test_reformat_latin1_across_drain(void)
 }
 
 // ---------------------------------------------------------------------------
+// AXL_XML_REFORMAT_ASCII_OUT
+// ---------------------------------------------------------------------------
+
+/* Every byte of @p s is below 0x80. */
+static bool
+all_ascii(const AxlString *s)
+{
+    const char *p = axl_string_str(s);
+    for (size_t i = 0; i < axl_string_len(s); i++) {
+        if ((unsigned char)p[i] >= 0x80) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Reformat @p in (@p len bytes) with @p flags; true on AXL_OK with output
+   exactly @p want, all ASCII. */
+static bool
+ascii_case(const char *in, size_t len, AxlXmlFlags flags, const char *want)
+{
+    AxlString *s  = axl_string_new(NULL);
+    AxlStatus  rc = reformat_to(in, len, flags, s, NULL, NULL, NULL);
+    bool       ok = rc == AXL_OK && str_equals(s, want) && all_ascii(s);
+    axl_string_free(s);
+    return ok;
+}
+
+#define ASCII_CASE(in, flags, want) \
+    ascii_case((in), sizeof(in) - 1, (flags), (want))
+
+static const char ASCII_IN[] =
+    "<r a=\"\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80\x80\xFF\">"
+    "<t>\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80 \x80 \xFF</t>"
+    "<u>&#xE9;&amp;&#233;</u><v>\xC0\xAF</v><w>\xC3</w><x>\xC3" "x</x></r>";
+
+static void
+test_reformat_ascii_out(void)
+{
+    AxlString *s = axl_string_new(NULL);
+    AxlStatus  rc;
+
+    rc = reformat_to(ASCII_IN, sizeof(ASCII_IN) - 1,
+                     AXL_XML_INDENT(2) | AXL_XML_REFORMAT_ASCII_OUT, s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_OK && str_equals(s,
+        "<r a=\"&#xE9;&#x20AC;&#x1F600;&#x80;&#xFF;\">\n"
+        "  <t>&#xE9; &#x20AC; &#x1F600; &#x80; &#xFF;</t>\n"
+        "  <u>&#xE9;&amp;&#233;</u>\n"
+        "  <v>&#xC0;&#xAF;</v>\n"
+        "  <w>&#xC3;</w>\n"
+        "  <x>&#xC3;x</x>\n"
+        "</r>\n"),
+        "ascii: 2-, 3- and 4-byte characters and a lone 80/FF in text and an "
+        "attribute become minimal uppercase references; a truncated or "
+        "overlong sequence is referenced byte by byte; source references "
+        "are copied");
+    test_check(rc == AXL_OK && axl_string_len(s) > 0 && all_ascii(s),
+        "ascii: every output byte is below 0x80");
+
+    /* The references read back as the characters the source held (a stray
+       byte as its Latin-1 character). */
+    AxlString *d = axl_string_new(NULL);
+    dump_tokens(axl_string_str(s), axl_string_len(s), AXL_XML_SKIP_BLANKS, d);
+    test_check(axl_strcmp(axl_string_str(d),
+        "S:r[a=\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80\xC2\x80\xC3\xBF]|"
+        "S:t|T:\"\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80 \xC2\x80 \xC3\xBF\"|"
+        "E:t|S:u|T:\"\xC3\xA9&\xC3\xA9\"|E:u|S:v|T:\"\xC3\x80\xC2\xAF\"|E:v|"
+        "S:w|T:\"\xC3\x83\"|E:w|S:x|T:\"\xC3\x83x\"|E:x|E:r|D") == 0,
+        "ascii: the output reads back as the characters");
+    axl_string_free(d);
+
+    /* A mixed document, every construct at once: still all ASCII. */
+    static const char mixed[] =
+        "\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<!DOCTYPE r [<!ENTITY x \"y\">]><!--c--><r b=\"\xFF\x01\">"
+        "<?p d?><a>\xE2\x82\xAC\0\xF4\x8F\xBF\xBF</a>"
+        "<c><![CDATA[\xC3\xA9<\x80>]]></c><d>\xED\xA0\x80</d></r>";
+    rc = reformat_to(mixed, sizeof(mixed) - 1,
+                     AXL_XML_INDENT(2) | AXL_XML_REFORMAT_ASCII_OUT, s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_OK && axl_string_len(s) > 0 && all_ascii(s) &&
+               str_equals(s,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<!DOCTYPE r [<!ENTITY x \"y\">]>\n<!--c-->\n"
+        "<r b=\"&#xFF;&#x2401;\">\n  <?p d?>\n"
+        "  <a>&#x20AC;&#x2400;&#x10FFFF;</a>\n"
+        "  <c>&#xE9;<![CDATA[<]]>&#x80;<![CDATA[>]]></c>\n"
+        "  <d>&#xED;&#xA0;&#x80;</d>\n</r>\n"),
+        "ascii: a mixed document (BOM, declaration, DOCTYPE, PI, CDATA, "
+        "U+10FFFF, a surrogate) is all ASCII");
+
+    /* Control: without the flag the same document is not ASCII. */
+    rc = reformat_to(mixed, sizeof(mixed) - 1, AXL_XML_INDENT(2), s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_OK && !all_ascii(s),
+        "ascii: control -- without the flag the output is not ASCII");
+
+    test_check(ASCII_CASE("<r a=\"\xFF\">\x80</r>",
+                          AXL_XML_DEFAULT | AXL_XML_REFORMAT_ASCII_OUT,
+                          "<r a=\"&#xFF;\">&#x80;</r>"),
+        "ascii: mapped in compact (AXL_XML_DEFAULT) output too");
+
+    /* Many chunks: every character lands, whichever drain carries it. */
+    AxlString *in   = axl_string_new("<r>");
+    AxlString *want = axl_string_new("<r>");
+    for (int i = 0; i < 2000; i++) {
+        axl_string_append(in,   "<i a=\"\xFF\">\x80\xC3\xA9</i>");
+        axl_string_append(want, "<i a=\"&#xFF;\">&#x80;&#xE9;</i>");
+    }
+    axl_string_append(in, "</r>");
+    axl_string_append(want, "</r>");
+    rc = reformat_to(axl_string_str(in), axl_string_len(in),
+                     AXL_XML_DEFAULT | AXL_XML_REFORMAT_ASCII_OUT, s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_OK && axl_string_len(s) > 3 * 4096 &&
+               str_equals(s, axl_string_str(want)),
+        "ascii: mapped the same across a multi-chunk output");
+    axl_string_free(in);
+    axl_string_free(want);
+    axl_string_free(s);
+}
+
+/* Well-formed UTF-8 with no control character: parse(in) == parse(out),
+   with and without KEEP_BLANKS. */
+static void
+test_reformat_ascii_roundtrip(void)
+{
+    AxlString *s  = axl_string_new(NULL);
+    AxlString *da = axl_string_new(NULL);
+    AxlString *db = axl_string_new(NULL);
+    static const char in[] =
+        "<?xml version=\"1.0\"?>\n<!--c--><r k=\"\xC3\xA9\xE2\x82\xAC\">\n"
+        "  <a x='\xF0\x9F\x98\x80\"'>caf\xC3\xA9 &amp; \xE2\x82\xAC</a>\n"
+        "  <b>\t\xC3\xBC\r\n</b>\n  <c><![CDATA[plain]]></c>\n</r>\n";
+
+    AxlStatus rc = reformat_to(in, sizeof(in) - 1,
+                               AXL_XML_INDENT(2) | AXL_XML_REFORMAT_ASCII_OUT,
+                               s, NULL, NULL, NULL);
+    dump_tokens(in, sizeof(in) - 1,
+                AXL_XML_SKIP_BLANKS | AXL_XML_REPORT_MARKUP, da);
+    dump_tokens(axl_string_str(s), axl_string_len(s),
+                AXL_XML_SKIP_BLANKS | AXL_XML_REPORT_MARKUP, db);
+    test_check(rc == AXL_OK && all_ascii(s) && dumps_equal(da, db),
+        "ascii-roundtrip: parse(in) == parse(out), layout skipped");
+
+    rc = reformat_to(in, sizeof(in) - 1,
+                     AXL_XML_INDENT(2) | AXL_XML_REFORMAT_ASCII_OUT |
+                     AXL_XML_REFORMAT_KEEP_BLANKS, s, NULL, NULL, NULL);
+    dump_tokens(in, sizeof(in) - 1, AXL_XML_REPORT_MARKUP, da);
+    dump_tokens(axl_string_str(s), axl_string_len(s),
+                AXL_XML_REPORT_MARKUP, db);
+    test_check(rc == AXL_OK && all_ascii(s) && dumps_equal(da, db),
+        "ascii-roundtrip: with KEEP_BLANKS, parse(in) == parse(out) with "
+        "nothing dropped");
+    axl_string_free(s);
+    axl_string_free(da);
+    axl_string_free(db);
+}
+
+static void
+test_reformat_ascii_cdata(void)
+{
+    const AxlXmlFlags f = AXL_XML_DEFAULT | AXL_XML_REFORMAT_ASCII_OUT;
+
+    test_check(ASCII_CASE("<c><![CDATA[\xC3\xA9" "ab]]></c>", f,
+                          "<c>&#xE9;<![CDATA[ab]]></c>"),
+        "ascii-cdata: an escape at the start opens no empty section");
+    test_check(ASCII_CASE("<c><![CDATA[a\xC3\xA9" "b]]></c>", f,
+                          "<c><![CDATA[a]]>&#xE9;<![CDATA[b]]></c>"),
+        "ascii-cdata: an escape in the middle closes and reopens");
+    test_check(ASCII_CASE("<c><![CDATA[ab\xC3\xA9]]></c>", f,
+                          "<c><![CDATA[ab]]>&#xE9;</c>"),
+        "ascii-cdata: an escape at the end leaves no empty section");
+    test_check(ASCII_CASE("<c><![CDATA[\xC3\xA9\xC3\xA9]]></c>", f,
+                          "<c>&#xE9;&#xE9;</c>"),
+        "ascii-cdata: an all-escaped section is references only");
+    test_check(ASCII_CASE("<c><![CDATA[a\xC3\xA9\xE2\x82\xAC\x01\xFF" "b"
+                          "\xC3\xA9" "c]]></c>", f,
+                          "<c><![CDATA[a]]>&#xE9;&#x20AC;&#x2401;&#xFF;"
+                          "<![CDATA[b]]>&#xE9;<![CDATA[c]]></c>"),
+        "ascii-cdata: adjacent escapes (non-ASCII, a control, a stray byte) "
+        "share one gap");
+    test_check(ASCII_CASE("<c><![CDATA[<x>&]]><![CDATA[]]></c>", f,
+                          "<c><![CDATA[<x>&]]><![CDATA[]]></c>"),
+        "ascii-cdata: a section with nothing to escape, an empty one "
+        "included, is copied");
+    test_check(ASCII_CASE("<c><![CDATA[a]\xC3\xA9]>]]></c>", f,
+                          "<c><![CDATA[a]]]>&#xE9;<![CDATA[]>]]></c>"),
+        "ascii-cdata: brackets either side of a gap stay inside sections");
+    test_check(ASCII_CASE("<c><![CDATA[a\t\r\nb]]></c>", f,
+                          "<c><![CDATA[a\t\r\nb]]></c>"),
+        "ascii-cdata: TAB, CR and LF are not escaped");
+
+    /* It reads back as the same character data, in several runs. */
+    AxlString *s = axl_string_new(NULL);
+    static const char mid[] = "<c><![CDATA[a\xC3\xA9" "b]]></c>";
+    AxlStatus rc = reformat_to(mid, sizeof(mid) - 1, f, s, NULL, NULL, NULL);
+    AxlString *d = axl_string_new(NULL);
+    dump_tokens(axl_string_str(s), axl_string_len(s), AXL_XML_DEFAULT, d);
+    test_check(rc == AXL_OK && axl_strcmp(axl_string_str(d),
+        "S:c|T!\"a\"|T:\"\xC3\xA9\"|T!\"b\"|E:c|D") == 0,
+        "ascii-cdata: the split section reads back as its text, in runs");
+    static const char beside[] = "<a>x<![CDATA[\xC3\xA9]]>y</a>";
+    rc = reformat_to(beside, sizeof(beside) - 1, f, s, NULL, NULL, NULL);
+    dump_tokens(axl_string_str(s), axl_string_len(s), AXL_XML_DEFAULT, d);
+    test_check(rc == AXL_OK && str_equals(s, "<a>x&#xE9;y</a>") &&
+               axl_strcmp(axl_string_str(d),
+                          "S:a|T:\"x\xC3\xA9y\"|E:a|D") == 0,
+        "ascii-cdata: escapes beside text join it as one run");
+    axl_string_free(d);
+    axl_string_free(s);
+}
+
+static void
+test_reformat_ascii_controls(void)
+{
+    static const char in[] =
+        "<r a=\"x\0y\x01z\x1B\" b=\"\t\r\n\">"
+        "a\0" "b\x01" "c\x1B" "d\te\nf\rg\x1F\x7F</r>";
+
+    test_check(ASCII_CASE(in, AXL_XML_DEFAULT | AXL_XML_REFORMAT_ASCII_OUT,
+        "<r a=\"x&#x2400;y&#x2401;z&#x241B;\" b=\"\t\r\n\">"
+        "a&#x2400;b&#x2401;c&#x241B;d\te\nf\rg&#x241F;\x7F</r>"),
+        "ascii-c0: NUL, 0x01, 0x1B and 0x1F become Control Pictures in text "
+        "and attribute values; TAB, LF, CR and DEL are written as they came");
+}
+
+typedef struct {
+    const char *in;
+    size_t      len;
+    uint32_t    line;
+    uint32_t    col;
+    const char *msg;
+    const char *dropped;   ///< output with DROP_MARKUP too; NULL: not run
+} AsciiRefusal;
+
+#define AR(in, line, col, msg, dropped) \
+    { (in), sizeof(in) - 1, (line), (col), (msg), (dropped) }
+
+static const AsciiRefusal ASCII_REFUSED[] = {
+    AR("<?xml version=\"1.0\" encoding=\"\xC3\xA9\"?><r/>", 1, 31,
+       "non-ASCII in the XML declaration with AXL_XML_REFORMAT_ASCII_OUT",
+       "<r/>"),
+    AR("<r><?p\xC3\xA9 d?></r>", 1, 7,
+       "non-ASCII in a processing instruction target with "
+       "AXL_XML_REFORMAT_ASCII_OUT", "<r/>"),
+    AR("<r><?p d\xC3\xA9?></r>", 1, 9,
+       "non-ASCII in a processing instruction with "
+       "AXL_XML_REFORMAT_ASCII_OUT", "<r/>"),
+    AR("<r><!--x\xC3\xA9--></r>", 1, 9,
+       "non-ASCII in a comment with AXL_XML_REFORMAT_ASCII_OUT", "<r/>"),
+    AR("<r>\n<!--\xFF--></r>", 2, 5,
+       "non-ASCII in a comment with AXL_XML_REFORMAT_ASCII_OUT",
+       "<r>\n</r>"),
+    AR("\xEF\xBB\xBF<!--\xC3\xA9--><r/>", 1, 5,
+       "non-ASCII in a comment with AXL_XML_REFORMAT_ASCII_OUT", "<r/>"),
+    AR("<!DOCTYPE r\xC3\xA9><r/>", 1, 12,
+       "non-ASCII in a DOCTYPE with AXL_XML_REFORMAT_ASCII_OUT", "<r/>"),
+    AR("<!DOCTYPE r SYSTEM \"\xC3\xA9\"><r/>", 1, 21,
+       "non-ASCII in a DOCTYPE with AXL_XML_REFORMAT_ASCII_OUT", "<r/>"),
+    AR("<!DOCTYPE r [<!ENTITY e \"\xC3\xA9\">]><r/>", 1, 26,
+       "non-ASCII in a DOCTYPE with AXL_XML_REFORMAT_ASCII_OUT", "<r/>"),
+    AR("<?xml version=\"1.0\" encoding=\"\x01\"?><r/>", 1, 31,
+       "control character in the XML declaration with "
+       "AXL_XML_REFORMAT_ASCII_OUT", "<r/>"),
+    AR("<r><?p\x01 d?></r>", 1, 7,
+       "control character in a processing instruction target with "
+       "AXL_XML_REFORMAT_ASCII_OUT", "<r/>"),
+    AR("<r><?p d\x1B?></r>", 1, 9,
+       "control character in a processing instruction with "
+       "AXL_XML_REFORMAT_ASCII_OUT", "<r/>"),
+    AR("<r><!--\0--></r>", 1, 8,
+       "control character in a comment with AXL_XML_REFORMAT_ASCII_OUT",
+       "<r/>"),
+    AR("<!DOCTYPE r\x01><r/>", 1, 12,
+       "control character in a DOCTYPE with AXL_XML_REFORMAT_ASCII_OUT",
+       "<r/>"),
+    AR("<r><!--\x01\xC3\xA9--></r>", 1, 8,
+       "control character in a comment with AXL_XML_REFORMAT_ASCII_OUT",
+       "<r/>"),
+    /* The reader's error wins when it stops the parse first: earlier in
+       the document, or inside the same construct. */
+    AR("<r/><!--\xC3\xA9", 1, 11, "unterminated comment", NULL),
+    AR("<r><!--\xC3\xA9--><a></r>", 1, 8,
+       "non-ASCII in a comment with AXL_XML_REFORMAT_ASCII_OUT", NULL),
+    AR("<r><a></r><!--\xC3\xA9-->", 1, 11, "mismatched end tag", NULL),
+    /* Names: the reader's own refusal, with or without the flag. */
+    AR("<r\xC3\xA9/>", 1, 3, "expected element/attribute name", NULL),
+    AR("<r \xC3\xA9=\"1\"/>", 1, 4, "expected element/attribute name", NULL),
+};
+
+static void
+test_reformat_ascii_refused(void)
+{
+    AxlString *s = axl_string_new(NULL);
+    size_t     n = sizeof(ASCII_REFUSED) / sizeof(ASCII_REFUSED[0]);
+
+    for (size_t i = 0; i < n; i++) {
+        const AsciiRefusal *c    = &ASCII_REFUSED[i];
+        uint32_t            line = 0;
+        uint32_t            col  = 0;
+        const char         *msg  = NULL;
+        AxlStatus           rc   = reformat_to(c->in, c->len,
+                                               AXL_XML_INDENT(2) |
+                                               AXL_XML_REFORMAT_ASCII_OUT,
+                                               s, &line, &col, &msg);
+        bool ok = rc == AXL_INVALID && line == c->line && col == c->col &&
+                  msg != NULL && axl_strcmp(msg, c->msg) == 0 &&
+                  axl_string_len(s) == 0;
+        if (!ok) {
+            axl_printf("    case %u: rc=%d %u:%u '%s' out=%u\n", (unsigned)i,
+                       (int)rc, (unsigned)line, (unsigned)col,
+                       msg != NULL ? msg : "(null)",
+                       (unsigned)axl_string_len(s));
+        }
+        test_check(ok, "ascii-refused: markup with no ASCII spelling is "
+                   "AXL_INVALID at its byte, writing nothing");
+        if (c->dropped == NULL) {
+            continue;
+        }
+        rc = reformat_to(c->in, c->len,
+                         AXL_XML_DEFAULT | AXL_XML_REFORMAT_ASCII_OUT |
+                         AXL_XML_REFORMAT_DROP_MARKUP, s, NULL, NULL, NULL);
+        test_check(rc == AXL_OK && str_equals(s, c->dropped),
+            "ascii-refused: with DROP_MARKUP the same markup is left out, "
+            "not judged");
+    }
+
+    test_check(ASCII_CASE("<r><!--\t\r\n--><?p\td\r\n?></r>",
+                          AXL_XML_DEFAULT | AXL_XML_REFORMAT_ASCII_OUT,
+                          "<r><!--\t\r\n--><?p\td\r\n?></r>"),
+        "ascii-refused: TAB, CR and LF in markup are written as they came");
+    AxlStatus rc = reformat_to(ASCII_REFUSED[3].in, ASCII_REFUSED[3].len,
+                               AXL_XML_DEFAULT, s, NULL, NULL, NULL);
+    test_check(rc == AXL_OK && str_equals(s, "<r><!--x\xC3\xA9--></r>"),
+        "ascii-refused: control -- without the flag the comment is copied");
+    axl_string_free(s);
+}
+
+static void
+test_reformat_ascii_bom(void)
+{
+    static const char in[] = "\xEF\xBB\xBF<r>\xC3\xA9\xEF\xBB\xBF</r>";
+
+    test_check(ASCII_CASE(in, AXL_XML_DEFAULT | AXL_XML_REFORMAT_ASCII_OUT,
+                          "<r>&#xE9;&#xFEFF;</r>"),
+        "ascii-bom: the leading mark is not written; U+FEFF in text is a "
+        "reference");
+    test_check(ASCII_CASE(in, AXL_XML_DEFAULT | AXL_XML_REFORMAT_ASCII_OUT |
+                          AXL_XML_REFORMAT_DROP_MARKUP,
+                          "<r>&#xE9;&#xFEFF;</r>"),
+        "ascii-bom: not written with DROP_MARKUP either");
+    AxlString *s  = axl_string_new(NULL);
+    AxlStatus  rc = reformat_to(in, sizeof(in) - 1, AXL_XML_DEFAULT, s,
+                                NULL, NULL, NULL);
+    test_check(rc == AXL_OK && str_equals(s, in),
+        "ascii-bom: control -- without the flag the mark is kept");
+    axl_string_free(s);
+}
+
+/* With LATIN1_OUT too, the output is ASCII_OUT's alone: the stray-byte
+   mapping is the same, and LATIN1_OUT's raw U+2400 for a NUL never
+   appears. */
+static void
+test_reformat_ascii_with_latin1(void)
+{
+    AxlString *a = axl_string_new(NULL);
+    AxlString *b = axl_string_new(NULL);
+    static const char in[] =
+        "<r a=\"\xFF\0\"><t>\x80\0\xC3\xA9\xC3</t>"
+        "<c><![CDATA[\0\xFF" "x]]></c></r>";
+
+    AxlStatus ra = reformat_to(in, sizeof(in) - 1,
+                               AXL_XML_INDENT(2) | AXL_XML_REFORMAT_ASCII_OUT,
+                               a, NULL, NULL, NULL);
+    AxlStatus rb = reformat_to(in, sizeof(in) - 1,
+                               AXL_XML_INDENT(2) | AXL_XML_REFORMAT_ASCII_OUT |
+                               AXL_XML_REFORMAT_LATIN1_OUT,
+                               b, NULL, NULL, NULL);
+    test_check(ra == AXL_OK && rb == AXL_OK && dumps_equal(a, b) &&
+               all_ascii(b) && str_equals(a,
+        "<r a=\"&#xFF;&#x2400;\">\n  <t>&#x80;&#x2400;&#xE9;&#xC3;</t>\n"
+        "  <c>&#x2400;&#xFF;<![CDATA[x]]></c>\n</r>\n"),
+        "ascii-latin1: with LATIN1_OUT the output is ASCII_OUT's alone");
+    axl_string_free(a);
+    axl_string_free(b);
+}
+
+static void
+test_reformat_ascii_with_strict(void)
+{
+    AxlString  *s    = axl_string_new(NULL);
+    uint32_t    line = 0;
+    uint32_t    col  = 0;
+    const char *msg  = NULL;
+    const AxlXmlFlags f = AXL_XML_DEFAULT | AXL_XML_REFORMAT_ASCII_OUT |
+                          AXL_XML_UTF8_STRICT;
+
+    static const char ok[] = "<r a=\"\xC3\xA9\">\x01\xF0\x9F\x98\x80</r>";
+    AxlStatus rc = reformat_to(ok, sizeof(ok) - 1, f, s, &line, &col, &msg);
+    test_check(rc == AXL_OK && msg == NULL &&
+               str_equals(s, "<r a=\"&#xE9;\">&#x2401;&#x1F600;</r>"),
+        "ascii-strict: well-formed input is referenced, controls mapped");
+
+    static const char bad[] = "<r>\xC3</r>";
+    rc = reformat_to(bad, sizeof(bad) - 1, f, s, &line, &col, &msg);
+    test_check(rc == AXL_INVALID && line == 1 && col == 4 && msg != NULL &&
+               axl_strcmp(msg, "ill-formed UTF-8: truncated sequence") == 0 &&
+               axl_string_len(s) == 0,
+        "ascii-strict: an ill-formed byte is UTF8_STRICT's error");
+
+    static const char in_comment[] = "<r><!--\xC3--></r>";
+    rc = reformat_to(in_comment, sizeof(in_comment) - 1, f, s,
+                     &line, &col, &msg);
+    test_check(rc == AXL_INVALID && line == 1 && col == 8 && msg != NULL &&
+               axl_strcmp(msg, "ill-formed UTF-8: truncated sequence") == 0 &&
+               axl_string_len(s) == 0,
+        "ascii-strict: inside markup too, UTF8_STRICT's error comes first");
+
+    static const char later[] = "<r><!--\xC3\xA9--><a>\xC3</a></r>";
+    rc = reformat_to(later, sizeof(later) - 1, f, s, &line, &col, &msg);
+    test_check(rc == AXL_INVALID && line == 1 && col == 16 && msg != NULL &&
+               axl_strcmp(msg, "ill-formed UTF-8: truncated sequence") == 0 &&
+               axl_string_len(s) == 0,
+        "ascii-strict: an ill-formed byte after a refused comment still "
+        "wins: the strict scan runs first");
+    axl_string_free(s);
+}
+
+/* Reformat "<r>" + @p fill x's + @p tail with ASCII_OUT | @p extra, and
+   compare to "<r>" + the x's + @p want. With fill 4093 the writer's string
+   reaches the 4 KiB drain exactly at the first text piece, so a character
+   cut there is split across a drain AND a join. */
+static bool
+ascii_drain_case(size_t fill, const char *tail, size_t tail_len,
+                 AxlXmlFlags extra, const char *want)
+{
+    AxlString *in = axl_string_new("<r>");
+    AxlString *w  = axl_string_new("<r>");
+    AxlString *s  = axl_string_new(NULL);
+    for (size_t i = 0; i < fill; i++) {
+        axl_string_append_c(in, 'x');
+        axl_string_append_c(w, 'x');
+    }
+    axl_string_append_len(in, tail, tail_len);
+    axl_string_append(w, want);
+    AxlStatus rc = reformat_to(axl_string_str(in), axl_string_len(in),
+                               AXL_XML_DEFAULT | AXL_XML_REFORMAT_ASCII_OUT |
+                               extra, s, NULL, NULL, NULL);
+    bool ok = rc == AXL_OK && dumps_equal(s, w) && all_ascii(s);
+    axl_string_free(in);
+    axl_string_free(w);
+    axl_string_free(s);
+    return ok;
+}
+
+#define ASCII_DRAIN(tail, extra, want) \
+    ascii_drain_case(4093, (tail), sizeof(tail) - 1, (extra), (want))
+
+static void
+test_reformat_ascii_across_drain(void)
+{
+    const AxlXmlFlags dm = AXL_XML_REFORMAT_DROP_MARKUP;
+
+    test_check(ASCII_DRAIN("\xC3<!--c-->\xA9 </r>", dm, "&#xE9; </r>"),
+        "ascii-drain: a 2-byte character cut at a drain and a join is one "
+        "reference");
+    test_check(ASCII_DRAIN("\xF0<!--c-->\x9F\x98\x80</r>", dm,
+                           "&#x1F600;</r>") &&
+               ASCII_DRAIN("\xF0\x9F<!--c-->\x98\x80</r>", dm,
+                           "&#x1F600;</r>") &&
+               ASCII_DRAIN("\xF0\x9F\x98<!--c-->\x80</r>", dm,
+                           "&#x1F600;</r>"),
+        "ascii-drain: a 4-byte character cut 1|3, 2|2 and 3|1 is one "
+        "reference");
+    test_check(ASCII_DRAIN("\xF0<!---->\x9F\x98<!---->\x80</r>", dm,
+                           "&#x1F600;</r>"),
+        "ascii-drain: a 4-byte character over two joins is one reference");
+    test_check(ASCII_DRAIN("\xFF<!--c-->y</r>", dm, "&#xFF;y</r>") &&
+               ASCII_DRAIN("\xC3<!--c-->!</r>", dm, "&#xC3;!</r>"),
+        "ascii-drain: a stray byte, and a prefix the join does not "
+        "complete, at the boundary are Latin-1 references");
+    test_check(ASCII_DRAIN("\xC3<!--c--></r>", dm, "&#xC3;</r>"),
+        "ascii-drain: a held prefix the element ends is still written");
+    test_check(ASCII_DRAIN("\xC3<!--c--><b/></r>", dm, "&#xC3;<b/></r>"),
+        "ascii-drain: a held prefix is written before a child's start tag");
+    test_check(ASCII_CASE("<r a=\"\xC3\" b=\"\xF0\x9F\"/>",
+                          AXL_XML_DEFAULT | AXL_XML_REFORMAT_ASCII_OUT,
+                          "<r a=\"&#xC3;\" b=\"&#xF0;&#x9F;\"/>"),
+        "ascii-drain: a cut prefix ending an attribute value is referenced "
+        "byte by byte, never carried to the next");
+    test_check(ASCII_DRAIN("\xC3<!--c--><![CDATA[\xA9]]></r>", dm,
+                           "&#xC3;&#xA9;</r>"),
+        "ascii-drain: CDATA after a held prefix does not complete it");
+    test_check(ASCII_DRAIN("\xC3<!--c-->\xA9</r>", 0,
+                           "&#xC3;<!--c-->&#xA9;</r>"),
+        "ascii-drain: without DROP_MARKUP the comment separates the bytes");
+    test_check(ASCII_DRAIN("]]\xC3<!--c-->></r>", dm, "]]&#xC3;></r>") &&
+               ASCII_DRAIN("]]<!--c-->\xC3\xA9></r>", dm, "]]&#xE9;></r>") &&
+               ASCII_DRAIN("]]<!--c-->></r>", dm, "]]&gt;</r>"),
+        "ascii-drain: a reference between ]] and > needs no &gt;; a direct "
+        "join still gets one");
+}
+
+static void
+test_reformat_ascii_flag_shape(void)
+{
+    AxlString *s = axl_string_new(NULL);
+
+    test_check(AXL_XML_REFORMAT_ASCII_OUT == ((AxlXmlFlags)1 << 29),
+        "ascii-flag: AXL_XML_REFORMAT_ASCII_OUT is bit 29");
+    test_check((AXL_XML_REFORMAT_KNOWN_MASK & AXL_XML_REFORMAT_ASCII_OUT) != 0,
+        "ascii-flag: reformat accepts it");
+    AxlXmlWriter w;
+    AxlString   *ws = axl_string_new(NULL);
+    axl_xml_writer_init(&w, ws, AXL_XML_REFORMAT_ASCII_OUT);
+    test_check(axl_xml_writer_error(&w),
+        "ascii-flag: the writer refuses AXL_XML_REFORMAT_ASCII_OUT");
+    axl_xml_writer_finish(&w);
+    axl_string_free(ws);
+    dump_tokens("<r/>", 4, AXL_XML_REFORMAT_ASCII_OUT, s);
+    test_check(axl_strcmp(axl_string_str(s),
+        "!ERR 1:1 unknown reader flag") == 0,
+        "ascii-flag: the reader refuses AXL_XML_REFORMAT_ASCII_OUT");
+    axl_string_free(s);
+}
+
+// ---------------------------------------------------------------------------
+// AXL_XML_REFORMAT_RECOVER
+// ---------------------------------------------------------------------------
+
+#define RECOVER_F (AXL_XML_INDENT(2) | AXL_XML_REFORMAT_RECOVER)
+
+/* One malformed input and its exact recovered output under RECOVER_F. */
+typedef struct {
+    const char *in;
+    size_t      len;
+    const char *want;
+    const char *what;
+} RecoverCase;
+
+#define RC(in, want, what) { (in), sizeof(in) - 1, (want), (what) }
+
+/* Two inputs other tests reuse: the legacy split, and every construct. */
+static const char RECOVER_LEGACY[] =
+    "<r>\r\n  <a>v</a>\r\n  <M></M\r\n  odifier>\r\n</r>";
+static const char RECOVER_EVERY[] =
+    "\xEF\xBB\xBF<?xml version=\"1.0\"?>"
+    "<!DOCTYPE r [<!ENTITY e \"a>b\">]><!--c--><?pi d?>"
+    "<!-- a > b --><!X 'q>'><r><![CDATA[x<y]]><a/><b>t</b><x></r>";
+
+static const RecoverCase RECOVER_CASES[] = {
+    RC("<r><a>v</a><b x=\"1\"",
+       "<r>\n  <a>v</a>\n  <b x=\"1\"\n",
+       "a tag cut short at the end is written as it stands"),
+    RC("<r>a < b<3</r>",
+       "<r>a < b<3</r>\n",
+       "a '<' before a space or a digit is text (in a leaf)"),
+    RC("<r><a/>x < y</r>",
+       "<r>\n  <a/>\n  x < y\n</r>\n",
+       "a stray '<' is text (on its own line)"),
+    RC("<r>x</r><",
+       "<r>x</r>\n<\n",
+       "a '<' that is the last byte is text"),
+    RC("<r>x<",
+       "<r>\n  x<\n",
+       "a '<' ending a text run stays in it"),
+    RC("<r>x</r><a",
+       "<r>x</r>\n<a\n",
+       "a '<' with no '>' runs to the end, as it stands"),
+    RC("<a><b>x</a></b>",
+       "<a>\n  <b>x</a>\n</b>\n",
+       "mismatched nesting: depth follows the tags, not the names"),
+    RC("<a><b></a></b>",
+       "<a>\n  <b></a>\n</b>\n",
+       "a start tag right before an end tag is one line, names unchecked"),
+    RC("<r><a></a></r></r></r><b><c/></b>",
+       "<r>\n  <a></a>\n</r>\n</r>\n</r>\n<b>\n  <c/>\n</b>\n",
+       "an end tag below depth 0 is clamped there"),
+    RC("<r><a><b>v</b>",
+       "<r>\n  <a>\n    <b>v</b>\n",
+       "elements left open at the end"),
+    RC("<r><a b=\"x>y</a></r>",
+       "<r>\n  <a b=\"x>y</a></r>\n",
+       "an unclosed quote runs to the end, as it stands"),
+    RC("<r><a b=\"x>y\" c='1>2'>t</a><p q=don't>u</p></r>",
+       "<r>\n  <a b=\"x>y\" c='1>2'>t</a>\n  <p q=don't>u</p>\n</r>\n",
+       "a '>' inside a quoted value does not end the tag; a quote that "
+       "does not follow '=' opens nothing"),
+    RC(RECOVER_LEGACY,
+       "<r>\n  <a>v</a>\n  <M></M odifier>\n</r>\n",
+       "the legacy </M CRLF odifier> split is one line"),
+    RC("<r><Na\r\nme a=\"1\r\n2\"\tb='\t'>v</Name></r>",
+       "<r>\n  <Na me a=\"1 2\" b='\t'>v</Name>\n</r>\n",
+       "a CRLF split in a start tag's name and in a value is one line"),
+    RC(RECOVER_EVERY,
+       "\xEF\xBB\xBF<?xml version=\"1.0\"?>\n"
+       "<!DOCTYPE r [<!ENTITY e \"a>b\">]>\n<!--c-->\n<?pi d?>\n"
+       "<!-- a > b -->\n<!X 'q>'>\n<r>\n  <![CDATA[x<y]]>\n  <a/>\n"
+       "  <b>t</b>\n  <x></r>\n",
+       "every construct on its own line, the byte order mark kept"),
+    RC("<r><!--open",
+       "<r>\n  <!--open\n",
+       "an unterminated comment runs to the end"),
+    RC("<r><![CDATA[a]]><?p d",
+       "<r>\n  <![CDATA[a]]>\n  <?p d\n",
+       "CDATA on its own line; an unterminated PI runs to the end"),
+    RC("<r><a> </a><b>\r\n</b><c><![CDATA[k]]></c></x>",
+       "<r>\n  <a> </a>\n  <b>\r\n</b>\n  <c><![CDATA[k]]></c>\n</x>\n",
+       "a leaf keeps its text, whitespace and CDATA included"),
+    RC("<r>\r\n  <a/>\r\n  one\r\n  two  \r\n<b/></x>",
+       "<r>\n  <a/>\n  \r\n  one\r\n  two  \r\n\n  <b/>\n</x>\n",
+       "whitespace-only text is dropped; other text is copied raw"),
+    RC("<r>&amp;<a/>&#xE9;</r",
+       "<r>\n  &amp;\n  <a/>\n  &#xE9;\n</r\n",
+       "references are text, copied as they came"),
+    RC("<r><a>t</a",
+       "<r>\n  <a>\n    t\n  </a\n",
+       "an unterminated end tag dedents but forms no leaf"),
+    RC("<x><a / >v</a><a />",
+       "<x>\n  <a / >v</a>\n  <a />\n",
+       "'/' then a space before '>' is a start tag; whitespace runs are one "
+       "space"),
+    RC("<!DOCTYPE r [ <!-- don't --> <!ENTITY e 'a]>'> ]><r><a/>",
+       "<!DOCTYPE r [ <!-- don't --> <!ENTITY e 'a]>'> ]>\n<r>\n  <a/>\n",
+       "a DOCTYPE steps over its subset's comments and literals"),
+    RC("<r><![CDA>x<![CDA",
+       "<r>\n  <![CDA>\n  x\n  <![CDA\n",
+       "a cut CDATA opener is a declaration, terminated or not"),
+    RC("<r><!-->x-->",
+       "<r>\n  <!-->x-->\n",
+       "a comment's end is searched after its opener"),
+    RC("<r><a b=\"1>2\"/><c d='>'/></x>",
+       "<r>\n  <a b=\"1>2\"/>\n  <c d='>'/>\n</x>\n",
+       "a '>' inside a quoted value does not end an empty-element tag"),
+};
+
+/* No construct of @p s is broken by a line break: each `<` that starts
+   one (by the contract's rule) finds its end before the next LF, except
+   one that runs unterminated to the end of the output. Its own scanner,
+   not the library's, so a shared mistake cannot hide. */
+static bool
+no_construct_split(const char *s, size_t n)
+{
+    size_t i = 0;
+    while (i < n) {
+        if (s[i] != '<' || i + 1 >= n) {
+            i++;
+            continue;
+        }
+        unsigned char c = (unsigned char)s[i + 1];
+        bool starts = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                      c == '_' || c == ':' || c >= 0x80 || c == '/' ||
+                      c == '!' || c == '?';
+        if (!starts) {
+            i++;
+            continue;
+        }
+        const char *end = NULL;
+        size_t      j   = i + 2;
+        if (axl_strncmp(s + i, "<!--", 4) == 0) {
+            for (j = i + 4; j + 2 < n && end == NULL; j++) {
+                end = axl_strncmp(s + j, "-->", 3) == 0 ? s + j + 3 : NULL;
+            }
+        } else if (axl_strncmp(s + i, "<![CDATA[", 9) == 0) {
+            for (j = i + 9; j + 2 < n && end == NULL; j++) {
+                end = axl_strncmp(s + j, "]]>", 3) == 0 ? s + j + 3 : NULL;
+            }
+        } else if (c == '?') {
+            for (; j + 1 < n && end == NULL; j++) {
+                end = axl_strncmp(s + j, "?>", 2) == 0 ? s + j + 2 : NULL;
+            }
+        } else {
+            char quote = 0;
+            bool eq    = false;
+            for (; j < n && end == NULL; j++) {
+                if (quote == 0 && c == '!' &&
+                    axl_strncmp(s + j, "<!--", 4) == 0)
+                {
+                    while (j + 2 < n && axl_strncmp(s + j, "-->", 3) != 0) {
+                        j++;
+                    }
+                    j += 2;
+                } else if (quote != 0) {
+                    quote = s[j] == quote ? 0 : quote;
+                } else if (s[j] == '>') {
+                    end = s + j + 1;
+                } else if ((s[j] == '"' || s[j] == '\'') && (eq || c == '!')) {
+                    quote = s[j];
+                } else if (s[j] != ' ' && s[j] != '\t') {
+                    eq = s[j] == '=';
+                }
+            }
+        }
+        if (end == NULL) {
+            /* Unterminated: it must be the last thing written, so the
+               only line break after it is the final one. */
+            for (size_t k = i; k + 1 < n; k++) {
+                if (s[k] == '\n') {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for (const char *p = s + i; p < end; p++) {
+            if (*p == '\n') {
+                return false;
+            }
+        }
+        i = (size_t)(end - s);
+    }
+    return true;
+}
+
+static void
+test_reformat_recover_cases(void)
+{
+    AxlString *s = axl_string_new(NULL);
+    size_t     n = sizeof(RECOVER_CASES) / sizeof(RECOVER_CASES[0]);
+    bool       all_unsplit = true;
+    bool       all_errs    = true;
+
+    for (size_t i = 0; i < n; i++) {
+        const RecoverCase *c = &RECOVER_CASES[i];
+        uint32_t    sl = 0, sc = 0, rl = 0, rcol = 0;
+        const char *sm = NULL;
+        const char *rm = NULL;
+
+        AxlStatus strict = reformat_to(c->in, c->len, AXL_XML_INDENT(2), s,
+                                       &sl, &sc, &sm);
+        bool strict_empty = axl_string_len(s) == 0;
+        AxlStatus rc = reformat_to(c->in, c->len, RECOVER_F, s,
+                                   &rl, &rcol, &rm);
+        bool exact = rc == AXL_OK && str_equals(s, c->want);
+        if (!exact) {
+            axl_printf("    case %u: rc=%d got '%s'\n", (unsigned)i, (int)rc,
+                       axl_string_str(s));
+        }
+        test_check(exact, c->what);
+        all_unsplit = all_unsplit &&
+                      no_construct_split(axl_string_str(s),
+                                         axl_string_len(s));
+        all_errs = all_errs && strict == AXL_INVALID && strict_empty &&
+                   sm != NULL && rm != NULL && axl_strcmp(sm, rm) == 0 &&
+                   sl == rl && sc == rcol && sl != 0;
+    }
+    test_check(all_unsplit && n >= 20,
+        "recover: no construct is split across lines, over every case");
+    test_check(all_errs,
+        "recover: err_line/err_col/err_msg are the strict run's first error "
+        "(which returned AXL_INVALID with nothing written)");
+
+    /* Pinned once, so the comparison above cannot pass on two equal
+       wrong answers. */
+    uint32_t    line = 0, col = 0;
+    const char *msg  = NULL;
+    AxlStatus   rc   = reformat_to(RECOVER_LEGACY,
+                                   sizeof(RECOVER_LEGACY) - 1, RECOVER_F, s,
+                                   &line, &col, &msg);
+    test_check(rc == AXL_OK && line == 4 && col == 3 && msg != NULL &&
+               axl_strcmp(msg, "expected '>' to close end tag") == 0,
+        "recover: AXL_OK, with the first error's position and message");
+
+    /* The checker can fail: a split construct is seen. */
+    test_check(!no_construct_split("<a\nb>", 5) &&
+               !no_construct_split("<a\n<b x='\n", 10) &&
+               !no_construct_split("x<!--a\n-->", 10) &&
+               no_construct_split("<a>\n</a>", 8),
+        "recover: control -- the split checker sees a broken construct");
+    axl_string_free(s);
+}
+
+/* Well-formed input: byte-identical output with and without the flag,
+   err_msg NULL, across the existing reformat corpus and flag mixes. */
+static void
+test_reformat_recover_wellformed(void)
+{
+    AxlString *a   = axl_string_new(NULL);
+    AxlString *b   = axl_string_new(NULL);
+    AxlString *fix = axl_string_new(NULL);
+    fixture_build(fix, true, 50);
+
+    static const char markup[] =
+        "\xEF\xBB\xBF<!DOCTYPE r><!--a--><r><?p d?><p>hi <b>x</b> <i/>!</p>"
+        "<q><b>x</b>tail</q><w> </w></r><!--z-->";
+    static const char nonascii[] =
+        "<r a=\"\xC3\xA9\xFF\">\x80<c><![CDATA[\xC3\xA9<\x01>]]></c>\0</r>";
+    const struct { const char *in; size_t len; } docs[] = {
+        { REFORMAT_IN,  sizeof(REFORMAT_IN) - 1 },
+        { REFORMAT_OUT, sizeof(REFORMAT_OUT) - 1 },
+        { markup,       sizeof(markup) - 1 },
+        { ASCII_IN,     sizeof(ASCII_IN) - 1 },
+        { nonascii,     sizeof(nonascii) - 1 },
+        { axl_string_str(fix), axl_string_len(fix) },
+    };
+    const AxlXmlFlags mixes[] = {
+        AXL_XML_INDENT(2),
+        AXL_XML_DEFAULT,
+        AXL_XML_INDENT(4) | AXL_XML_REFORMAT_KEEP_BLANKS,
+        AXL_XML_INDENT(2) | AXL_XML_REFORMAT_DROP_MARKUP,
+        AXL_XML_INDENT(2) | AXL_XML_REFORMAT_LATIN1_OUT,
+        AXL_XML_INDENT(2) | AXL_XML_REFORMAT_ASCII_OUT |
+            AXL_XML_REFORMAT_DROP_MARKUP,
+    };
+    bool   same  = true;
+    size_t runs  = 0;
+    for (size_t d = 0; d < sizeof(docs) / sizeof(docs[0]); d++) {
+        for (size_t m = 0; m < sizeof(mixes) / sizeof(mixes[0]); m++) {
+            const char *msg = "x";
+            AxlStatus ra = reformat_to(docs[d].in, docs[d].len, mixes[m], a,
+                                       NULL, NULL, NULL);
+            AxlStatus rb = reformat_to(docs[d].in, docs[d].len,
+                                       mixes[m] | AXL_XML_REFORMAT_RECOVER,
+                                       b, NULL, NULL, &msg);
+            if (ra != AXL_OK) {
+                continue;  /* e.g. ASCII_OUT without DROP_MARKUP */
+            }
+            runs++;
+            if (rb != AXL_OK || msg != NULL || !dumps_equal(a, b) ||
+                axl_string_len(a) == 0)
+            {
+                axl_printf("    doc %u mix %u differs\n", (unsigned)d,
+                           (unsigned)m);
+                same = false;
+            }
+        }
+    }
+    test_check(same && runs == 36,
+        "recover-wf: well-formed input is byte-identical with and without "
+        "RECOVER, err_msg NULL, over the reformat corpus and flag mixes");
+    axl_string_free(a);
+    axl_string_free(b);
+    axl_string_free(fix);
+}
+
+static void
+test_reformat_recover_ascii(void)
+{
+    const AxlXmlFlags f = RECOVER_F | AXL_XML_REFORMAT_ASCII_OUT;
+    AxlString  *s    = axl_string_new(NULL);
+    uint32_t    line = 0, col = 0;
+    const char *msg  = NULL;
+
+    static const char bad[] =
+        "\xEF\xBB\xBF<r\xC3\xA9 a\xE2\x82\xAC=\"\xFF\x01\">"
+        "<!--\xC3\xA9\x02--><?p\xC3\xA9 \xF0\x9F\x98\x80?>"
+        "<!DOCTYPE \xC3\xA9>t\xC3\xA9\x80\0</x>"
+        "<c><![CDATA[a\xC3\xA9" "b]]></c><d e=\"\xC3\xA9";
+    AxlStatus rc = reformat_to(bad, sizeof(bad) - 1, f, s, &line, &col, &msg);
+    test_check(rc == AXL_OK && all_ascii(s) && str_equals(s,
+        "<r&#xE9; a&#x20AC;=\"&#xFF;&#x2401;\">\n"
+        "  <!--&#xE9;&#x2402;-->\n"
+        "  <?p&#xE9; &#x1F600;?>\n"
+        "  <!DOCTYPE &#xE9;>\n"
+        "  t&#xE9;&#x80;&#x2400;\n"
+        "</x>\n"
+        "<c><![CDATA[a]]>&#xE9;<![CDATA[b]]></c>\n"
+        "<d e=\"&#xE9;\n"),
+        "recover-ascii: names, values, comments, PIs, the DOCTYPE, text, "
+        "CDATA and an unterminated tag are all escaped; all ASCII");
+    test_check(line == 1 && col == 3 && msg != NULL &&
+               axl_strcmp(msg, "expected element/attribute name") == 0,
+        "recover-ascii: the first error is the reader's");
+
+    /* A refusal is an error too: it falls back to the layout pass. */
+    static const char refused[] = "<r><!--\xC3\xA9--><a>v</a></r>";
+    rc = reformat_to(refused, sizeof(refused) - 1, f, s, &line, &col, &msg);
+    test_check(rc == AXL_OK && line == 1 && col == 8 && msg != NULL &&
+               axl_strcmp(msg, "non-ASCII in a comment with "
+                               "AXL_XML_REFORMAT_ASCII_OUT") == 0 &&
+               str_equals(s, "<r>\n  <!--&#xE9;-->\n  <a>v</a>\n</r>\n"),
+        "recover-ascii: a document ASCII_OUT refuses is laid out, the "
+        "refusal reported");
+    rc = reformat_to(refused, sizeof(refused) - 1,
+                     AXL_XML_INDENT(2) | AXL_XML_REFORMAT_ASCII_OUT, s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_INVALID && axl_string_len(s) == 0,
+        "recover-ascii: control -- without RECOVER it is refused");
+    test_check(ASCII_CASE("<r><![CDATA[\xC3\xA9", f,
+                          "<r>\n  <![CDATA[&#xE9;\n"),
+        "recover-ascii: an unterminated CDATA section is escaped as text");
+    test_check(ASCII_CASE("<r>\xC3\xA9<a/></r>", f,
+                          "<r>&#xE9;<a/></r>\n"),
+        "recover-ascii: well-formed input is ASCII_OUT's normal output");
+    axl_string_free(s);
+}
+
+static void
+test_reformat_recover_flags(void)
+{
+    AxlString  *s    = axl_string_new(NULL);
+    uint32_t    line = 0, col = 0;
+    const char *msg  = NULL;
+    AxlStatus   rc;
+
+    /* UTF8_STRICT: an ill-formed byte is the first error, then laid out. */
+    static const char ill[] = "<r>\xC3</r>";
+    rc = reformat_to(ill, sizeof(ill) - 1, RECOVER_F | AXL_XML_UTF8_STRICT,
+                     s, &line, &col, &msg);
+    test_check(rc == AXL_OK && line == 1 && col == 4 && msg != NULL &&
+               axl_strcmp(msg, "ill-formed UTF-8: truncated sequence") == 0 &&
+               str_equals(s, "<r>\xC3</r>\n"),
+        "recover-strict: an ill-formed byte triggers the layout pass, "
+        "which copies it");
+    test_check(ASCII_CASE(ill, RECOVER_F | AXL_XML_UTF8_STRICT |
+                          AXL_XML_REFORMAT_ASCII_OUT, "<r>&#xC3;</r>\n"),
+        "recover-strict: with ASCII_OUT it is a Latin-1 reference");
+
+    /* LATIN1_OUT maps the recovered stream. */
+    static const char l1[] = "<r>\xFF<a></r>";
+    rc = reformat_to(l1, sizeof(l1) - 1,
+                     RECOVER_F | AXL_XML_REFORMAT_LATIN1_OUT, s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_OK && str_equals(s, "<r>\n  \xC3\xBF\n  <a></r>\n"),
+        "recover-latin1: a stray byte is its Latin-1 character");
+    test_check(ASCII_CASE(l1, RECOVER_F | AXL_XML_REFORMAT_LATIN1_OUT |
+                          AXL_XML_REFORMAT_ASCII_OUT,
+                          "<r>\n  &#xFF;\n  <a></r>\n"),
+        "recover-latin1: ASCII_OUT governs it");
+
+    /* DROP_MARKUP: declaration, DOCTYPE, comments, PIs and other <! go,
+       terminated or not; the BOM and CDATA stay. */
+    static const char dm[] =
+        "\xEF\xBB\xBF<?xml version=\"1.0\"?><!DOCTYPE r><!--c--><!X y>"
+        "<r><?p?><a>x<!--y-->z</a><![CDATA[k]]><!--open";
+    rc = reformat_to(dm, sizeof(dm) - 1,
+                     RECOVER_F | AXL_XML_REFORMAT_DROP_MARKUP, s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_OK && str_equals(s,
+        "\xEF\xBB\xBF<r>\n  <a>xz</a>\n  <![CDATA[k]]>\n  <!--open\n"),
+        "recover-drop: terminated markup is left out, an unterminated "
+        "comment written; a leaf's text runs join");
+    test_check(ASCII_CASE("<r>\xC3<!--c-->\xA9</x>",
+                          AXL_XML_DEFAULT | AXL_XML_REFORMAT_RECOVER |
+                          AXL_XML_REFORMAT_DROP_MARKUP |
+                          AXL_XML_REFORMAT_ASCII_OUT, "<r>&#xE9;</x>"),
+        "recover-drop: with ASCII_OUT a character the join completes is one "
+        "reference (one output stream)");
+
+    test_check(ASCII_CASE("<r><a/>x<!--c--> <!--d-->y</x>",
+                          RECOVER_F | AXL_XML_REFORMAT_DROP_MARKUP,
+                          "<r>\n  <a/>\n  x y\n</x>\n"),
+        "recover-drop: text runs a dropped comment separated share a line, "
+        "the blank run between them kept");
+    static const char split[] = "<r><a/>\xC3<!--c-->\xA9</x>";
+    rc = reformat_to(split, sizeof(split) - 1,
+                     RECOVER_F | AXL_XML_REFORMAT_DROP_MARKUP, s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_OK &&
+               str_equals(s, "<r>\n  <a/>\n  \xC3\xA9\n</x>\n"),
+        "recover-drop: a character two joined runs split stays whole");
+    test_check(ASCII_CASE(split, RECOVER_F | AXL_XML_REFORMAT_DROP_MARKUP |
+                          AXL_XML_REFORMAT_ASCII_OUT,
+                          "<r>\n  <a/>\n  &#xE9;\n</x>\n"),
+        "recover-drop: ... and is one reference under ASCII_OUT");
+
+    /* KEEP_BLANKS: no layout of its own -- the input itself. */
+    static const char kb[] =
+        "<r>\r\n  <a>v</a>\r\n  <M></M\r\n  odifier>\r\n</r>\0\0";
+    rc = reformat_to(kb, sizeof(kb) - 1,
+                     RECOVER_F | AXL_XML_REFORMAT_KEEP_BLANKS, s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_OK && str_equals(s,
+        "<r>\r\n  <a>v</a>\r\n  <M></M\r\n  odifier>\r\n</r>"),
+        "recover-keep: with KEEP_BLANKS the output is the input, less the "
+        "trailing NULs");
+    static const char kb2[] = "<r>\r\n<!--c-->\xC3\xA9 <a\r\n/></x>";
+    test_check(ASCII_CASE(kb2, RECOVER_F | AXL_XML_REFORMAT_KEEP_BLANKS |
+                          AXL_XML_REFORMAT_DROP_MARKUP |
+                          AXL_XML_REFORMAT_ASCII_OUT,
+                          "<r>\r\n&#xE9; <a\r\n/></x>"),
+        "recover-keep: DROP_MARKUP and ASCII_OUT still apply");
+
+    /* Compact: no line breaks at all. */
+    rc = reformat_to("<r> <a/> x<b>\r\n</q>", 20,
+                     AXL_XML_DEFAULT | AXL_XML_REFORMAT_RECOVER, s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_OK && str_equals(s, "<r><a/> x<b>\r\n</q>"),
+        "recover-compact: without an indent no line break is added");
+
+    /* The indent width is the call's. */
+    rc = reformat_to("<r><a><b/></r>", 14,
+                     AXL_XML_INDENT(4) | AXL_XML_REFORMAT_RECOVER, s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_OK && str_equals(s,
+        "<r>\n    <a>\n        <b/>\n    </r>\n"),
+        "recover-indent: AXL_XML_INDENT(4) indents four per level");
+    axl_string_free(s);
+}
+
+static void
+test_reformat_recover_limits(void)
+{
+    AxlString  *s    = axl_string_new(NULL);
+    const char *msg  = "x";
+    uint32_t    line = 9;
+    AxlStatus   rc;
+
+    /* UTF-16 is not laid out byte by byte. */
+    static const char u16[] = "\xFF\xFE<\0r\0/\0>\0";
+    rc = reformat_to(u16, sizeof(u16) - 1, RECOVER_F, s, &line, NULL, &msg);
+    test_check(rc == AXL_INVALID && msg != NULL &&
+               axl_strcmp(msg, "UTF-16 input is not supported") == 0 &&
+               axl_string_len(s) == 0,
+        "recover-limits: UTF-16 input stays AXL_INVALID, nothing written");
+    static const char u16be[] = "\xFE\xFF\0<\0r\0/\0>";
+    msg = NULL;
+    rc  = reformat_to(u16be, sizeof(u16be) - 1, RECOVER_F, s, NULL, NULL,
+                      &msg);
+    test_check(rc == AXL_INVALID && msg != NULL && axl_string_len(s) == 0,
+        "recover-limits: big-endian UTF-16 too");
+
+    msg = "x";
+    rc  = axl_xml_reformat("<r>", 3, RECOVER_F, NULL, NULL, NULL, &msg);
+    test_check(rc == AXL_INVALID && msg == NULL,
+        "recover-limits: an invalid argument is still AXL_INVALID, no "
+        "message");
+
+    /* 70 unclosed elements: indentation stops at 64 levels. */
+    AxlString *in   = axl_string_new(NULL);
+    AxlString *want = axl_string_new(NULL);
+    for (size_t i = 0; i < 70; i++) {
+        axl_string_append(in, "<a>");
+        for (size_t k = 0; k < (i < 64 ? i : 64) * 2; k++) {
+            axl_string_append_c(want, ' ');
+        }
+        axl_string_append(want, "<a>\n");
+    }
+    rc = reformat_to(axl_string_str(in), axl_string_len(in), RECOVER_F, s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_OK && dumps_equal(s, want),
+        "recover-limits: indentation stops growing at 64 levels");
+
+    /* Many chunks: the drains carry every line, Latin-1 mapped. */
+    axl_string_clear(in);
+    axl_string_clear(want);
+    axl_string_append(in, "<r>");
+    axl_string_append(want, "<r>\n");
+    for (size_t i = 0; i < 2000; i++) {
+        axl_string_append(in, "<i>\xFF</i>");
+        axl_string_append(want, "  <i>\xC3\xBF</i>\n");
+    }
+    rc = reformat_to(axl_string_str(in), axl_string_len(in),
+                     RECOVER_F | AXL_XML_REFORMAT_LATIN1_OUT, s,
+                     NULL, NULL, NULL);
+    test_check(rc == AXL_OK && axl_string_len(s) > 3 * 4096 &&
+               dumps_equal(s, want),
+        "recover-limits: a multi-chunk recovered output is whole");
+
+    /* A character cut by a drain and a dropped comment is one reference:
+       the first text run alone passes the 4 KiB drain. */
+    axl_string_clear(in);
+    axl_string_clear(want);
+    axl_string_append(in, "<r>");
+    axl_string_append(want, "<r>");
+    for (size_t i = 0; i < 5000; i++) {
+        axl_string_append_c(in, 'x');
+        axl_string_append_c(want, 'x');
+    }
+    axl_string_append(in, "\xC3<!--c-->\xA9</x>");
+    axl_string_append(want, "&#xE9;</x>");
+    rc = reformat_to(axl_string_str(in), axl_string_len(in),
+                     AXL_XML_DEFAULT | AXL_XML_REFORMAT_RECOVER |
+                     AXL_XML_REFORMAT_DROP_MARKUP |
+                     AXL_XML_REFORMAT_ASCII_OUT, s, NULL, NULL, NULL);
+    test_check(rc == AXL_OK && dumps_equal(s, want),
+        "recover-limits: a character cut at a drain is one reference");
+
+    /* A cut prefix held at a drain that nothing completes is written once,
+       as a stray byte. */
+    axl_string_clear(in);
+    axl_string_clear(want);
+    axl_string_append(in, "<r>");
+    axl_string_append(want, "<r>");
+    for (size_t i = 0; i < 5000; i++) {
+        axl_string_append_c(in, 'x');
+        axl_string_append_c(want, 'x');
+    }
+    axl_string_append(in, "\xC3<a/></x>");
+    axl_string_append(want, "&#xC3;<a/></x>");
+    rc = reformat_to(axl_string_str(in), axl_string_len(in),
+                     AXL_XML_DEFAULT | AXL_XML_REFORMAT_RECOVER |
+                     AXL_XML_REFORMAT_ASCII_OUT, s, NULL, NULL, NULL);
+    test_check(rc == AXL_OK && dumps_equal(s, want),
+        "recover-limits: a held prefix nothing completes is one stray "
+        "reference");
+
+    /* An unterminated construct that is most of the input still streams:
+       no write is bigger than about two chunks. */
+    axl_string_clear(in);
+    axl_string_append(in, "<r><a b=\"x>");
+    for (size_t i = 0; i < 40000; i++) {
+        axl_string_append_c(in, (char)('a' + i % 26));
+    }
+    XmlSink    big = { 0 };
+    AxlStream *bst = xml_sink_open(&big);
+    rc = axl_xml_reformat(axl_string_str(in), axl_string_len(in),
+                          RECOVER_F, bst, NULL, NULL, NULL);
+    axl_fclose(bst);
+    test_check(rc == AXL_OK && big.largest > 0 && big.largest <= 8192 &&
+               axl_string_len(big.got) == axl_string_len(in) + 4 &&
+               axl_strncmp(axl_string_str(big.got), "<r>\n  <a b=\"x>",
+                           14) == 0,
+        "recover-limits: a 40 KB unterminated tag is streamed in chunks");
+    axl_string_free(big.got);
+    axl_string_clear(in);
+    axl_string_append(in, "<r><![CDATA[a");
+    axl_string_clear(want);
+    axl_string_append(want, "<r><![CDATA[a]]>");
+    for (size_t i = 0; i < 3000; i++) {
+        axl_string_append(in, "\xC3\xA9");
+        axl_string_append(want, "&#xE9;");
+    }
+    axl_string_append(in, "]]><x>");
+    rc = reformat_to(axl_string_str(in), axl_string_len(in),
+                     AXL_XML_DEFAULT | AXL_XML_REFORMAT_RECOVER |
+                     AXL_XML_REFORMAT_ASCII_OUT, s, NULL, NULL, NULL);
+    axl_string_append(want, "<x>");
+    test_check(rc == AXL_OK && dumps_equal(s, want),
+        "recover-limits: a long CDATA section escaped in pieces loses no "
+        "character at a cut (one moved off a continuation byte)");
+
+    /* Nothing to lay out. */
+    msg = NULL;
+    rc  = reformat_to("\0\0", 2, RECOVER_F, s, NULL, NULL, &msg);
+    test_check(rc == AXL_OK && msg != NULL &&
+               axl_strcmp(msg, "no root element") == 0 &&
+               axl_string_len(s) == 0,
+        "recover-limits: all-NUL input recovers to nothing");
+    rc = reformat_to(" \r\n", 3, RECOVER_F, s, NULL, NULL, &msg);
+    test_check(rc == AXL_OK && axl_string_len(s) == 0,
+        "recover-limits: whitespace-only input recovers to nothing");
+    rc = reformat_to(" \r\n", 3, RECOVER_F | AXL_XML_REFORMAT_KEEP_BLANKS,
+                     s, NULL, NULL, NULL);
+    test_check(rc == AXL_OK && str_equals(s, " \r\n"),
+        "recover-limits: ... and to itself under KEEP_BLANKS");
+
+    /* A refusing stream. */
+    XmlSink    k  = { 0 };
+    AxlStream *st = xml_sink_open(&k);
+    k.fail = true;
+    msg    = NULL;
+    rc     = axl_xml_reformat("<r>", 3, RECOVER_F, st, NULL, NULL, &msg);
+    test_check(rc == AXL_IO_ERROR && msg != NULL,
+        "recover-limits: a refusing stream is AXL_IO_ERROR, the first "
+        "error still named");
+    axl_fclose(st);
+    axl_string_free(k.got);
+
+    /* Every allocation failure in either pass: in the validating pass
+       err_msg is NULL; once the layout pass runs it names the error. */
+    static const char oom_in[] = "<r><![CDATA[a\xC3\xA9]]><x>";
+    const char       *strict_msg = NULL;
+    rc = reformat_to(oom_in, sizeof(oom_in) - 1, AXL_XML_INDENT(2), s,
+                     NULL, NULL, &strict_msg);
+    size_t oom_runs   = 0;
+    size_t oom_named  = 0;
+    bool   oom_clean  = rc == AXL_INVALID && strict_msg != NULL;
+    for (size_t nth = 1; nth < 500; nth++) {
+        st = xml_sink_open(&k);
+        if (axl_string_reserve(k.got, 4096) != AXL_OK) {
+            oom_clean = false;
+        }
+        msg = "x";
+        axl_mem_fail_next_alloc(nth);
+        rc = axl_xml_reformat(oom_in, sizeof(oom_in) - 1,
+                              RECOVER_F | AXL_XML_REFORMAT_ASCII_OUT, st,
+                              NULL, NULL, &msg);
+        axl_mem_fail_next_alloc(0);
+        axl_fclose(st);
+        bool ok_run = rc == AXL_OK && str_equals(k.got,
+            "<r>\n  <![CDATA[a]]>&#xE9;\n  <x>\n");
+        axl_string_free(k.got);
+        if (ok_run) {
+            break;
+        }
+        oom_runs++;
+        if (msg != NULL) {
+            oom_named++;
+            oom_clean = oom_clean && strict_msg != NULL &&
+                        axl_strcmp(msg, strict_msg) == 0;
+        }
+        oom_clean = oom_clean && rc == AXL_NO_RESOURCES;
+    }
+    test_check(oom_runs > oom_named && oom_named >= 2 && oom_clean,
+        "recover-limits: every injected allocation failure is "
+        "AXL_NO_RESOURCES, err_msg NULL in the validating pass and the "
+        "document's error in the layout pass");
+    axl_string_free(in);
+    axl_string_free(want);
+    axl_string_free(s);
+}
+
+static void
+test_reformat_recover_flag_shape(void)
+{
+    AxlString *s = axl_string_new(NULL);
+
+    test_check(AXL_XML_REFORMAT_RECOVER == ((AxlXmlFlags)1 << 30),
+        "recover-flag: AXL_XML_REFORMAT_RECOVER is bit 30");
+    test_check((AXL_XML_REFORMAT_KNOWN_MASK & AXL_XML_REFORMAT_RECOVER) != 0,
+        "recover-flag: reformat accepts it");
+    AxlXmlWriter w;
+    AxlString   *ws = axl_string_new(NULL);
+    axl_xml_writer_init(&w, ws, AXL_XML_REFORMAT_RECOVER);
+    test_check(axl_xml_writer_error(&w),
+        "recover-flag: the writer refuses AXL_XML_REFORMAT_RECOVER");
+    axl_xml_writer_finish(&w);
+    axl_string_free(ws);
+    dump_tokens("<r/>", 4, AXL_XML_REFORMAT_RECOVER, s);
+    test_check(axl_strcmp(axl_string_str(s),
+        "!ERR 1:1 unknown reader flag") == 0,
+        "recover-flag: the reader refuses AXL_XML_REFORMAT_RECOVER");
+    axl_string_free(s);
+}
+
+// ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -3036,6 +4255,22 @@ test_xml_main(int argc, char **argv)
     test_reformat_keep_blanks();
     test_reformat_drop_markup();
     test_reformat_latin1_across_drain();
+    test_reformat_ascii_out();
+    test_reformat_ascii_roundtrip();
+    test_reformat_ascii_cdata();
+    test_reformat_ascii_controls();
+    test_reformat_ascii_refused();
+    test_reformat_ascii_bom();
+    test_reformat_ascii_with_latin1();
+    test_reformat_ascii_with_strict();
+    test_reformat_ascii_across_drain();
+    test_reformat_ascii_flag_shape();
+    test_reformat_recover_cases();
+    test_reformat_recover_wellformed();
+    test_reformat_recover_ascii();
+    test_reformat_recover_flags();
+    test_reformat_recover_limits();
+    test_reformat_recover_flag_shape();
 
     return test_print_results();
 }

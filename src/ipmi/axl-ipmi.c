@@ -10,6 +10,7 @@
     later phases and plug into the same transport vtable.
 **/
 
+#include "../backend/axl-backend.h"   /* axl_backend_free */
 #include "axl-ipmi-internal.h"
 
 #include <axl/axl-log.h>
@@ -562,7 +563,7 @@ axl_ipmi_probe(AxlIpmiProbe *out)
     if (!EFI_ERROR(hc_st)) {
         out->smbus_hc_handle_count = (size_t)hc_count;
         if (hc_buf != NULL) {
-            gBS->FreePool(hc_buf);  /* axl-pool-direct: LocateHandleBuffer result */
+            axl_backend_free(hc_buf);  /* firmware pool: LocateHandleBuffer result */
         }
     }
 
@@ -579,7 +580,7 @@ axl_ipmi_probe(AxlIpmiProbe *out)
         out->i2c_master_protocol = (handle_count > 0);
         out->i2c_master_handle_count = (size_t)handle_count;
         if (handle_buf != NULL) {
-            gBS->FreePool(handle_buf);  /* axl-pool-direct: LocateHandleBuffer result */
+            axl_backend_free(handle_buf);  /* firmware pool: LocateHandleBuffer result */
         }
     }
 

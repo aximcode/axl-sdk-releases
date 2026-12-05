@@ -1098,8 +1098,10 @@ Options:
   --tpm                    A TPM 2.0 (tpm-tis; tpm-tis-device on AARCH64) over
                            a swtpm the run starts (SWTPM, else swtpm on PATH,
                            else /usr/bin/swtpm), its state in the run's temp
-                           dir. On a lease (pooled) the lease's TPM, when its
-                           QEMU reports one (a TPM class's).
+                           dir -- never under /dev/shm, where AppArmor's swtpm
+                           profile (Ubuntu) denies it: a /dev/shm base gives
+                           way to TMPDIR's. On a lease (pooled) the lease's
+                           TPM, when its QEMU reports one (a TPM class's).
   --tpm-state DIR          --tpm with its state in DIR, kept across runs (the
                            same seeds, so the same EK). On a lease the TPM is
                            the snapshot's: every run meets the same seeds, but
@@ -1130,7 +1132,8 @@ Environment:
   AXL_SHELL_LAUNCHER_BIN   Stage this binary as the launcher instead of
                            building one. Must be a PE image.
   AXL_QEMU_TMPDIR          Base directory for per-run scratch (default
-                           /dev/shm when usable). --screenshot and --mount
+                           /dev/shm when usable; a --tpm run never takes a
+                           base under /dev/shm). --screenshot and --mount
                            put UNIX sockets under it, and UNIX socket paths
                            are capped at 107 bytes (sun_path is 108 with the
                            NUL): keep this base to 75 bytes or less. A longer
@@ -3303,6 +3306,16 @@ fi
 _axl_tmp_base="${AXL_QEMU_TMPDIR:-}"
 if [[ -z "$_axl_tmp_base" && -d /dev/shm && -w /dev/shm ]]; then
     _axl_tmp_base=/dev/shm
+fi
+# --tpm: never a base under /dev/shm. swtpm makes its socket (and, without
+# --tpm-state, its state) in the run's temp dir, and Ubuntu's AppArmor profile
+# for /usr/bin/swtpm lets it create files under /tmp, /var/tmp and $HOME only:
+# on /dev/shm it dies "Could not open UnixIO socket: Permission denied". Such a
+# run takes the plain `mktemp -d` below (TMPDIR's); any other base is kept.
+if [[ "$TPM_ENABLED" == true && -n "$_axl_tmp_base" ]]; then
+    case "$(realpath -m -- "$_axl_tmp_base")/" in
+        "$(realpath -m -- /dev/shm)"/*) _axl_tmp_base="" ;;
+    esac
 fi
 
 # The per-run sockets this run will actually make, checked BEFORE mktemp so a

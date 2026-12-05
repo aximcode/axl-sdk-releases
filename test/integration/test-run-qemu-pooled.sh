@@ -813,12 +813,15 @@ TIMING: run-qemu mode=fg guest=S boot=B rc=0"
 # What the guest wrote cannot go back: the run FAILS (exit 1), said -- a boot
 # would rerun it, and the run's writes are gone with the release.
 mdir_fresh
+# The mount's mode as mdir_fresh made it: the umask's (755 under 022, 775
+# under Ubuntu's 002), never a literal.
+mnt_mode=$(stat -c %a "$WORK/mnt")
 chmod 555 "$WORK/mdir"
 STUB_EXEC_HOOK="$MHOOK" mlease rq mntout --mount "$WORK/mdir" "$WORK/probe.efi"
 chmod 755 "$WORK/mdir"
 # (The guest's writes above went in: the mount kept its own mode, not DIR's.)
 same "a read-only DIR leaves the lease's mount writable: the guest's writes are there" \
-    "$(stat -c %a "$WORK/mnt")|$(cat "$WORK/mnt/new.txt" 2>/dev/null)" "755|n"
+    "$(stat -c %a "$WORK/mnt")|$(cat "$WORK/mnt/new.txt" 2>/dev/null)" "$mnt_mode|n"
 same "DIR not writable after the run: exit 1, said, no boot" \
     "$RC|$(grep -c '^BOOTED' "$WORK/mntout.out")|$(grep -cxF "ERROR: run-qemu.sh: could not copy the lease's mount ($WORK/mnt) back into $WORK/mdir" "$WORK/mntout.out")|$(timing mntout)" \
     '1|0|1|TIMING: run-qemu mode=pooled guest=S boot=- restore=S rc=1'

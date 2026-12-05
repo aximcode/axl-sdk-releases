@@ -11,11 +11,17 @@
 #    freed from inside one -- were lib/ssh-hostile-hooks-cases.sh; they are
 #    test/net/ssh/test_ssh_hostile_hooks.py now, and use none of this file)
 #
-# Its users now are the hostile idle suites (lib/ssh-idle-hostile-cases.sh;
-# the idle rules against a real ssh(1) are test/net/ssh/test_ssh_idle.py
-# now), admission, nic-rx-hold and the channel suites. It began as the one boot of all twelve hostile scenarios, split in
-# two when that outgrew CI's 240 s per-test limit; both halves are pytest now
-# (above), and their seam and its measurements are in their own files.
+#   (the idle suites -- against a real ssh(1), and against hostile peers,
+#    which were lib/ssh-idle-cases.sh and lib/ssh-idle-hostile-cases.sh with
+#    lib/ssh-idle-lib.sh and lib/ssh-channel-lib.sh -- are
+#    test/net/ssh/test_ssh_idle.py and test_ssh_idle_hostile.py now, and use
+#    none of this file; so are the channel and rekey suites)
+#
+# Its users now are test-ssh-admission-qemu.sh and the nic-rx-hold tests
+# (lib/nic-rx-hold-lib.sh). It began as the one boot of all twelve hostile
+# scenarios, split in two when that outgrew CI's 240 s per-test limit; both
+# halves are pytest now (above), and their seam and its measurements are in
+# their own files.
 #
 # NOT A TEST. lib/discover.sh schedules test/integration/test-*.sh and nothing
 # under lib/, so this is never run as one and carries no test-meta header.
@@ -26,8 +32,6 @@
 #
 #   HOSTILE_SUMMARY="ssh hostile"      the verdict line's label
 #   HOSTILE_SCENARIOS="a b c"          its scenario names, in run order
-#   HOSTILE_SCENARIOS_ALL="..."        optional: a case library's whole list,
-#                                      which HOSTILE_SCENARIOS must follow
 #   declare -A HOSTILE_BUDGET=([a]=2 ...)  seconds each may take (below)
 #   source "$(dirname "$0")/lib/ssh-hostile-lib.sh"   (with "$@" intact)
 #   GRACE_SEC=...                      its own login grace
@@ -100,48 +104,6 @@ for _s in $HOSTILE_SCENARIOS; do
         exit 1
     fi
 done
-# A suite split into parts over one case library (lib/ssh-idle-hostile-cases.sh)
-# names the whole list as HOSTILE_SCENARIOS_ALL, and each part's
-# HOSTILE_SCENARIOS must be a subsequence of it IN ITS ORDER: a part that
-# reordered them, or named one the library does not have, would move which
-# scenario writes a server's first rate-limited INFO line, and the checks
-# that pin that line would then grade a different boot from the one they
-# were written for.
-if [[ -n "${HOSTILE_SCENARIOS_ALL:-}" ]]; then
-    _prev=-1
-    for _s in $HOSTILE_SCENARIOS; do
-        _i=0; _at=-1
-        for _a in $HOSTILE_SCENARIOS_ALL; do
-            if [[ "$_a" == "$_s" ]]; then _at=$_i; fi
-            _i=$((_i + 1))
-        done
-        if [[ "$_at" -le "$_prev" ]]; then
-            echo "FAIL: $(basename "$0"): scenario $_s is not in HOSTILE_SCENARIOS_ALL"
-            echo "      after the one before it -- the parts must keep the library's order:"
-            echo "      $HOSTILE_SCENARIOS_ALL"
-            exit 1
-        fi
-        _prev=$_at
-    done
-    # ...and the parts together must run ALL of them. A scenario no part
-    # names is never run, and nothing else would say so: every part would
-    # stay green. The parts are the tests beside this one that source the
-    # same case library, read from their HOSTILE_SCENARIOS= lines.
-    _lib=$(basename "${BASH_SOURCE[1]}")
-    _union=" "
-    for _w in "$(dirname "$0")"/test-*.sh; do
-        if grep -qE "^source .*lib/${_lib//./\\.}\"\$" "$_w"; then
-            _union+="$(sed -nE 's/^HOSTILE_SCENARIOS="([^"]*)"$/\1/p' "$_w") "
-        fi
-    done
-    for _a in $HOSTILE_SCENARIOS_ALL; do
-        if [[ "$_union" != *" $_a "* ]]; then
-            echo "FAIL: scenario $_a of lib/$_lib is in no part's HOSTILE_SCENARIOS"
-            echo "      (the parts: the test-*.sh that source lib/$_lib)"
-            exit 1
-        fi
-    done
-fi
 if [[ -n "$ONLY" ]]; then
     _known=0
     for _s in $HOSTILE_SCENARIOS; do
@@ -150,10 +112,6 @@ if [[ -n "$ONLY" ]]; then
     if [[ "$_known" -eq 0 ]]; then
         echo "FAIL: SSH_HOSTILE_ONLY=$ONLY is not a scenario of $(basename "$0")"
         echo "      its scenarios: $HOSTILE_SCENARIOS"
-        if [[ -n "${HOSTILE_SCENARIOS_ALL:-}" ]]; then
-            echo "      (its case library's whole list, across its parts:" \
-                 "$HOSTILE_SCENARIOS_ALL)"
-        fi
         exit 1
     fi
 fi
@@ -564,123 +522,6 @@ peer_is() {
 tick_now() {
     grep -oE 'SERVER: TICK [0-9]+' "$TEST_LOG" 2>/dev/null | tail -1 \
         | grep -oE '[0-9]+$' || true
-}
-
-# THE SERVER'S REKEY AND BACKPRESSURE LINES, as every test that reads them
-# matches them -- ONE copy, so a change to a line's shape cannot leave a
-# stale pattern behind that silently stops matching (a test grepping -x
-# with an old copy counts zero and fails for the wrong reason). Each is the
-# part after the console's `[DEBUG] ssh:func:line: ` prefix; a test puts its
-# own DBG in front.
-#   rekey: started by us on send|read, B bytes out, I in
-#   rekey: complete, W bytes out under the new key, A when its NEWKEYS
-#       arrived|its NEWKEYS parsed after its receive, queue N at our
-#       NEWKEYS, peaked at Q[, input held by backpressure|a channel
-#       hook|the server]
-#   rekey: sealed N held after our NEWKEYS, B bytes
-#   tx: pausing input, N bytes queued
-#   tx: input resumes on a send completion, B bytes queued before it, Q after
-#   tx: input resumes with no send completing, Q bytes queued
-SSH_REKEY_PEER_TAIL='rekey: started by the peer'
-SSH_REKEY_OURS_TAIL='rekey: started by us on (send|read), [0-9]+ bytes out, [0-9]+ in'
-# The send-path starts: OURS_TAIL with its path fixed, derived, not copied.
-SSH_REKEY_SEND_TAIL="${SSH_REKEY_OURS_TAIL/(send|read)/send}"
-SSH_REKEY_HELD_TAIL='rekey: sealed [1-9][0-9]* held after our NEWKEYS, [0-9]+ bytes'
-SSH_REKEY_DONE_TAIL='rekey: complete, [0-9]+ bytes out under the new key, ([0-9]+ when its NEWKEYS arrived|its NEWKEYS parsed after its receive), queue [0-9]+ at our NEWKEYS, peaked at [0-9]+(, input held by (backpressure|a channel hook|the server))?'
-SSH_TX_PAUSE_TAIL='tx: pausing input, [0-9]+ bytes queued'
-SSH_TX_RESUME_TAIL='tx: input resumes on a send completion, [0-9]+ bytes queued before it, [0-9]+ after'
-SSH_TX_RESUME_NONE_TAIL='tx: input resumes with no send completing, [0-9]+ bytes queued'
-# AN AWK AUDIT READS THESE TAILS, never its own copy: pass one with -v and
-# match `$0 ~ (tail "$")`. And every audit reports how many lines of each
-# kind it matched, for its caller to hold equal to a count taken with the
-# same tail: an audit that matched nothing -- a line reshaped in the library
-# and not here, or here and not there -- otherwise reads as an audit that
-# found nothing wrong.
-
-# ssh_tx_pause_audit LOW PACKET_MAX SLACK -- from the log slice on stdin,
-# the input pauses and resumes against the rule that makes a pause the
-# PEER's doing (axl-ssh-server.c: pump pauses past TXQ_HIGH; on_sent resumes
-# on the send completion that brings the queue under TXQ_LOW). Prints
-# "BADPAUSE BADRESUME PAUSES RESUMES UNPARSED": PAUSES and RESUMES the lines
-# it matched (ssh_tx_pause_seen), UNPARSED the matched lines a required
-# number could not be read from (a reworded field would otherwise read 0):
-#   BADPAUSE   a pause outside an open exchange that has sealed held output
-#              ("rekey: sealed ..., H bytes" since its start) -- the one way
-#              the queue gets past TXQ_HIGH when the channel flush stops at
-#              TXQ_LOW -- or with more queued than that way can put there:
-#              max(N + H, LOW + PACKET_MAX) + SLACK, N the queue as our
-#              NEWKEYS went in (its completion's "queue N at our NEWKEYS");
-#   BADRESUME  a resume not on a send completion, or on one that did not
-#              take the queue from LOW or above to under it.
-# For a test whose peer floods no requests: replies to requests are the
-# other way past TXQ_HIGH, which this does not admit.
-ssh_tx_pause_audit() {
-    awk -v low="$1" -v p="$2" -v slack="$3" \
-        -v peer="$SSH_REKEY_PEER_TAIL" -v ours="$SSH_REKEY_OURS_TAIL" \
-        -v held="$SSH_REKEY_HELD_TAIL" -v done_="$SSH_REKEY_DONE_TAIL" \
-        -v pause="$SSH_TX_PAUSE_TAIL" -v res="$SSH_TX_RESUME_TAIL" \
-        -v resnone="$SSH_TX_RESUME_NONE_TAIL" '
-        function judge(   i, n) {
-            n = 0
-            if (match($0, /queue [0-9]+ at our NEWKEYS/))
-                n = substr($0, RSTART + 6, RLENGTH - 21) + 0
-            else
-                unparsed++
-            for (i = 0; i < np; i++)
-                if (pv[i] > (n + h > low + p ? n + h : low + p) + slack) badp++
-            np = 0
-        }
-        $0 ~ (peer "$") || $0 ~ (ours "$") { badp += np; np = 0; open = 1; h = -1; next }
-        $0 ~ (held "$") {
-            if ($(NF-1) !~ /^[0-9]+$/) unparsed++
-            if (open) h = $(NF-1) + 0
-            next
-        }
-        $0 ~ (done_ "$") { judge(); open = 0; h = -1; next }
-        $0 ~ (pause "$") {
-            npause++
-            if ($(NF-2) !~ /^[0-9]+$/) unparsed++
-            if (!open || h < 0) badp++
-            else pv[np++] = $(NF-2) + 0
-            next
-        }
-        $0 ~ (res "$") {
-            nres++
-            if (!match($0, /[0-9]+ bytes queued before it/) || $(NF-1) !~ /^[0-9]+$/) unparsed++
-            b = substr($0, RSTART, RLENGTH) + 0
-            q = $(NF-1) + 0
-            if (b < low || q >= low) badr++
-            next
-        }
-        $0 ~ (resnone "$") { nres++; badr++ }
-        END { print badp + np, badr + 0, npause + 0, nres + 0, unparsed + 0 }'
-}
-
-# ssh_tx_pause_seen DBG -- from the log slice on stdin, "PAUSES RESUMES"
-# counted with the shared tails and the caller's DBG, whole lines: what
-# ssh_tx_pause_audit's own counts must equal.
-ssh_tx_pause_seen() {
-    local t
-    t=$(cat)
-    printf '%s %s\n' \
-        "$(grep -cxE -- "$1$SSH_TX_PAUSE_TAIL" <<< "$t" || true)" \
-        "$(grep -cxE -- "$1($SSH_TX_RESUME_TAIL|$SSH_TX_RESUME_NONE_TAIL)" <<< "$t" || true)"
-}
-
-# A file of $1 bytes at path $2 holding the fixture's "stream" pattern:
-# byte k is k % 251. Shared by the rekey and idle suites.
-stream_file() {
-    local n="$1" out="$2" i
-    for ((i = 0; i < 251; i++)); do
-        printf "\\$(printf %03o "$i")"
-    done > "$out.p"
-    cp "$out.p" "$out.x"
-    while [[ "$(stat -c %s "$out.x")" -lt "$n" ]]; do
-        cat "$out.x" "$out.x" > "$out.y"
-        mv "$out.y" "$out.x"
-    done
-    head -c "$n" "$out.x" > "$out"
-    rm -f "$out.p" "$out.x"
 }
 
 # Transcripts to print if anything fails. The auth scenarios are graded

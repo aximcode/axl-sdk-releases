@@ -140,21 +140,6 @@ inline constexpr bool handle_excluded = false;
     }                                                                   \
     }
 
-/**
- * Declare that @a Type must never be held by #axl::unique_handle, and
- * say why at the point someone tries.
- *
- * Without this the attempt still fails — an unbound type has no trait —
- * but it fails as `incomplete type axl::handle_traits<T>`, which reads
- * like a missing header and sends the consumer looking for one. This
- * replaces that with @a reason, a string literal stating the ownership
- * rule.
- *
- * `destroy` is a member TEMPLATE so its body is instantiated at the
- * point of use. A plain member would be compiled where the
- * specialization is DEFINED, firing the assertion in every C++
- * translation unit that merely includes the header.
- */
 #  define AXL_DEFINE_NO_HANDLE(Type, reason)                            \
     extern "C++" {                                                      \
     namespace axl {                                                     \
@@ -171,6 +156,27 @@ inline constexpr bool handle_excluded = false;
 #  define AXL_HANDLE_TRAITS_(Type, destroy_call)
 #  define AXL_DEFINE_NO_HANDLE(Type, reason)
 #endif
+
+/**
+ * @def AXL_DEFINE_NO_HANDLE(Type, reason)
+ *
+ * Declare that @a Type must never be held by #axl::unique_handle, and
+ * say why at the point someone tries.
+ *
+ * Without this the attempt still fails — an unbound type has no trait —
+ * but it fails as `incomplete type axl::handle_traits<T>`, which reads
+ * like a missing header and sends the consumer looking for one. This
+ * replaces that with @a reason, a string literal stating the ownership
+ * rule.
+ *
+ * `destroy` is a member TEMPLATE so its body is instantiated at the
+ * point of use. A plain member would be compiled where the
+ * specialization is DEFINED, firing the assertion in every C++
+ * translation unit that merely includes the header.
+ *
+ * Expands to nothing in C. Documented here, outside the
+ * `__cplusplus` branch, so Doxygen sees it whichever branch it takes.
+ */
 
 #define AXL_DEFINE_AUTOPTR_CLEANUP(Type, free_func)                     \
     static inline void _axl_autoptr_cleanup_##Type(Type **p) {          \

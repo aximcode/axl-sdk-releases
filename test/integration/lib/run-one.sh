@@ -167,7 +167,7 @@ _ro_timing() {   # <name> <via> <start us> <rc> <log> <cpu ms at start>
 }
 
 # launch_test <test_path> <name> -- run it once into $LOGDIR/<name>.log; its
-# status. With --pool, a guest= test runs on a pooled guest under `axlpool
+# status. With --pool, a guest= test runs on a pooled guest under `axlvmpool
 # lease`; a POOL failure there (77: a miss, the service gone) is not the test's
 # verdict, so it is run booted instead -- the pool's log kept beside it as
 # <name>.pool-miss.log, and the reason said. Never a quiet SKIP: that would

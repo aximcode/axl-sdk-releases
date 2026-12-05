@@ -12,7 +12,7 @@
 # test, so they moved rather than shrank.
 #
 # Reads build/x64-debug with `ctest -N` / --show-only (nothing real runs),
-# against stub pool services (a bare listener, a stale socket, a stub axlpool
+# against stub pool services (a bare listener, a stale socket, a stub axlvmpool
 # project, a stub resource-spec service) and a stub directory (AXL_IT_DIR) of
 # guest= tests run through ctest. Boots nothing.
 #
@@ -31,11 +31,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-tree.sh"
 PRIVATE_PRESETS=(x64-debug)   # it reads no aa64 tree
 private_reexec "$0" "$@"
 
-# The Python pool is what this tests, so its own client: never the caller's
-# AXL_POOL_CLI. A suite run with AXL_POOL_CLI=axlvmpool (the axlvmpool parity
-# runs) otherwise drives the fake and private Python services here through
-# the Rust client (test-pool-or-boot.sh, which says the same, failed 19
-# checks that way).
+# The client is the default `axlvmpool` on PATH -- from the stub-service
+# cases on (below), the stub this test puts first there -- never a caller's
+# AXL_POOL_CLI, which would take the calls elsewhere and the stubs would never
+# be asked.
 unset AXL_POOL_CLI
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -134,7 +133,7 @@ check "booted: a leases= test takes no guest resource" \
 # all as an explicit AXL_IT_POOL=1 / --pool rightly does.
 # A socket that ACCEPTS is still not a service: the installed unit is
 # socket-activated, so systemd keeps it listening while the service itself has
-# failed. auto pools only when the service ANSWERS (axlpool status) and serves
+# failed. auto pools only when the service ANSWERS (axlvmpool status --json) and serves
 # the arch -- the stub-service cases further down; a bare listener, a stale
 # socket file and no socket all boot.
 xr_none="$WORK/xdg-none"; mkdir -p "$xr_none"
@@ -223,7 +222,7 @@ check "control: x64-suite beside the same live socket does" \
 kill "$live_pid" 2>/dev/null; wait "$live_pid" 2>/dev/null
 
 # A guest class this run's pool does not serve -- no resource in its spec (a
-# class only axlvmpool.toml defines, on axlpool) -- is registered BOOTED: no
+# class the service's classes lack) -- is registered BOOTED: no
 # slot it could never get (ctest's "Insufficient resources" left it Not Run),
 # and the run says so, naming the test and its class
 # (integration.pool-unserved); a class in NEITHER classes file fails the lint
@@ -254,13 +253,14 @@ check "...which names the test and its class, exactly" \
     "/usr/bin/bash -c echo 'pool: classes this pool does not serve, so booted: test-ctpool-ghost (ctghostclass)'"
 check "a real class gets its slot, misses the dead pool, and passes booted" \
     "$(grep -E 'integration\.test-ctpool-real ' <<< "$presults" | grep -c 'Passed')" "1"
-# THE AUTO DECISION ASKS THE SERVICE, through a stub project whose axlpool
+# THE AUTO DECISION ASKS THE SERVICE, through a stub project whose axlvmpool
 # answers as told (FAKE_POOL): healthy -> pooled, its check in AUTO mode;
 # down, or no agent for the arch -> booted (no slot, no pool check).
 sp="$WORK/stubproj"; mkdir -p "$sp/test/pool/poolclient"
 : > "$sp/test/pool/poolclient/__init__.py"
 printf '%s\n' \
-    '"""Stub axlpool status for test-ctest-pool-resource.sh: FAKE_POOL = ok | down | noarch."""' \
+    '"""Stub axlvmpool for test-ctest-pool-resource.sh: FAKE_POOL = ok | down | noarch."""' \
+    'import json' \
     'import os' \
     'import sys' \
     'mode = os.environ.get("FAKE_POOL", "ok")' \
@@ -268,8 +268,20 @@ printf '%s\n' \
     '    if mode == "down":' \
     '        print("axlpool: no pool service: refused", file=sys.stderr)' \
     '        sys.exit(1)' \
-    '    agents = "AARCH64" if mode == "noarch" else "AARCH64 X64"' \
-    '    print(f"axlpool: service stub, agents: {agents}")' \
+    '    # noarch: firmware for both arches, an agent for AARCH64 alone. The' \
+    '    # record as `status --json` prints it (lib/pool-check.sh reads it).' \
+    '    agents = ["AARCH64"] if mode == "noarch" else ["AARCH64", "X64"]' \
+    '    if "--json" in sys.argv:' \
+    '        img = {"path": "/a/agent.efi", "sha256": "0" * 64}' \
+    '        fw = {"code": "/fw/code.fd", "vars": "/fw/vars.fd", "chosen_by": "/fw/d.json",' \
+    '              "passed_over": [], "provenance": None}' \
+    '        print(json.dumps({"agents": {a: img for a in agents}, "cgroups": None, "code": "c0de",' \
+    '                          "config": None, "draining": False,' \
+    '                          "firmware": {"AARCH64": fw, "X64": fw}, "instance": "stub",' \
+    '                          "known_bad": [], "resident": {}, "root": "/r", "tree": "/t"}))' \
+    '        sys.exit(0)' \
+    '    print("axlpool: service stub, agents: " + " ".join(agents)' \
+    '          + "; firmware: AARCH64 /fw/code.fd (/fw/d.json), X64 /fw/code.fd (/fw/d.json)")' \
     '    sys.exit(0)' \
     'if sys.argv[1] == "class-keys":' \
     '    if os.environ.get("FAKE_ARGV"):' \

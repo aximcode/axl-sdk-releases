@@ -231,7 +231,7 @@ covers the append and the writer's last look at the queue, so a packet
 sealed after the writer closed it is written directly instead.
 
 `--rcvbuf BYTES` sets the host socket's SO_RCVBUF before it connects,
-which also stops Linux autotuning it. lib/ssh-idle-hostile-cases.sh's
+which also stops Linux autotuning it. test/net/ssh/test_ssh_idle_hostile.py's
 pause-mid-rekey pins it (MR_RCVBUF, 256 KiB) so a stream of known length
 is sure to outlast what the host can buffer. It is NOT needed to see a server's
 output back up:
@@ -1022,7 +1022,7 @@ FLOOD_WRITE_SEC = 30.0
 # often (Conn.seal_heard). Sealing 8000 packets of pure-Python
 # chacha20-poly1305 takes 1.9-6.6 s on a loaded host, and a peer that sent
 # nothing for that long was probed by the server's keepalive rule (2 s)
-# before a scenario meant it to be (test-ssh-idle-hostile-pause-qemu.sh's
+# before a scenario meant it to be (test/net/ssh/test_ssh_idle_hostile.py's
 # paused-half-close).
 FLOOD_HEARD_EVERY_SEC = 0.5
 

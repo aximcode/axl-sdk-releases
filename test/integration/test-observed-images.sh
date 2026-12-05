@@ -3,7 +3,7 @@
 # test-meta: leases=standard,plain
 # guest=none: harness test -- it drives run-one.sh and run-qemu.sh (and leases
 # a guest itself), it is not a guest test. leases=: the two it leases, a
-# standard (the nested run-one) and a plain (`axlpool lease`).
+# standard (the nested run-one) and a plain (`axlvmpool lease`).
 # test-observed-images.sh -- the images a test ACTUALLY staged, recorded per
 # run (docs/AXL-Test-Selection-Design.md §4.3).
 #

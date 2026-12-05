@@ -237,7 +237,7 @@ if(DEFINED ENV{AXL_IT_DIR} AND NOT "$ENV{AXL_IT_DIR}" STREQUAL "")
 endif()
 # The project the tests and the pool check work against: the tree, or -- for
 # a stub run only -- the self-test's stub project (RUN_PROJECT_DIR), whose
-# fake tools (axlpool, a CMake project) the runner's stub runs are built on.
+# fake tools (its poolclient, a CMake project) the runner's stub runs are built on.
 set(_proj "${_src}")
 if(_stub_env AND DEFINED ENV{RUN_PROJECT_DIR} AND NOT "$ENV{RUN_PROJECT_DIR}" STREQUAL "")
     set(_proj "$ENV{RUN_PROJECT_DIR}")
@@ -694,6 +694,9 @@ if(NOT _stub_env)
     # A loader that never called axl_driver_support_packed() carries no LZMA.
     _axl_gate(check-pack-optin artifact "${_src}/scripts/check-pack-optin.sh"
         --tree "${_bin}" --binutils-prefix "${_bu}")
+    # A minimal-runtime launcher links nothing it never calls, under a ceiling.
+    _axl_gate(check-minimal-size artifact "${_py}" "${_src}/scripts/check-minimal-size.py"
+        --tree "${_bin}" --arch "@AXL_ARCH@" --binutils-prefix "${_bu}")
     _axl_gate(check-nx-compat artifact "${_py}" "${_src}/scripts/check-pe-nx.py"
         "${_bin}/cpu-topology-selftest.efi" "${_bin}/SmbusHcShim.efi"
         "${_bin}/build/axl-pack-stub-app-empty.efi" "${_bin}/build/axl-pack-stub-drv-empty.efi"
@@ -957,7 +960,7 @@ if(NOT _pool_mode STREQUAL "")
         FIXTURES_REQUIRED "integration.prep;integration.tmp;integration.pool")
     # A guest= test whose class this run's pool does not serve -- no
     # guest_<class>_<arch> in the spec it gave (a class only axlvmpool.toml
-    # defines, on axlpool: the off-network sshd boots, P6 slice 5) -- would
+    # defines, on a pool that lacks it: the off-network sshd boots) -- would
     # never get a slot (ctest: "Not Run, insufficient resources"). It boots
     # instead, as with no pool, and the run SAYS so, naming each test and its
     # class (integration.pool-unserved): a mistyped class must not boot in

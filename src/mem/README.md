@@ -41,6 +41,30 @@ old size.
 **Do not mix** `axl_malloc`/`axl_free` with UEFI's
 `AllocatePool`/`FreePool` — they use different headers.
 
+### Firmware-pool buffers
+
+Some UEFI services and third-party protocols hand back a buffer they
+allocated from the firmware pool, with the contract "the caller frees it
+with FreePool" — a vendor protocol's CHAR16 text, for example. Release
+those with `axl_free_pool()`, which keeps Boot Services calls out of your
+code; for a CHAR16 string, `axl_ucs2_pool_to_utf8()` (`axl-str.h`) converts
+it to an `axl_malloc`'d UTF-8 copy and frees the firmware's string in one
+call.
+
+The two allocators never cross, in either direction:
+
+| Memory from | Free with | Never with |
+|---|---|---|
+| `axl_malloc`, `axl_calloc`, `axl_realloc`, `axl_strdup`, `axl_memdup`, `axl_new*` | `axl_free` | `axl_free_pool` (the firmware would get an address it never gave out) |
+| the firmware's pool (a protocol's output buffer) | `axl_free_pool` | `axl_free` (it reads a header the buffer does not have) |
+
+A DEBUG build catches the first mistake: `axl_free_pool` on a live
+`axl_malloc` block refuses it, leaves it allocated, and logs
+`axl_free_pool: 0x... is an AxlMem block from file.c:123; free it with
+axl_free`. The second is not detectable. A firmware buffer is never
+AxlMem's, so it appears in no statistics or leak report, and like
+`axl_free` the call is refused above `TPL_NOTIFY` (below).
+
 ### Debug vs. Release
 
 In debug builds (`-DAXL_MEM_DEBUG`, the default `BUILD=DEBUG`):
@@ -126,9 +150,10 @@ because its critical section is the whole pool walk.
 | `TPL_NOTIFY` | allocates | frees | **no** |
 | above `TPL_NOTIFY` | **returns NULL** | **refuses: the block stays live** | **no** |
 
-`axl_alloc_pages`, `axl_alloc_pages_at` and `axl_free_pages` follow the same
-rows: above `TPL_NOTIFY` the first two return `AXL_ERR` and the free leaves
-the pages allocated.
+`axl_alloc_pages`, `axl_alloc_pages_at`, `axl_free_pages` and
+`axl_free_pool` follow the same rows: above `TPL_NOTIFY` the first two
+return `AXL_ERR` and the frees leave the pages or the firmware buffer
+allocated.
 
 - **Above `TPL_NOTIFY` the firmware pool may not be called at all**
   (UEFI 2.11 Table 7.3); the aarch64 firmware ASSERTs in `CoreRaiseTpl`
@@ -141,7 +166,7 @@ the pages allocated.
   For a refused free the site is where the block was allocated, and says
   so (`first: axl_free of a block allocated at file.c:123`; a RELEASE
   build, which records no site, prints `first: axl_free`); the page
-  functions print their bare name.
+  functions and `axl_free_pool` print their bare name.
 - **Nothing is logged above `TPL_CALLBACK`.** A log record reaches
   every installed sink and handler, and a file sink (`EFI_FILE_PROTOCOL`,
   callable only up to `TPL_CALLBACK`) or a consumer's handler may not

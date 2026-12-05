@@ -64,7 +64,11 @@ struct AxlArgs {
 
     AxlArray          *variadic;      ///< collected variadic tail (const char *)
     int                next_named_pos; ///< next positional descriptor to fill
+    AxlArgsStatus     *status;        ///< the run's status, shared by every level
 };
+
+/* The status of the most recent run to return (axl_args_last_status). */
+static AxlArgsStatus mLastStatus = AXL_ARGS_OK;
 
 // ---------------------------------------------------------------------------
 // Forward decls
@@ -73,11 +77,24 @@ struct AxlArgs {
 static int args_run_internal(int argc, char **argv,
                              const AxlArgsNode *node,
                              const char *parent_path,
-                             AxlArgs *parent_args);
+                             AxlArgs *parent_args,
+                             AxlArgsStatus *status);
 
 static void print_help_for(const AxlArgsNode *node, const char *path);
 
-static bool parse_typed(ParsedArg *slot, const char *value, const char *path);
+static bool parse_typed(ParsedArg *slot, const char *value, const char *path,
+                        AxlArgsStatus *status);
+
+/* Record why the run is refused (when @p status is not NULL: a default
+   value's parse records nothing) and return false, for a failure site. */
+static bool
+args_refuse(AxlArgsStatus *status, AxlArgsStatus code)
+{
+    if (status != NULL) {
+        *status = code;
+    }
+    return false;
+}
 
 // ---------------------------------------------------------------------------
 // Descriptor / verb helpers
@@ -275,7 +292,7 @@ register_descs(AxlArgs *a, int base, const AxlArgDesc *list)
                 case AXL_ARG_U32: case AXL_ARG_U64:
                 case AXL_ARG_S64:
                     parse_typed(&a->slots[base + i],
-                                list[i].default_value, "default");
+                                list[i].default_value, "default", NULL);
                     a->slots[base + i].set = false;
                     break;
                 default:
@@ -312,7 +329,8 @@ build_slots(AxlArgs *a, const AxlArgsNode *node)
 // ---------------------------------------------------------------------------
 
 static bool
-parse_typed(ParsedArg *slot, const char *value, const char *path)
+parse_typed(ParsedArg *slot, const char *value, const char *path,
+            AxlArgsStatus *status)
 {
     const AxlArgDesc *d = slot->desc;
     switch (d->type) {
@@ -385,7 +403,7 @@ parse_typed(ParsedArg *slot, const char *value, const char *path)
                               path,
                               value != NULL ? value : "(missing)",
                               d->name, list);
-                    return false;
+                    return args_refuse(status, AXL_ARGS_NOT_A_CHOICE);
                 }
             }
             slot->str_value = value;
@@ -397,7 +415,7 @@ parse_typed(ParsedArg *slot, const char *value, const char *path)
             if (slot->multi_values == NULL) {
                 slot->multi_values = axl_array_new(sizeof(const char *));
                 if (slot->multi_values == NULL) {
-                    return false;
+                    return args_refuse(status, AXL_ARGS_NO_MEMORY);
                 }
             }
             axl_array_append_ptr(slot->multi_values, (void *)value);
@@ -412,7 +430,7 @@ parse_typed(ParsedArg *slot, const char *value, const char *path)
             if (axl_str_to_u64(value, d->base, &v, NULL) != AXL_OK) {
                 axl_print("%s: '%s' for --%s is not a valid integer\n",
                           path, value != NULL ? value : "(missing)", d->name);
-                return false;
+                return args_refuse(status, AXL_ARGS_NOT_AN_INTEGER);
             }
             uint64_t cap = 0;
             switch (d->type) {
@@ -424,17 +442,17 @@ parse_typed(ParsedArg *slot, const char *value, const char *path)
             if (cap != 0 && v > cap) {
                 axl_print("%s: '%s' for --%s exceeds the type's range\n",
                           path, value, d->name);
-                return false;
+                return args_refuse(status, AXL_ARGS_TYPE_RANGE);
             }
             if (d->min != 0 && v < d->min) {
                 axl_print("%s: '%s' for --%s is below min %llu\n",
                           path, value, d->name, (unsigned long long)d->min);
-                return false;
+                return args_refuse(status, AXL_ARGS_BELOW_MIN);
             }
             if (d->max != 0 && v > d->max) {
                 axl_print("%s: '%s' for --%s exceeds max %llu\n",
                           path, value, d->name, (unsigned long long)d->max);
-                return false;
+                return args_refuse(status, AXL_ARGS_ABOVE_MAX);
             }
             slot->uint_value = v;
             slot->str_value  = value;
@@ -447,7 +465,7 @@ parse_typed(ParsedArg *slot, const char *value, const char *path)
             if (axl_str_to_s64(value, d->base, &v, NULL) != 0) {
                 axl_print("%s: '%s' for --%s is not a valid integer\n",
                           path, value != NULL ? value : "(missing)", d->name);
-                return false;
+                return args_refuse(status, AXL_ARGS_NOT_AN_INTEGER);
             }
             /* Reuse the uint64 min/max fields cast as int64. Same
                "0 = no bound" convention as the unsigned variants —
@@ -459,12 +477,12 @@ parse_typed(ParsedArg *slot, const char *value, const char *path)
             if (d->min != 0 && v < s_min) {
                 axl_print("%s: '%s' for --%s is below min %lld\n",
                           path, value, d->name, (long long)s_min);
-                return false;
+                return args_refuse(status, AXL_ARGS_BELOW_MIN);
             }
             if (d->max != 0 && v > s_max) {
                 axl_print("%s: '%s' for --%s exceeds max %lld\n",
                           path, value, d->name, (long long)s_max);
-                return false;
+                return args_refuse(status, AXL_ARGS_ABOVE_MAX);
             }
             slot->int_value  = v;
             slot->str_value  = value;
@@ -472,7 +490,8 @@ parse_typed(ParsedArg *slot, const char *value, const char *path)
             return true;
         }
     }
-    return false;
+    /* A descriptor type outside AxlArgType: the tree is wrong. */
+    return args_refuse(status, AXL_ARGS_MISCONFIGURED);
 }
 
 // ---------------------------------------------------------------------------
@@ -765,9 +784,10 @@ consume_positional(AxlArgs *a, const char *value)
     {
         ParsedArg *slot = slot_by_name_local(a, pos_list[a->next_named_pos].name);
         if (slot == NULL) {
-            return false;
+            /* Cannot happen: build_slots registered every positional. */
+            return args_refuse(a->status, AXL_ARGS_MISCONFIGURED);
         }
-        if (!parse_typed(slot, value, a->path)) {
+        if (!parse_typed(slot, value, a->path, a->status)) {
             return false;
         }
         a->next_named_pos++;
@@ -777,7 +797,7 @@ consume_positional(AxlArgs *a, const char *value)
         if (a->variadic == NULL) {
             a->variadic = axl_array_new(sizeof(const char *));
             if (a->variadic == NULL) {
-                return false;
+                return args_refuse(a->status, AXL_ARGS_NO_MEMORY);
             }
         }
         axl_array_append_ptr(a->variadic, (void *)value);
@@ -789,14 +809,14 @@ consume_positional(AxlArgs *a, const char *value)
     }
     if (pos_list != NULL && n > 0) {
         axl_print("%s: unexpected argument '%s'\n", a->path, value);
-        return false;
+        return args_refuse(a->status, AXL_ARGS_UNEXPECTED_ARG);
     }
     /* No positional descriptor — accumulate into variadic for tools
        that just want to read positionals via axl_args_get_pos. */
     if (a->variadic == NULL) {
         a->variadic = axl_array_new(sizeof(const char *));
         if (a->variadic == NULL) {
-            return false;
+            return args_refuse(a->status, AXL_ARGS_NO_MEMORY);
         }
     }
     axl_array_append_ptr(a->variadic, (void *)value);
@@ -853,6 +873,7 @@ parse_flag_token(AxlArgs *a, int i, int argc, char **argv, bool compact)
         if (slot == NULL) {
             axl_print("%s: unknown flag --%.*s\n",
                       a->path, (int)key_len, key);
+            args_refuse(a->status, AXL_ARGS_UNKNOWN_FLAG);
             return -1;
         }
         const char *value = NULL;
@@ -865,10 +886,11 @@ parse_flag_token(AxlArgs *a, int i, int argc, char **argv, bool compact)
                 value = argv[i + 1];
             } else {
                 axl_print("%s: --%s requires a value\n", a->path, slot->desc->name);
+                args_refuse(a->status, AXL_ARGS_MISSING_VALUE);
                 return -1;
             }
         }
-        if (!parse_typed(slot, value, a->path)) {
+        if (!parse_typed(slot, value, a->path, a->status)) {
             return -1;
         }
         return (slot->desc->type == AXL_ARG_BOOL || sep != NULL) ? 1 : 2;
@@ -892,10 +914,11 @@ parse_flag_token(AxlArgs *a, int i, int argc, char **argv, bool compact)
                 ParsedArg *s = slot_by_short(a, *p);
                 if (s == NULL) {
                     axl_print("%s: unknown flag -%c\n", a->path, *p);
+                    args_refuse(a->status, AXL_ARGS_UNKNOWN_FLAG);
                     return -1;
                 }
                 if (s->desc->type == AXL_ARG_BOOL) {
-                    if (!parse_typed(s, "true", a->path)) {
+                    if (!parse_typed(s, "true", a->path, a->status)) {
                         return -1;
                     }
                     continue;           /* keep bundling */
@@ -903,13 +926,14 @@ parse_flag_token(AxlArgs *a, int i, int argc, char **argv, bool compact)
                 /* Value-taking flag ends the bundle. */
                 const char *rest = p + 1;
                 if (*rest != '\0') {
-                    return parse_typed(s, rest, a->path) ? 1 : -1;
+                    return parse_typed(s, rest, a->path, a->status) ? 1 : -1;
                 }
                 if (i + 1 >= argc) {
                     axl_print("%s: -%c requires a value\n", a->path, *p);
+                    args_refuse(a->status, AXL_ARGS_MISSING_VALUE);
                     return -1;
                 }
-                return parse_typed(s, argv[i + 1], a->path) ? 2 : -1;
+                return parse_typed(s, argv[i + 1], a->path, a->status) ? 2 : -1;
             }
             return 1;                   /* all flags in the bundle were bool */
         }
@@ -918,26 +942,28 @@ parse_flag_token(AxlArgs *a, int i, int argc, char **argv, bool compact)
     ParsedArg *slot = slot_by_short(a, shortc);
     if (slot == NULL) {
         axl_print("%s: unknown flag -%c\n", a->path, shortc);
+        args_refuse(a->status, AXL_ARGS_UNKNOWN_FLAG);
         return -1;
     }
     if (slot->desc->type == AXL_ARG_BOOL) {
         /* Bare bool -> "true"; `-v:false` / `-vfalse` -> the attached value. */
-        if (!parse_typed(slot, attached != NULL ? attached : "true", a->path)) {
+        if (!parse_typed(slot, attached != NULL ? attached : "true", a->path, a->status)) {
             return -1;
         }
         return 1;
     }
     if (attached != NULL) {
-        if (!parse_typed(slot, attached, a->path)) {
+        if (!parse_typed(slot, attached, a->path, a->status)) {
             return -1;
         }
         return 1;
     }
     if (i + 1 >= argc) {
         axl_print("%s: -%c requires a value\n", a->path, shortc);
+        args_refuse(a->status, AXL_ARGS_MISSING_VALUE);
         return -1;
     }
-    if (!parse_typed(slot, argv[i + 1], a->path)) {
+    if (!parse_typed(slot, argv[i + 1], a->path, a->status)) {
         return -1;
     }
     return 2;
@@ -958,6 +984,7 @@ validate_required(AxlArgs *a)
         if (slot == NULL || !slot->set) {
             axl_print("%s: missing required argument <%s>\n",
                       a->path, pos_list[i].name);
+            args_refuse(a->status, AXL_ARGS_MISSING_ARG);
             return -1;
         }
     }
@@ -1017,32 +1044,39 @@ static int
 args_run_internal(int argc, char **argv,
                   const AxlArgsNode *node,
                   const char *parent_path,
-                  AxlArgs *parent_args)
+                  AxlArgs *parent_args,
+                  AxlArgsStatus *status)
 {
     if (node == NULL || node->name == NULL) {
+        args_refuse(status, AXL_ARGS_MISCONFIGURED);
         return 1;
     }
 
     char path_buf[256];
     if (!build_path(path_buf, sizeof(path_buf), parent_path, node->name)) {
         axl_print("args: command path too long\n");
+        args_refuse(status, AXL_ARGS_PATH_TOO_LONG);
         return 1;
     }
 
     if (!validate_node_shape(node, path_buf)) {
+        args_refuse(status, AXL_ARGS_MISCONFIGURED);
         return 1;
     }
 
     AxlArgs *a = (AxlArgs *)axl_calloc(1, sizeof(AxlArgs));
     if (a == NULL) {
+        args_refuse(status, AXL_ARGS_NO_MEMORY);
         return 1;
     }
     a->node   = node;
     a->path   = path_buf;
     a->parent = parent_args;
+    a->status = status;
 
     if (!build_slots(a, node)) {
         free_args(a);
+        args_refuse(status, AXL_ARGS_NO_MEMORY);
         return 1;
     }
 
@@ -1113,6 +1147,7 @@ args_run_internal(int argc, char **argv,
                                                  args_root_case_insensitive(a));
             if (child == NULL) {
                 axl_print("%s: unknown verb '%s'\n", path_buf, arg);
+                args_refuse(status, AXL_ARGS_UNKNOWN_VERB);
                 parse_error = true;
                 rc = 1;
                 goto out;
@@ -1137,6 +1172,7 @@ args_run_internal(int argc, char **argv,
     if (node_is_branch(node) && next_branch == NULL && !node_is_leaf(node)) {
         print_help_for(node, path_buf);
         free_args(a);
+        args_refuse(status, AXL_ARGS_MISSING_VERB);
         return 1;
     }
 
@@ -1160,7 +1196,7 @@ args_run_internal(int argc, char **argv,
            parent_path and our AxlArgs as parent_args so the child's
            accessors can walk up to read our flags. */
         rc = args_run_internal(next_argc, next_argv, next_branch,
-                               path_buf, a);
+                               path_buf, a, status);
     } else {
         /* Leaf, or branch falling through to its default handler. */
         rc = node->handler(a);
@@ -1180,15 +1216,58 @@ out:
 // ---------------------------------------------------------------------------
 
 int
-axl_args_run(int argc, char **argv, const AxlArgsNode *root)
+axl_args_run_status(int argc, char **argv, const AxlArgsNode *root,
+                    AxlArgsStatus *status)
 {
-    int rc = args_run_internal(argc, argv, root, NULL, NULL);
+    /* Local to this run: a handler's own nested run has its own, so it
+       cannot leave its refusal on this one. */
+    AxlArgsStatus st = AXL_ARGS_OK;
+    int rc = args_run_internal(argc, argv, root, NULL, NULL, &st);
     /* A `-b` / `--page` anywhere on the command line enabled the shell's
        page break for this run; clear it unconditionally so paging never
        leaks past the tool (matters for a resident driver dispatching many
        commands). Disabling when it was never enabled is a harmless no-op. */
     axl_console_set_page_break(false);
+    mLastStatus = st;
+    if (status != NULL) {
+        *status = st;
+    }
     return rc;
+}
+
+int
+axl_args_run(int argc, char **argv, const AxlArgsNode *root)
+{
+    return axl_args_run_status(argc, argv, root, NULL);
+}
+
+AxlArgsStatus
+axl_args_last_status(void)
+{
+    return mLastStatus;
+}
+
+const char *
+axl_args_status_name(AxlArgsStatus status)
+{
+    switch (status) {
+        case AXL_ARGS_OK:             return "ok";
+        case AXL_ARGS_UNKNOWN_FLAG:   return "unknown-flag";
+        case AXL_ARGS_MISSING_VALUE:  return "missing-value";
+        case AXL_ARGS_NOT_AN_INTEGER: return "not-an-integer";
+        case AXL_ARGS_TYPE_RANGE:     return "type-range";
+        case AXL_ARGS_BELOW_MIN:      return "below-min";
+        case AXL_ARGS_ABOVE_MAX:      return "above-max";
+        case AXL_ARGS_NOT_A_CHOICE:   return "not-a-choice";
+        case AXL_ARGS_UNEXPECTED_ARG: return "unexpected-arg";
+        case AXL_ARGS_MISSING_ARG:    return "missing-arg";
+        case AXL_ARGS_UNKNOWN_VERB:   return "unknown-verb";
+        case AXL_ARGS_MISSING_VERB:   return "missing-verb";
+        case AXL_ARGS_MISCONFIGURED:  return "misconfigured";
+        case AXL_ARGS_PATH_TOO_LONG:  return "path-too-long";
+        case AXL_ARGS_NO_MEMORY:      return "no-memory";
+    }
+    return "invalid";
 }
 
 void

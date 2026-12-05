@@ -75,19 +75,13 @@ def _e1000(arch: str, work: Path) -> E1000:
     rom = next((r for r in roms if r.is_file()), None)
     if rom is None:
         return E1000(None, "no efi-e1000.rom beside QEMU or in /usr/share")
-    payload, out = work / "e1000.payload", work / "ipxe-e1000.efi"
-    cut = subprocess.run([sys.executable, "-I", str(ROM_CUTTER), str(rom), "8664", str(payload)],
+    out = work / "ipxe-e1000.efi"
+    # Cut and expanded in-tree (its own UEFI decompressor): no TianoCompress,
+    # which Ubuntu does not package.
+    cut = subprocess.run([sys.executable, "-I", str(ROM_CUTTER), str(rom), "8664", str(out)],
                          capture_output=True, text=True, check=False)
     if cut.returncode != 0:
-        return E1000(None, f"cannot cut the EFI image from {rom}: {cut.stderr.strip()}")
-    if cut.stdout.strip() == "raw":
-        shutil.copyfile(payload, out)
-        return E1000(out, "")
-    if shutil.which("TianoCompress") is None:
-        return E1000(None, f"no TianoCompress to expand {rom}'s driver")
-    if subprocess.run(["TianoCompress", "-d", "--uefi", "-o", str(out), str(payload)],
-                      capture_output=True, check=False).returncode != 0:
-        return E1000(None, f"TianoCompress could not expand {rom}'s driver")
+        return E1000(None, f"cannot cut the EFI driver from {rom}: {cut.stderr.strip()}")
     return E1000(out, "")
 
 

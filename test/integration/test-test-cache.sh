@@ -383,7 +383,7 @@ mkdir -p "$WORK/vmbin"; printf '#!/bin/bash\nexit 0\n' > "$WORK/vmbin/axlvmpool"
 export PATH="$WORK/vmbin:$PATH"
 export AXL_TEST_CACHE_MODE=pool
 # The machine of each class the test runs on (its guest=): the key the
-# service would boot it under NOW -- `axlpool class-keys`, asked once per run
+# service would boot it under NOW -- `axlvmpool class-keys`, asked once per run
 # AFTER the prep's build (lib/pool-keys.sh, the integration.pool-keys
 # fixture), its `class key` lines in a file AXL_POOL_CLASS_KEYS names.
 kf() {   # kf CLASS:KEY... -- a class-keys file of these; prints its path

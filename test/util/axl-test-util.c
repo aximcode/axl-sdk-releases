@@ -18,6 +18,7 @@
 #include <axl/axl-stream.h>
 #include <axl/axl-config-file.h>
 #include <uefi/axl-uefi.h>
+#include "src/util/axl-image-internal.h"   /* _axl_prepend_volume_mapping */
 
 // ---------------------------------------------------------------------------
 // File I/O Tests
@@ -4695,6 +4696,28 @@ test_guid_v5(void)
     test_check((bytes[8] & 0xC0) == 0x80,
                "guid_v5: byte 8 high two bits are variant 10b");
 
+    /* The exact bytes, against an independent implementation: Python's
+       uuid.uuid5(uuid.NAMESPACE_DNS, "python.org") is
+       886313e1-3b8a-5372-9b90-0c9aee199e5d. AxlGuid is the raw 16-byte
+       image here (input and output alike), so the namespace goes in as the
+       RFC's network-order bytes and the result is compared as bytes. The
+       properties above would all survive hashing with the wrong algorithm;
+       this would not. */
+    static const uint8_t kDnsNamespace[16] = {
+        0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1,
+        0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
+    };
+    static const uint8_t kPythonOrg[16] = {
+        0x88, 0x63, 0x13, 0xe1, 0x3b, 0x8a, 0x53, 0x72,
+        0x9b, 0x90, 0x0c, 0x9a, 0xee, 0x19, 0x9e, 0x5d,
+    };
+    AxlGuid ns_dns;
+    AxlGuid g6;
+    axl_memcpy(&ns_dns, kDnsNamespace, sizeof(ns_dns));
+    test_check(axl_guid_v5(&ns_dns, "python.org", &g6) == AXL_OK
+               && axl_memcmp(&g6, kPythonOrg, sizeof(g6)) == 0,
+               "guid_v5: RFC 4122 v5 of NAMESPACE_DNS + \"python.org\" exactly");
+
     /* NULL safety on every parameter. */
     test_check(axl_guid_v5(NULL, "x", &g5) == AXL_ERR,
                "guid_v5: NULL namespace returns AXL_ERR");
@@ -6660,6 +6683,53 @@ test_boot(void)
 // ---------------------------------------------------------------------------
 // axl_app_boot_path
 // ---------------------------------------------------------------------------
+
+/* _axl_prepend_volume_mapping, exactly: "<vol>:" + the path, with a '\'
+   between them only when the path does not bring its own. The volume name
+   is whatever this guest maps our own device to, read here from the
+   image's own path, so the join is what is pinned. */
+static void
+test_prepend_volume_mapping(void)
+{
+    EFI_LOADED_IMAGE_PROTOCOL *li   = NULL;
+    const char                *self = axl_app_image_path();
+    const char                *colon = (self != NULL) ? axl_strchr(self, ':') : NULL;
+    test_check(axl_handle_get_protocol(gImageHandle, "loaded-image", (void **)&li) == AXL_OK
+               && li != NULL && colon != NULL,
+               "prepend_volume: this image's LoadedImage and volume-prefixed path");
+    if (li == NULL || colon == NULL) {
+        return;
+    }
+    char want[64];
+    size_t vlen = (size_t)(colon - self);
+    test_check(vlen + sizeof(":\\dir\\x.efi") <= sizeof(want),
+               "prepend_volume: the volume name fits the expected-value buffer");
+    if (vlen + sizeof(":\\dir\\x.efi") > sizeof(want)) {
+        return;
+    }
+
+    char *got = _axl_prepend_volume_mapping(li->DeviceHandle, "dir\\x.efi");
+    axl_memcpy(want, self, vlen);
+    axl_strlcpy(want + vlen, ":\\dir\\x.efi", sizeof(want) - vlen);
+    test_check(got != NULL && axl_strcmp(got, want) == 0,
+               "prepend_volume: a bare path gets '<vol>:\\' in front");
+    axl_free(got);
+
+    got = _axl_prepend_volume_mapping(li->DeviceHandle, "\\dir\\x.efi");
+    test_check(got != NULL && axl_strcmp(got, want) == 0,
+               "prepend_volume: a path with its own '\\' gets '<vol>:' alone");
+    axl_free(got);
+
+    axl_strlcpy(want + vlen, ":/x", sizeof(want) - vlen);
+    got = _axl_prepend_volume_mapping(li->DeviceHandle, "/x");
+    test_check(got != NULL && axl_strcmp(got, want) == 0,
+               "prepend_volume: a leading '/' counts as the separator too");
+    axl_free(got);
+
+    test_check(_axl_prepend_volume_mapping(NULL, "x") == NULL
+               && _axl_prepend_volume_mapping(li->DeviceHandle, NULL) == NULL,
+               "prepend_volume: NULL handle or path gives NULL");
+}
 
 static void
 test_app_boot_path(void)
@@ -13845,6 +13915,417 @@ test_args_s64_bounds(void)
                "args S64: handler did not run on above-max");
 }
 
+// ---------------------------------------------------------------------------
+// AxlArgsStatus: one stable code per failure kind, beside its exact message
+// ---------------------------------------------------------------------------
+
+/* Run @p root under a stdout capture; copy everything printed into @p out
+   (NUL-terminated, truncated to @p cap). */
+static int
+args_status_run(int argc, char **argv, const AxlArgsNode *root,
+                AxlArgsStatus *status, char *out, size_t cap)
+{
+    AxlStream  *buf   = NULL;
+    AxlStream  *saved = capture_stdout(&buf);
+    int         rc    = axl_args_run_status(argc, argv, root, status);
+    size_t      n     = 0;
+    const char *p;
+
+    axl_stdout = saved;
+    p = (const char *)axl_bufdata(buf, &n);
+    if (p == NULL) {
+        n = 0;
+    }
+    if (n >= cap) {
+        n = cap - 1;
+    }
+    axl_memcpy(out, p, n);
+    out[n] = '\0';
+    axl_fclose(buf);
+    return rc;
+}
+
+/* The first line of @p text, without its newline. */
+static void
+args_first_line(const char *text, char *line, size_t cap)
+{
+    size_t i = 0;
+    while (text[i] != '\0' && text[i] != '\n' && i + 1 < cap) {
+        line[i] = text[i];
+        i++;
+    }
+    line[i] = '\0';
+}
+
+typedef struct {
+    const char    *label;
+    int            argc;
+    const char    *argv[5];
+    AxlArgsStatus  want;
+    const char    *line;     ///< exact first line printed
+} ArgsStatusCase;
+
+/* Every refusal the run_args() tree can produce, each with its message. */
+static const ArgsStatusCase args_status_cases[] = {
+    { "unknown long flag", 2, { "argstest", "--bogus" },
+      AXL_ARGS_UNKNOWN_FLAG, "argstest: unknown flag --bogus" },
+    { "unknown short flag", 2, { "argstest", "-z" },
+      AXL_ARGS_UNKNOWN_FLAG, "argstest: unknown flag -z" },
+    { "unknown flag in a bundle", 2, { "argstest", "-vz" },
+      AXL_ARGS_UNKNOWN_FLAG, "argstest: unknown flag -z" },
+    { "long flag without a value", 2, { "argstest", "--jedec-file" },
+      AXL_ARGS_MISSING_VALUE, "argstest: --jedec-file requires a value" },
+    { "short flag without a value", 2, { "argstest", "-j" },
+      AXL_ARGS_MISSING_VALUE, "argstest: -j requires a value" },
+    { "bundle ending in a flag without a value", 2, { "argstest", "-vj" },
+      AXL_ARGS_MISSING_VALUE, "argstest: -j requires a value" },
+    { "not an integer", 3, { "argstest", "show", "abc" },
+      AXL_ARGS_NOT_AN_INTEGER,
+      "argstest show: 'abc' for --slot is not a valid integer" },
+    { "past the type's range", 3, { "argstest", "show", "0x100" },
+      AXL_ARGS_TYPE_RANGE,
+      "argstest show: '0x100' for --slot exceeds the type's range" },
+    { "below min", 3, { "argstest", "show", "0x4f" },
+      AXL_ARGS_BELOW_MIN, "argstest show: '0x4f' for --slot is below min 80" },
+    { "above max", 3, { "argstest", "show", "0x58" },
+      AXL_ARGS_ABOVE_MAX, "argstest show: '0x58' for --slot exceeds max 87" },
+    { "not a choice", 3, { "argstest", "field", "bogus" },
+      AXL_ARGS_NOT_A_CHOICE,
+      "argstest field: 'bogus' for --field is not one of: "
+      "noHdds, riserCfg, delRiser" },
+    { "unexpected positional", 4, { "argstest", "show", "0x53", "extra" },
+      AXL_ARGS_UNEXPECTED_ARG, "argstest show: unexpected argument 'extra'" },
+    { "missing required positional", 2, { "argstest", "show" },
+      AXL_ARGS_MISSING_ARG, "argstest show: missing required argument <slot>" },
+    { "unknown verb", 2, { "argstest", "flarble" },
+      AXL_ARGS_UNKNOWN_VERB, "argstest: unknown verb 'flarble'" },
+};
+
+static void
+test_args_status_codes(void)
+{
+    char  out[4096];
+    char  line[256];
+
+    for (size_t i = 0; i < sizeof(args_status_cases) / sizeof(args_status_cases[0]); i++) {
+        const ArgsStatusCase *c = &args_status_cases[i];
+        ArgsCapture    cap    = { 0 };
+        char          *argv[5];
+        char           label[128];
+        AxlArgsStatus  status = AXL_ARGS_OK;
+        AxlArgsNode    app    = {
+            .name = "argstest", .help = "AxlArgs unit test",
+            .flags = args_flags, .verbs = args_verbs, .user_data = &cap,
+        };
+
+        for (int j = 0; j < c->argc; j++) {
+            argv[j] = (char *)c->argv[j];
+        }
+        int rc = args_status_run(c->argc, argv, &app, &status, out, sizeof(out));
+        args_first_line(out, line, sizeof(line));
+
+        axl_snprintf(label, sizeof(label), "args status: %s -> %s",
+                     c->label, axl_args_status_name(c->want));
+        if (status != c->want) {
+            axl_printf("      got:  %s\n", axl_args_status_name(status));
+        }
+        test_check(rc == 1 && cap.calls == 0 && status == c->want
+                   && axl_args_last_status() == c->want, label);
+        axl_snprintf(label, sizeof(label), "args status: %s message, exactly",
+                     c->label);
+        if (axl_strcmp(line, c->line) != 0) {
+            axl_printf("      got:  %s\n      want: %s\n", line, c->line);
+        }
+        test_check(axl_strcmp(line, c->line) == 0, label);
+    }
+}
+
+/* The signed type's own value checks, with their messages. */
+static const AxlArgDesc args_status_s64_flags[] = {
+    { .name = "value", .type = AXL_ARG_S64,
+      .min = (uint64_t)(int64_t)-5, .max = 10, .help = "signed, -5..10" },
+    {0}
+};
+
+static const ArgsStatusCase args_status_s64_cases[] = {
+    { "s64 not an integer", 2, { "argstest", "--value=x" },
+      AXL_ARGS_NOT_AN_INTEGER, "argstest: 'x' for --value is not a valid integer" },
+    { "s64 below min", 2, { "argstest", "--value=-6" },
+      AXL_ARGS_BELOW_MIN, "argstest: '-6' for --value is below min -5" },
+    { "s64 above max", 2, { "argstest", "--value=11" },
+      AXL_ARGS_ABOVE_MAX, "argstest: '11' for --value exceeds max 10" },
+};
+
+static void
+test_args_status_codes_s64(void)
+{
+    char  out[4096];
+    char  line[256];
+
+    for (size_t i = 0; i < sizeof(args_status_s64_cases) / sizeof(args_status_s64_cases[0]); i++) {
+        const ArgsStatusCase *c = &args_status_s64_cases[i];
+        ArgsCapture    cap    = { 0 };
+        char          *argv[5];
+        char           label[128];
+        AxlArgsStatus  status = AXL_ARGS_OK;
+        AxlArgsNode    app    = {
+            .name = "argstest", .flags = args_status_s64_flags,
+            .handler = args_single_handler, .user_data = &cap,
+        };
+
+        for (int j = 0; j < c->argc; j++) {
+            argv[j] = (char *)c->argv[j];
+        }
+        int rc = args_status_run(c->argc, argv, &app, &status, out, sizeof(out));
+        args_first_line(out, line, sizeof(line));
+        axl_snprintf(label, sizeof(label), "args status: %s -> %s",
+                     c->label, axl_args_status_name(c->want));
+        test_check(rc == 1 && cap.calls == 0 && status == c->want, label);
+        axl_snprintf(label, sizeof(label), "args status: %s message, exactly",
+                     c->label);
+        if (axl_strcmp(line, c->line) != 0) {
+            axl_printf("      got:  %s\n      want: %s\n", line, c->line);
+        }
+        test_check(axl_strcmp(line, c->line) == 0, label);
+    }
+}
+
+static const AxlArgDesc args_status_branch_pos[] = {
+    { .name = "what", .type = AXL_ARG_STRING, .help = "not allowed here" },
+    {0}
+};
+
+static const AxlArgDesc args_status_bad_type_flags[] = {
+    { .name = "odd", .type = (AxlArgType)99, .help = "no such type" },
+    {0}
+};
+
+/* The kinds that need their own tree, or print no message line. */
+static void
+test_args_status_codes_special(void)
+{
+    char           out[4096];
+    char           help[4096];
+    AxlArgsStatus  status;
+    ArgsCapture    cap = { 0 };
+    AxlArgsNode    app = {
+        .name = "argstest", .help = "AxlArgs unit test",
+        .flags = args_flags, .verbs = args_verbs, .user_data = &cap,
+    };
+
+    /* A branch given no verb prints its help and nothing else. */
+    {
+        char *argv_help[] = { (char *)"argstest", (char *)"--help" };
+        char *argv[]      = { (char *)"argstest" };
+        status = AXL_ARGS_NO_MEMORY;
+        int rc_help = args_status_run(2, argv_help, &app, &status, help, sizeof(help));
+        test_check(rc_help == 0 && status == AXL_ARGS_OK,
+                   "args status: --help -> ok");
+        int rc = args_status_run(1, argv, &app, &status, out, sizeof(out));
+        test_check(rc == 1 && status == AXL_ARGS_MISSING_VERB
+                   && axl_args_last_status() == AXL_ARGS_MISSING_VERB,
+                   "args status: no verb at a branch -> missing-verb");
+        test_check(help[0] != '\0' && axl_strcmp(out, help) == 0,
+                   "args status: missing-verb prints exactly the help");
+    }
+
+    /* A node with neither verbs nor handler: one line, no help. */
+    {
+        AxlArgsNode broken = { .name = "broken", .help = "no shape" };
+        char *argv[] = { (char *)"broken" };
+        int rc = args_status_run(1, argv, &broken, &status, out, sizeof(out));
+        test_check(rc == 1 && status == AXL_ARGS_MISCONFIGURED
+                   && axl_args_last_status() == AXL_ARGS_MISCONFIGURED,
+                   "args status: a shapeless node -> misconfigured");
+        test_check(axl_strcmp(out, "broken: misconfigured (no verbs and no handler)\n") == 0,
+                   "args status: misconfigured message, exactly, no help");
+    }
+
+    /* A branch declaring positionals: one line, no help. */
+    {
+        AxlArgsNode bad = { .name = "broken", .verbs = args_verbs,
+                            .positionals = args_status_branch_pos };
+        char *argv[] = { (char *)"broken", (char *)"list" };
+        int rc = args_status_run(2, argv, &bad, &status, out, sizeof(out));
+        test_check(rc == 1 && status == AXL_ARGS_MISCONFIGURED,
+                   "args status: a branch with positionals -> misconfigured");
+        test_check(axl_strcmp(out, "broken: misconfigured (branch nodes cannot "
+                                   "have positionals)\n") == 0,
+                   "args status: branch-positionals message, exactly, no help");
+    }
+
+    /* A NULL node: refused silently. */
+    {
+        char *argv[] = { (char *)"x" };
+        int rc = args_status_run(1, argv, NULL, &status, out, sizeof(out));
+        test_check(rc == 1 && status == AXL_ARGS_MISCONFIGURED && out[0] == '\0',
+                   "args status: a NULL node -> misconfigured, nothing printed");
+    }
+
+    /* A descriptor type outside AxlArgType, given a value: no message line,
+       then the help. */
+    {
+        AxlArgsNode odd = { .name = "argstest", .flags = args_status_bad_type_flags,
+                            .handler = args_single_handler, .user_data = &cap };
+        char *argv_help[] = { (char *)"argstest", (char *)"--help" };
+        char *argv[]      = { (char *)"argstest", (char *)"--odd=1" };
+        args_status_run(2, argv_help, &odd, &status, help, sizeof(help));
+        int rc = args_status_run(2, argv, &odd, &status, out, sizeof(out));
+        test_check(rc == 1 && status == AXL_ARGS_MISCONFIGURED && cap.calls == 0,
+                   "args status: a value for an unknown arg type -> misconfigured");
+        test_check(out[0] == '\n' && help[0] != '\0'
+                   && axl_strcmp(out + 1, help) == 0,
+                   "args status: unknown arg type prints a blank line and the help, exactly");
+    }
+
+    /* A breadcrumb past the parser's 255 bytes: one line, no help. */
+    {
+        char name[301];
+        for (size_t i = 0; i < 300; i++) {
+            name[i] = 'a';
+        }
+        name[300] = '\0';
+        AxlArgsNode longname = { .name = name, .handler = args_single_handler,
+                                 .user_data = &cap };
+        char *argv[] = { name };
+        int rc = args_status_run(1, argv, &longname, &status, out, sizeof(out));
+        test_check(rc == 1 && status == AXL_ARGS_PATH_TOO_LONG
+                   && axl_args_last_status() == AXL_ARGS_PATH_TOO_LONG,
+                   "args status: an over-long path -> path-too-long");
+        test_check(axl_strcmp(out, "args: command path too long\n") == 0,
+                   "args status: path-too-long message, exactly, no help");
+    }
+
+    /* The parser's own state cannot be allocated: nothing printed. */
+    {
+        char *argv[] = { (char *)"argstest", (char *)"list" };
+        AxlStream *buf   = NULL;
+        AxlStream *saved = capture_stdout(&buf);   /* before the injection */
+        size_t     n     = 0;
+        axl_mem_fail_next_alloc(1);                /* the run's first alloc */
+        int rc = axl_args_run_status(2, argv, &app, &status);
+        axl_mem_fail_next_alloc(0);
+        axl_stdout = saved;
+        bool printed = axl_bufdata(buf, &n) != NULL && n != 0;
+        axl_fclose(buf);
+        test_check(rc == 1 && status == AXL_ARGS_NO_MEMORY
+                   && axl_args_last_status() == AXL_ARGS_NO_MEMORY,
+                   "args status: no memory for the parser -> no-memory");
+        test_check(buf != NULL && !printed, "args status: no-memory prints nothing");
+    }
+}
+
+/* What is NOT a refusal: a handler's own failure, and a bad numeric
+   default (printed, never refused). And the status belongs to the run
+   that returned last: an outer run is not left with a nested run's. */
+static int
+args_nested_handler(AxlArgs *a)
+{
+    (void)a;
+    char *argv[] = { (char *)"inner", (char *)"--bogus" };
+    AxlArgsNode inner = { .name = "inner", .handler = args_single_handler };
+    AxlStream  *buf   = NULL;
+    AxlStream  *saved = capture_stdout(&buf);
+    int rc = axl_args_run(2, argv, &inner);
+    restore_stdout(saved, buf);
+    return (rc == 1 && axl_args_last_status() == AXL_ARGS_UNKNOWN_FLAG) ? 0 : 99;
+}
+
+static const AxlArgDesc args_bad_default_flags[] = {
+    { .name = "port", .type = AXL_ARG_U8, .default_value = "abc",
+      .help = "a numeric flag with an unparseable default" },
+    {0}
+};
+
+static void
+test_args_status_ok(void)
+{
+    char           out[4096];
+    AxlArgsStatus  status;
+    ArgsCapture    cap = { 0 };
+
+    /* A handler's non-zero return is its own, not a parse failure. */
+    {
+        char *argv[] = { (char *)"argstest", (char *)"file1.txt" };
+        AxlArgsNode app = { .name = "argstest", .handler = args_single_handler,
+                            .user_data = &cap };
+        status = AXL_ARGS_NO_MEMORY;
+        int rc = args_status_run(2, argv, &app, &status, out, sizeof(out));
+        test_check(rc == 7 && status == AXL_ARGS_OK
+                   && axl_args_last_status() == AXL_ARGS_OK,
+                   "args status: a handler's non-zero return -> ok");
+    }
+
+    /* A NULL out-parameter is allowed; axl_args_run sets the status too. */
+    {
+        char *argv[] = { (char *)"argstest", (char *)"--bogus" };
+        AxlArgsNode app = { .name = "argstest", .handler = args_single_handler,
+                            .user_data = &cap };
+        AxlStream *buf   = NULL;
+        AxlStream *saved = capture_stdout(&buf);
+        int rc_null = axl_args_run_status(2, argv, &app, NULL);
+        AxlArgsStatus after_null = axl_args_last_status();
+        char *argv_ok[] = { (char *)"argstest" };
+        int rc_ok = axl_args_run(1, argv_ok, &app);
+        AxlArgsStatus after_ok = axl_args_last_status();
+        int rc_bad = axl_args_run(2, argv, &app);
+        AxlArgsStatus after_bad = axl_args_last_status();
+        restore_stdout(saved, buf);
+        test_check(rc_null == 1 && after_null == AXL_ARGS_UNKNOWN_FLAG,
+                   "args status: a NULL out-parameter still sets the last status");
+        test_check(rc_ok == 7 && after_ok == AXL_ARGS_OK
+                   && rc_bad == 1 && after_bad == AXL_ARGS_UNKNOWN_FLAG,
+                   "args status: axl_args_run sets the last status, each run");
+    }
+
+    /* A nested run's refusal does not outlive the outer run. */
+    {
+        char *argv[] = { (char *)"outer" };
+        AxlArgsNode outer = { .name = "outer", .handler = args_nested_handler };
+        int rc = args_status_run(1, argv, &outer, &status, out, sizeof(out));
+        test_check(rc == 0 && status == AXL_ARGS_OK
+                   && axl_args_last_status() == AXL_ARGS_OK,
+                   "args status: the outer run's ok replaces a nested refusal");
+    }
+
+    /* A bad numeric default prints its message but refuses nothing. */
+    {
+        char *argv[] = { (char *)"argstest", (char *)"x" };
+        AxlArgsNode app = { .name = "argstest", .flags = args_bad_default_flags,
+                            .handler = args_single_handler, .user_data = &cap };
+        int rc = args_status_run(2, argv, &app, &status, out, sizeof(out));
+        test_check(rc == 7 && status == AXL_ARGS_OK
+                   && axl_args_last_status() == AXL_ARGS_OK,
+                   "args status: a bad numeric default is not a refusal");
+        test_check(axl_strcmp(out, "default: 'abc' for --port is not a valid integer\n") == 0,
+                   "args status: a bad numeric default still prints, exactly");
+    }
+}
+
+static void
+test_args_status_name(void)
+{
+    test_check(axl_strcmp(axl_args_status_name(AXL_ARGS_OK), "ok") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_UNKNOWN_FLAG), "unknown-flag") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_MISSING_VALUE), "missing-value") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_NOT_AN_INTEGER), "not-an-integer") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_TYPE_RANGE), "type-range") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_BELOW_MIN), "below-min") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_ABOVE_MAX), "above-max") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_NOT_A_CHOICE), "not-a-choice") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_UNEXPECTED_ARG), "unexpected-arg") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_MISSING_ARG), "missing-arg") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_UNKNOWN_VERB), "unknown-verb") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_MISSING_VERB), "missing-verb") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_MISCONFIGURED), "misconfigured") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_PATH_TOO_LONG), "path-too-long") == 0
+               && axl_strcmp(axl_args_status_name(AXL_ARGS_NO_MEMORY), "no-memory") == 0,
+               "args status: every code's name, exactly");
+    test_check(axl_strcmp(axl_args_status_name((AxlArgsStatus)1), "invalid") == 0
+               && axl_strcmp(axl_args_status_name((AxlArgsStatus)-15), "invalid") == 0,
+               "args status: a value outside the enum is named 'invalid'");
+}
+
 /* Forward decl — definition follows test_args() so the new regression
    doesn't disrupt the existing function ordering in this file. */
 static void test_args_numeric_default_value_applied(void);
@@ -13892,6 +14373,11 @@ test_args(void)
     test_args_get_uint_offset();
     test_args_help_prolog_epilog();
     test_args_is_set();
+    test_args_status_codes();
+    test_args_status_codes_s64();
+    test_args_status_codes_special();
+    test_args_status_ok();
+    test_args_status_name();
 }
 
 /* Regression: AXL_ARG_U16/U32/U64 with .default_value="N" should
@@ -16379,6 +16865,7 @@ test_util_main(int argc, char **argv)
     test_nvstore_roundtrip();
     test_var_enumerate();
     test_boot();
+    test_prepend_volume_mapping();
     test_app_boot_path();
     test_app_image_dir_path();
     test_image_enumerate();

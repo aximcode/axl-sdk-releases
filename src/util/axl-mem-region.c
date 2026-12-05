@@ -295,7 +295,7 @@ collect_gcd(size_t *out_n)
     }
     MemIv *iv = axl_calloc(gn ? gn : 1, sizeof(*iv));
     if (iv == NULL) {
-        axl_bs()->FreePool(gmap);  /* axl-pool-direct: GetMemorySpaceMap result */
+        axl_backend_free(gmap);  /* firmware pool: GetMemorySpaceMap result */
         return NULL;
     }
     size_t k = 0;
@@ -309,7 +309,7 @@ collect_gcd(size_t *out_n)
         iv[k].attr = gmap[i].Attributes;
         k++;
     }
-    axl_bs()->FreePool(gmap);   /* firmware-allocated */  /* axl-pool-direct: GetMemorySpaceMap result */
+    axl_backend_free(gmap);  /* firmware pool: GetMemorySpaceMap result */
     *out_n = k;
     return iv;
 }
@@ -820,7 +820,7 @@ build_io_regions(void)
         axl_free(iv);
         axl_free(out);
         if (gmap != NULL) {
-            axl_bs()->FreePool(gmap);  /* axl-pool-direct: GetIoSpaceMap result */
+            axl_backend_free(gmap);  /* firmware pool: GetIoSpaceMap result */
         }
         return AXL_ERR;
     }
@@ -835,7 +835,7 @@ build_io_regions(void)
         k++;
     }
     if (gmap != NULL) {
-        axl_bs()->FreePool(gmap);  /* axl-pool-direct: GetIoSpaceMap result */
+        axl_backend_free(gmap);  /* firmware pool: GetIoSpaceMap result */
     }
     axl_qsort(iv, k, sizeof(*iv), cmp_ioiv);
 

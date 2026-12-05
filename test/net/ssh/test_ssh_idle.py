@@ -3,7 +3,7 @@ UnusedConnectionTimeout and ClientAliveInterval / ClientAliveCountMax
 (axl_ssh_server_set_unused_timeout and axl_ssh_server_set_client_alive,
 include/axl/axl-ssh-server.h; spec docs/superpowers/specs/2026-08-21-axl-ssh-
 design.md section 12a.5). The hostile byte-level peers are
-test-ssh-idle-hostile-*-qemu.sh's.
+test_ssh_idle_hostile.py's.
 
 THREE PARTS, ONE BOOT EACH (a boot is what the pool parallelises; this was
 one boot of all twelve scenarios in ~113 s):

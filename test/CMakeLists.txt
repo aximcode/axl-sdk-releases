@@ -106,3 +106,17 @@ foreach(_i RANGE 0 ${_last} 2)
         OBJECTS ${AXL_CRT0_DRIVER} ${_obj} ${AXL_TEST_EXTRA_${_name}}
         LINK_FLAGS -u _axl_log_vdispatch)
 endforeach()
+
+# gate.check-minimal-size's probe and its control (scripts/check-minimal-size.py):
+# a thin launcher, linked as `axl-cc --minimal-runtime=args,log` links one --
+# the minimal CRT0, then -u for argv and for the log engine, nothing else. The
+# control names what the probe must not carry, so the gate can show it sees it.
+axl_object(axl_obj_test_runtime_minimal_size_probe BUGPRONE runtime/fixtures/minimal-size-probe.c)
+axl_object_variant(axl_obj_test_runtime_minimal_size_probe_ctl BUGPRONE
+    runtime/fixtures/minimal-size-probe.c MINIMAL_SIZE_PROBE_CONTROL)
+foreach(_img minimal-size-probe minimal-size-probe-ctl)
+    string(REPLACE "-" "_" _t ${_img})
+    axl_efi_image(axl_image_${_t} EFI ${_img}.efi SUBSYSTEM 10
+        OBJECTS ${AXL_CRT0_MINIMAL} axl_obj_test_runtime_${_t}
+        LINK_FLAGS -u _axl_log_vdispatch -u _axl_args_init)
+endforeach()

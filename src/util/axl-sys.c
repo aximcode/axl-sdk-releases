@@ -14,7 +14,7 @@
 #include <axl/axl-fs.h>
 #include <axl/axl-env.h>
 #include <axl/axl-log.h>
-#include <axl/axl-digest.h>
+#include "../data/axl-sha1.h"   /* axl_guid_v5: SHA-1 alone */
 
 AXL_LOG_DOMAIN("sys");
 
@@ -377,7 +377,7 @@ axl_device_path_to_text(const void *device_path)
         return NULL;
     }
     char *utf8 = axl_ucs2_to_utf8(text);
-    axl_bs()->FreePool(text);  /* axl-pool-direct: ConvertDevicePathToText result */
+    axl_backend_free(text);  /* firmware pool: ConvertDevicePathToText result */
     return utf8;
 }
 
@@ -396,25 +396,20 @@ axl_guid_v5(
         return AXL_ERR;
     }
 
-    /* Dogfood: AxlChecksum is the public SHA-1 entry point. The
-       incremental form lets us hash namespace + name without
-       allocating a temp concat buffer. */
-    AxlChecksum *cs = axl_checksum_new(AXL_CHECKSUM_SHA1);
-    if (cs == NULL) {
-        return AXL_ERR;
-    }
-    axl_checksum_update(cs, namespace_uuid, sizeof(AxlGuid));
-    axl_checksum_update(cs, name, axl_strlen(name));
-
-    /* SHA-1 digest is 20 bytes; we keep the first 16 and overwrite
-       the version + variant bits per RFC 4122 §4.3. This call passes
-       an exact 20-byte buffer, so axl_checksum_get_digest reports 20
-       here -- no truncation/short-write case to defend against at
-       this call site. */
-    uint8_t digest[20];
-    size_t  digest_len = sizeof(digest);
-    axl_checksum_get_digest(cs, digest, &digest_len);
-    axl_checksum_free(cs);
+    /* AXL's SHA-1 directly, not through AxlChecksum: the checksum
+       dispatcher picks its algorithm at run time, so it links all four,
+       and this sits under axl_shared_driver_guid() in every thin launcher
+       (axl-sha1.h). Same implementation AXL_CHECKSUM_SHA1 runs; the
+       incremental form still hashes namespace + name without a concat
+       buffer, and needs no allocation at all. SHA-1's digest is 20 bytes;
+       the first 16 are kept, with the version + variant bits overwritten
+       per RFC 4122 §4.3. */
+    Sha1State sha;
+    uint8_t   digest[20];
+    sha1_init(&sha);
+    sha1_update(&sha, (const uint8_t *)namespace_uuid, sizeof(AxlGuid));
+    sha1_update(&sha, (const uint8_t *)name, axl_strlen(name));
+    sha1_final(&sha, digest);
 
     /* RFC 4122 §4.3 sets the version (high nibble of byte 6) to 5
        and the variant (high two bits of byte 8) to 10b. We operate

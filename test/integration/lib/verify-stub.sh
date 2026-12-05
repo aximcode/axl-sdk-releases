@@ -338,20 +338,25 @@ vs_run() {   # vs_run DIR TMP OUT ARGS...
 }
 
 vs_spawn() {   # vs_spawn DIR TMP OUT ARGS... -> as vs_run, in the background: VPID
-    # Job control on for the start: an asynchronous command of a shell
-    # without it IGNORES SIGINT, and an ignored-at-entry signal cannot be
-    # trapped -- verify's INT handler would never run.
+    # verify starts with SIGINT at its DEFAULT, as a terminal's Ctrl-C finds
+    # it: an asynchronous command of a shell without job control IGNORES
+    # SIGINT, and verify (like the bash it ports) leaves a signal ignored at
+    # entry ignored -- its INT handler would never run. `set -m` used to undo
+    # that, but only the ignore THIS shell adds: a caller that itself started
+    # with SIGINT ignored (a background job, as run-selftests.sh runs every
+    # self-test, under a timeout that leaves the disposition alone -- uutils
+    # timeout, Ubuntu 26.04's coreutils; GNU timeout resets it by accident)
+    # hands that on to every child, and every SIGINT case failed.
+    # env --default-signal sets the disposition whatever was inherited.
     local d="$1" t="$2" o="$3"
     shift 3
     mkdir -p "$t"
-    set -m
     PATH="${VS_PATH_PRE:+$VS_PATH_PRE:}$d/bin:$PATH" TMPDIR="$t" \
         AXL_SDK_PREFIX="${VS_SDK_PREFIX:-/nonexistent/axl-verify-stub-no-stage}" \
         AXL_WHICH_GATES="$d/bin/which-gates" AXL_AFFECTED_TESTS="$d/bin/selector" \
         GIT_DIR=/nonexistent/axl-verify-stub-no-git \
-        "$d/scripts/verify.sh" "$@" > "$o.out" 2> "$o.err" &
+        env --default-signal=INT "$d/scripts/verify.sh" "$@" > "$o.out" 2> "$o.err" &
     VPID=$!
-    set +m
 }
 
 vs_norm() {   # vs_norm DIR TMP FILE -> FILE's text, DIR as @R@, OUT as @O@

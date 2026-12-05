@@ -213,7 +213,8 @@ axl_image_run(
    then a fresh END node. Suitable for gBS->LoadImage's DevicePath — the
    firmware reads the file's PE32 section straight out of the FV.
 
-   Returns a gBS->AllocatePool buffer (caller FreePools), or NULL on any
+   Returns a gBS->AllocatePool buffer (caller frees it with
+   axl_backend_free), or NULL on any
    failure (handle has no device path, malformed, OOM). */
 static EFI_DEVICE_PATH_PROTOCOL *
 fv_file_build_dp(
@@ -297,7 +298,7 @@ axl_image_run_fv_file(
         dp,              /* FvFile DevicePath */
         NULL, 0,         /* firmware reads the section from the FV */
         &image);
-    axl_bs()->FreePool(dp);  /* axl-pool-direct: device path for LoadImage */
+    axl_backend_free(dp);  /* firmware pool: device path for LoadImage */
 
     if (EFI_ERROR(status) || image == NULL) {
         axl_debug("image_run_fv_file: LoadImage failed: 0x%llx",
@@ -397,7 +398,7 @@ axl_image_enumerate(
         }
     }
 
-    axl_bs()->FreePool(handles);  /* axl-pool-direct: LocateHandleBuffer result */
+    axl_backend_free(handles);  /* firmware pool: LocateHandleBuffer result */
     return rc;
 }
 

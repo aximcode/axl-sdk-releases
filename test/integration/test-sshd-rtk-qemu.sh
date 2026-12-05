@@ -3,8 +3,8 @@
 # guest=sshd_rtk: no NIC the firmware drives -- a ROM-less e1000 on x64
 #   that only sshd-rtk's embedded driver binds, no NIC at all on aarch64 --
 #   a class of its own in axlvmpool.toml (P6 slice 5), its agent off the
-#   guest's network (axlvmpool's resident agent, serial alone). axlpool
-#   cannot serve it: the registration boots the test there, saying so. Both
+#   guest's network (axlvmpool's resident agent, serial alone). A pool
+#   that does not serve it has the registration boot the test, said. Both
 #   boots (one, nodir) are that class; an x64 host with no e1000 driver
 #   misses the lease and boots, as the class has the e1000 it lacks.
 # test-sshd-rtk-qemu.sh -- sshd-rtk.efi, sshd with a NIC driver inside it

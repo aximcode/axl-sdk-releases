@@ -2099,6 +2099,34 @@ extra failing connection there would be REFUSED at accept and fail with a
 it was testing. The new file exempts the one address every forwarded
 connection arrives from, so penalties never enter into it.
 
+#### Post-quantum key exchange — `mlkem768x25519-sha256`  *(ADDED 2026-12-04 by Mike; NOT started, no design yet)*
+
+**Why.** AxlSsh offers one key exchange, `curve25519-sha256`. OpenSSH
+10.1 and later (`WarnWeakCrypto`) print a three-line "connection is not
+using a post-quantum key exchange algorithm ... store now, decrypt later"
+warning on EVERY connection to a server that offers no post-quantum kex,
+and OpenSSH 10.0 made `mlkem768x25519-sha256` its default. Found when the
+5.2.1 certifying suite first ran on an Ubuntu 26.04 (OpenSSH 10.2) runner:
+`test_ssh_policy.py` now pins that warning's exact bytes for 10.1+
+clients, so it will notice when the warning goes away. OpenSSH parity is
+AxlSsh's yardstick, and this is now a visible gap to every modern client.
+
+**The work.** `mlkem768x25519-sha256` (ML-KEM-768, FIPS 203, combined
+with X25519) is the target, ahead of the older
+`sntrup761x25519-sha512`. mbedTLS 3.6 has no ML-KEM, so -- like
+Ed25519 (`AXL_PK_ED25519`, ref10 vendored under `deps/`) -- it is a
+vendoring project, not a config flag. Candidates to evaluate at design
+time, by license fit for an Apache-2.0 SDK, constant-time evidence,
+size, and freestanding C with no libc/OS assumptions: PQCA's
+`mlkem-native`, PQClean's ML-KEM-768, and liboqs (likely too large to
+take whole); check first whether a newer mbedTLS / TF-PSA-Crypto release
+has gained ML-KEM, which would make it a dependency bump instead.
+Hybrid kex secret derivation and the SSH wire encoding follow the
+OpenSSH implementation and the `mlkem768x25519-sha256` IETF draft.
+Interop is proven against real OpenSSH 9.9 (AlmaLinux 10) and 10.x
+(Ubuntu 26.04) clients, and the 10.1+ warning must disappear from
+`test_ssh_policy.py`'s pinned bytes. Security review gate as for P1-P3.
+
 ### axl-kernel — Linux-shaped processes over a cooperative scheduler — [AXL-Kernel-Design.md](../experiments/axl-kernel/AXL-Kernel-Design.md)  *(POC PAUSED 2026-04-24; resume NOT scheduled)*
 One primitive, *process = stackful coroutine*, replaces the Init/Poll/Cleanup
 module pattern with blocking, sequential code (`spawn`/`wait`/`read`/`write`),

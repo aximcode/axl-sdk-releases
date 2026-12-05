@@ -402,6 +402,10 @@ making direct UEFI protocol calls.
 - **UCS-2** functions (`axl_wcslen`, `axl_wcscmp`, `axl_str_to_w`,
   `axl_str_from_w`) exist only for UEFI interop. Consumer code should
   not need them.
+- A CHAR16 string a third-party protocol returned from the firmware
+  pool ("the caller frees it with FreePool") becomes UTF-8 with
+  `axl_ucs2_pool_to_utf8()`, which also frees the firmware's copy; the
+  result is `axl_malloc`'d, so free it with `axl_free`.
 
 ### Per-codepoint iteration
 
@@ -2038,7 +2042,8 @@ text; trailing NUL padding (a memory dump) is ignored. parse(input) and
 parse(output) give the same element, attribute and text sequence, modulo
 the layout whitespace. Malformed input writes NOTHING (the document is
 validated in a first pass) and returns `AXL_INVALID` with the 1-based line
-and byte column, so a caller can fall back to another printer cleanly.
+and byte column, so a caller can fall back to another printer cleanly --
+or let `AXL_XML_REFORMAT_RECOVER` (below) lay it out instead.
 
 The reader does not check UTF-8, so a stray 0x80-0xFF byte (a string in a
 single-byte code page) is copied as it came -- and `axl_stdout`, which
@@ -2058,9 +2063,10 @@ keeps whitespace-only text and writes every element inline, so the
 source's own layout is the only layout inside the root and the token
 sequence round-trips with nothing dropped (text either side of markup
 DROP_MARKUP removed comes back as one run). `AXL_XML_REFORMAT_DROP_MARKUP`
-leaves out the declaration, comments, PIs and the DOCTYPE (a BOM and CDATA
-stay); text either side of a dropped comment or PI is written adjacent, with the
-`>` escaped where the join would spell `]]>`.
+leaves out the declaration, comments, PIs and the DOCTYPE (CDATA stays, and
+so does a BOM except under `AXL_XML_REFORMAT_ASCII_OUT`); text either side
+of a dropped comment or PI is written adjacent, with the `>` escaped where
+the join would spell `]]>`.
 
 To refuse a document that is not well-formed UTF-8 instead of copying its
 stray bytes, OR in `AXL_XML_UTF8_STRICT` -- a reader flag that
@@ -2070,6 +2076,83 @@ the error names the first byte of the bad sequence and its kind
 (`ill-formed UTF-8: lone continuation byte`, `truncated sequence`,
 `overlong sequence`, `surrogate`, `above U+10FFFF`, `invalid byte`). It is
 an encoding check only: a NUL or another control character passes.
+
+For a file that must be pure ASCII -- output written through the UEFI
+Shell's `>a` redirect, which narrows each UCS-2 unit to one byte, so a
+non-ASCII character would land as a raw byte a parser rejects -- OR in
+`AXL_XML_REFORMAT_ASCII_OUT` (`AXL_XML_INDENT(2) |
+AXL_XML_REFORMAT_ASCII_OUT`). Every byte written is then below 0x80, and
+nothing a reference can carry is lost:
+
+- in text and attribute values, a non-ASCII character becomes a character
+  reference, uppercase hex with no padding (U+00E9 is `&#xE9;`, U+20AC
+  `&#x20AC;`, U+1F600 `&#x1F600;`); a stray byte becomes a reference to its
+  Latin-1 character (0xFF is `&#xFF;`), the character `LATIN1_OUT` writes;
+- a control character XML 1.0 has no `Char` for (0x00-0x1F but TAB, LF and
+  CR) becomes its Control Picture, U+2400 + its value (a NUL is `&#x2400;`,
+  ESC `&#x241B;`) -- visible, but a real U+2401 reads back the same;
+- a CDATA section is closed around each run of such characters and
+  reopened after it (`<![CDATA[a]]>&#xE9;<![CDATA[b]]>`), with no empty
+  section at either end; one with nothing to escape is copied;
+- a leading byte order mark is not written;
+- the XML declaration, a PI, a comment or the DOCTYPE that holds a
+  non-ASCII byte or such a control character has no ASCII spelling, so the
+  call returns `AXL_INVALID` with nothing written, its line and column, and
+  a message naming the construct (`non-ASCII in a comment with
+  AXL_XML_REFORMAT_ASCII_OUT`, `control character in a DOCTYPE with
+  AXL_XML_REFORMAT_ASCII_OUT`, ...). Add `AXL_XML_REFORMAT_DROP_MARKUP` to
+  leave such markup out instead.
+
+A character split across two text pieces that `DROP_MARKUP` joins is still
+one reference, wherever the ~4 KiB drains fall. The input is still read as
+UTF-8 and an encoding declaration is copied unchanged; the ASCII output is
+valid under any ASCII-compatible encoding it names. For well-formed UTF-8
+with no control character the output parses to the same elements,
+attributes and character data (the escaped characters of a split CDATA
+section read back as plain text, joining any text beside them). With `LATIN1_OUT` too, the output is `ASCII_OUT`'s alone; with
+`AXL_XML_UTF8_STRICT`, an ill-formed sequence is that flag's error first.
+
+To print a document that is not well-formed rather than refuse it -- a
+capture cut short, or one an older printer broke inside its tags -- OR in
+`AXL_XML_REFORMAT_RECOVER`. Input the call accepts without it comes out
+byte-identical. Input it would refuse (`AXL_INVALID` with `err_msg` set)
+is instead written by a LAYOUT pass, and the call returns `AXL_OK` with
+`err_line`, `err_col` and `err_msg` set to the error the call without the
+flag reports -- so `AXL_OK` with a message means "recovered":
+
+```c
+rc = axl_xml_reformat(blob, blob_len,
+                      AXL_XML_INDENT(2) | AXL_XML_REFORMAT_RECOVER,
+                      axl_stdout, &line, &col, &msg);
+if (rc == AXL_OK && msg != NULL) {
+    axl_printerr("(not well-formed at %u:%u: %s)\n", line, col, msg);
+}
+```
+
+The layout pass neither validates nor repairs. It splits the bytes into
+constructs by their delimiters alone -- a tag ends at its first `>` outside
+a quoted attribute value, a comment at `-->`, CDATA at `]]>`, a PI at `?>`,
+a DOCTYPE at its `>` outside literals and its internal subset -- and writes
+each on its own line, indented one level after a start tag and one less
+before an end tag (clamped at 0, names never compared; the indent stops
+growing at 64 levels). A `<` followed by anything but a name start, `/`,
+`!` or `?` is text (`a < b`). A start tag, text and an end tag stay on one
+line (`<a>text</a>`, and `<a></a>`); whitespace-only text elsewhere is
+dropped, and other text is copied raw. A tag's own whitespace becomes one
+space, so the legacy `</M` CRLF `odifier>` split prints as `</M odifier>`
+on one line; inside a quoted value a line break becomes a space. A
+construct with no end -- an unclosed quote, a `<` with no `>` -- runs to the
+end of the input and is written as it stands.
+
+Under `AXL_XML_REFORMAT_ASCII_OUT` the recovered output is still pure
+ASCII, with every non-ASCII byte and control character escaped everywhere,
+names and comments included (the output is already not well-formed, so
+ASCII and losing nothing win), and a document `ASCII_OUT` refuses for its
+markup is laid out the same way rather than refused. `DROP_MARKUP` leaves
+out the terminated markup; `KEEP_BLANKS` adds no layout, so the output is
+the input itself; `LATIN1_OUT` maps the output as usual; under
+`AXL_XML_UTF8_STRICT` an ill-formed byte is one more error that triggers
+the layout pass. UTF-16 input (by its byte order mark) is still refused.
 
 It streams: output reaches the stream in ~4 KiB pieces, never as a second
 copy of the document. That works because the writer only ever appends to

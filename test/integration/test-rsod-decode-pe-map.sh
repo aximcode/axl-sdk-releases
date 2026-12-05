@@ -28,7 +28,8 @@
 # guards (the RVA-repeated offset, the fabricated frame, the fictional symbol),
 # which is the reason this file does not use one.
 #
-# Host-only: no QEMU, no build. Needs python3 and objdump.
+# Host-only: no QEMU, no build. Needs python3, objdump and the SDK's aa64
+# toolchain (scripts/install-toolchain.sh aa64), which building the SDK needs.
 #
 # Usage: ./test/integration/test-rsod-decode-pe-map.sh
 
@@ -368,6 +369,33 @@ run_decode "$OUTB" "PDB beside the image, embedded name" \
 assert_line "$OUTB" "Symbol sources: app.map (map, linked 0x6a8f3db9), app.pdb (PDB, beside the image)" \
     "P3 a PDB under the embedded name is found by name, not by scan"
 
+# Debian and Ubuntu install LLVM VERSIONED (llvm-addr2line-22); the bare name
+# comes only with the `llvm` metapackage, which installing clang does not pull
+# in. Asking PATH for the bare name alone said "llvm-addr2line not on PATH"
+# with the tool sitting in /usr/bin -- and every PDB case above went dark on
+# Ubuntu 26.04. A PATH holding ONLY a versioned name proves the lookup reaches
+# it on any host, this one included (whatever spelling it has).
+LLVM_A2L="$(command -v llvm-addr2line)"
+if [[ -z "$LLVM_A2L" ]]; then
+    a2l_v="$(compgen -c llvm-addr2line- | grep -xE 'llvm-addr2line-[0-9]+' \
+             | sort -t- -k3 -n | tail -1)"
+    [[ -n "$a2l_v" ]] && LLVM_A2L="$(command -v "$a2l_v")"
+fi
+if [[ -z "$LLVM_A2L" ]]; then
+    test_host_fail "llvm-addr2line (any version) is on PATH -- the PDB cases need it"
+else
+    VBIN="$WORK/versioned-llvm"; mkdir -p "$VBIN"
+    for t in python3 timeout sed grep head objdump nm addr2line c++filt; do
+        ln -s "$(command -v "$t")" "$VBIN/$t" 2>/dev/null
+    done
+    ln -s "$LLVM_A2L" "$VBIN/llvm-addr2line-99"
+    OUTV="$WORK/out-pdb-versioned.txt"
+    PATH="$VBIN" run_decode "$OUTV" "PDB beside the image, only a versioned llvm-addr2line" \
+        --syms "$PAPP" --rsod "$PLOG" --detail
+    assert_line "$OUTV" "Symbol sources: app.map (map, linked 0x6a8f3db9), app.pdb (PDB, beside the image)" \
+        "a versioned llvm-addr2line (Debian/Ubuntu's only name) is found"
+fi
+
 # P2/B: the PDB is present under a DIFFERENT name. 4.3.2 resolved nothing and
 # said nothing; the file is right there.
 mv "$PD/app.pdb" "$PD/app-1.2.3.efi.pdb"
@@ -645,6 +673,25 @@ fi
 # needs one: a refactor of the shared resolver, the shared disassembler or the
 # shared frame renderer breaks it silently and no fixture here would notice.
 # ═══════════════════════════════════════════════════════════════
+
+# insn_at <binary> <symbol> <N | /ERE/> -- the hex address of a REAL
+# instruction boundary in <symbol>: its Nth instruction (1-based), or the first
+# whose text matches ERE. Never an offset picked by hand: how many bytes a
+# prologue takes is the compiler's choice, and the image/dump validator rightly
+# calls a mid-instruction PC fiction. The ELF probe's `+ 0xf` was one -- a
+# boundary under AlmaLinux's gcc, mid-instruction under Ubuntu's, whose
+# default -fcf-protection leads every function with a 4-byte endbr64.
+insn_at() {
+    objdump -d --no-show-raw-insn "$1" \
+        | awk -v sym="<$2>:" -v n="$3" '
+            BEGIN { if (n ~ /^\/.*\/$/) re = substr(n, 2, length(n) - 2) }
+            index($0, sym) { f = 1; next }
+            f && /^$/ { exit }
+            f && /^ *[0-9a-f]+:/ { c++
+                if ((re != "" && $0 ~ re) || (re == "" && c == n)) {
+                    sub(":", "", $1); print $1; exit } }'
+}
+
 echo ""
 echo "-- ELF/DWARF path still works --"
 if ! command -v gcc >/dev/null; then
@@ -660,8 +707,8 @@ EOF
     if ! gcc -g -O0 -no-pie -o "$WORK/elfprobe" "$WORK/elfprobe.c" 2>/dev/null; then
         test_host_fail "ELF probe builds"
     else
-        FAULT_VA=$(nm "$WORK/elfprobe" | awk '$3 == "deep_function" { print $1 }')
-        FAULT_VA=$((0x$FAULT_VA + 0xf))     # into the body, past the prologue
+        # The load through the NULL pointer: the instruction that faults.
+        FAULT_VA=$((0x$(insn_at "$WORK/elfprobe" deep_function '/\(%rax\)/')))
         CALLER_VA=$(nm "$WORK/elfprobe" | awk '$3 == "middle_function" { print $1 }')
         cat > "$WORK/elf-rsod.txt" <<EOF
 !!!! X64 Exception Type - 0e(#PF)  CPU Apic ID - 00000000 !!!!
@@ -759,17 +806,9 @@ EOF
             # the image/dump validator correctly called the report fiction --
             # the gate was right and the fixture was wrong, which is the good
             # way round, but only visible because the gate exists.
-            insn_at() {   # <symbol> <1-based instruction index> -> hex offset
-                objdump -d --no-show-raw-insn "$WORK/probelow" \
-                    | awk -v sym="<$1>:" -v n="$2" '
-                        index($0, sym) { f = 1; next }
-                        f && /^$/ { exit }
-                        f && /^ *[0-9a-f]+:/ { c++; if (c == n) {
-                            sub(":", "", $1); print $1; exit } }'
-            }
             CR_BASE=$((0x7E120000))
-            OFF0=$((0x$(insn_at deep_function 5)))
-            OFF1=$((0x$(insn_at middle_function 3)))
+            OFF0=$((0x$(insn_at "$WORK/probelow" deep_function 5)))
+            OFF1=$((0x$(insn_at "$WORK/probelow" middle_function 3)))
             PC0=$((CR_BASE + OFF0))
             PC1=$((CR_BASE + OFF1))
             cat > "$WORK/crash-report.txt" <<EOF
@@ -910,23 +949,46 @@ fi
 # ═══════════════════════════════════════════════════════════════
 # AARCH64. The PE + .map workflow is an MSVC/x64 shape, but this tree
 # cross-builds aa64 with gcc and ships .so/.debug ELFs -- and the resolver, the
-# disassembler and the frame-pointer walk are all shared. The toolchain the
-# decoder reaches for is prefixed (aarch64-linux-gnu-nm / -objdump), so an
-# x64-only suite proves nothing about whether it names them correctly.
+# disassembler and the frame-pointer walk are all shared. The decoder needs
+# AArch64 binutils, found by its Toolchain ladder (an explicit
+# AXL_AA64_BINUTILS_PREFIX, the SDK's toolchain from axl-toolchains.conf, an
+# aarch64-none-elf- on PATH, the distro's aarch64-linux-gnu-), so an x64-only
+# suite proves nothing about whether it finds and names them.
+#
+# The probe is built with the aa64 TREE's own compiler (AXL_TC_GCC), else the
+# one scripts/axl-toolchains.conf names -- what a tree would be configured
+# with; the x64-only CI suite configures no aa64 tree. Never a distro cross
+# name: aarch64-linux-gnu-gcc is a package AlmaLinux has and Ubuntu 26.04 does
+# not, and this whole section SKIPPED there. A missing toolchain is a FAIL by
+# name: the SDK cannot be built without it.
 # ═══════════════════════════════════════════════════════════════
 echo ""
 echo "-- AARCH64 .so path --"
-if ! command -v aarch64-linux-gnu-gcc >/dev/null \
-        || ! command -v aarch64-linux-gnu-objdump >/dev/null; then
-    echo "  SKIP: aarch64-linux-gnu toolchain not on PATH"
+AA_CONF="$PROJECT_DIR/scripts/axl-toolchains.conf"
+AA_TREE="$(test_build_dir aa64)"
+AA_GCC="" AA_OBJDUMP="" AA_PREFIX=""
+if [[ -f "$AA_TREE/CMakeCache.txt" ]]; then
+    AA_GCC=$(sed -n '/^AXL_TC_GCC:INTERNAL=/{s///p;q;}' "$AA_TREE/CMakeCache.txt")
+    AA_PREFIX=$(sed -n '/^AXL_TC_BINUTILS_PREFIX:INTERNAL=/{s///p;q;}' "$AA_TREE/CMakeCache.txt")
+    AA_FROM="$AA_TREE/CMakeCache.txt"
 else
-    # -nostdlib: the cross toolchain here is freestanding and has no libc
-    # headers, which is also what a UEFI module is built like.
-    if ! aarch64-linux-gnu-gcc -g -O0 -nostdlib -e main \
-            -o "$WORK/aaprobe.so" "$WORK/elfprobe.c" 2>/dev/null; then
+    AA_GCC=$(sed -n '/^AXL_AA64_GCC_DEFAULT=/{s///;s/"//g;p;q;}' "$AA_CONF")
+    AA_PREFIX=$(sed -n '/^AXL_AA64_BINUTILS_PREFIX_DEFAULT=/{s///;s/"//g;p;q;}' "$AA_CONF")
+    AA_FROM="$AA_CONF"
+fi
+AA_GCC=$(command -v "$AA_GCC") || AA_GCC=""
+AA_OBJDUMP=$(command -v "${AA_PREFIX}objdump") || AA_OBJDUMP=""
+if [[ -z "$AA_GCC" || -z "$AA_OBJDUMP" || -z "$AA_PREFIX" ]]; then
+    test_host_fail "AARCH64 toolchain named by $AA_FROM is installed (scripts/install-toolchain.sh aa64)"
+else
+    # -nostdlib: the toolchain is freestanding, which is also what a UEFI
+    # module is built like.
+    if ! "$AA_GCC" -g -O0 -nostdlib -e main \
+            -o "$WORK/aaprobe.so" "$WORK/elfprobe.c" 2>"$WORK/aaprobe.err"; then
         test_host_fail "AARCH64 probe builds"
+        sed 's/^/      /' "$WORK/aaprobe.err" | head -3
     else
-        AA_FAULT=$(aarch64-linux-gnu-objdump -d --no-show-raw-insn "$WORK/aaprobe.so" \
+        AA_FAULT=$("$AA_OBJDUMP" -d --no-show-raw-insn "$WORK/aaprobe.so" \
             | awk '/<deep_function>:/ { f=1; next } f && /ldr\tw1, \[x0\]/ { print $1; exit }' \
             | tr -d ':')
         if [[ -z "$AA_FAULT" ]]; then
@@ -943,7 +1005,7 @@ ESR : EC 0x25  IL 0x1  ISS 0x0000004
 Data abort: Translation fault, third level
 EOF
             # Hidden gdb again: without it this measures gdb, not the
-            # cross-prefixed binutils the aa64 path actually depends on.
+            # binutils the aa64 path actually depends on.
             OUTA="$WORK/out-aa64.txt"
             PATH="$WORK/nogdb:$PATH" timeout 60 python3 "$DECODE" \
                 --syms "$WORK/aaprobe.so:0x0" --rsod "$WORK/aa-rsod.txt" --detail \
@@ -959,15 +1021,96 @@ EOF
                 "Cause: Data abort from same EL — Translation fault, level 0 — NULL pointer dereference" \
                 "AARCH64 ESR decode still reads FAR"
             if grep -qE '^#0 deep_function \S*elfprobe\.c:1 \[0x[0-9a-f]+ \+ 0x[0-9a-f]+\]$' "$OUTA"; then
-                test_host_pass "AARCH64 frame resolves via aarch64-linux-gnu binutils"
+                test_host_pass "AARCH64 frame resolves via the binutils the decoder found"
             else
-                test_host_fail "AARCH64 frame resolves via aarch64-linux-gnu binutils"
+                test_host_fail "AARCH64 frame resolves via the binutils the decoder found"
                 grep -m1 '^#0 ' "$OUTA" | sed 's/^/      got: /'
             fi
             assert_line "$OUTA" ">>> ${AA_FAULT}: ldr w1, [x0]" \
                 "AARCH64 faulting instruction disassembled and marked"
             refute_match "$OUTA" 'Disassembly: unavailable' \
                 "AARCH64 disassembly is not reported unavailable"
+
+            # ── WHERE the decoder finds its binutils ──────────────
+            #
+            # Each run below sees a PATH holding python3 ALONE (no gdb, no
+            # binutils of any kind), with the decoder copied to a directory of
+            # its own, so the only way to an AArch64 nm is the one the case
+            # names. A pass through anything else is impossible, not merely
+            # unlikely -- which is what makes each positive case discriminate.
+            AA_LONE="$WORK/lone"; mkdir -p "$AA_LONE/bin" "$AA_LONE/scripts"
+            ln -sf "$(command -v python3)" "$AA_LONE/bin/python3"
+            cp "$DECODE" "$PROJECT_DIR/scripts/axl_version.py" "$AA_LONE/scripts/"
+            AA_ARGS=(--syms "$WORK/aaprobe.so:0x0" --rsod "$WORK/aa-rsod.txt")
+            aa_lone() {   # OUT [VAR=VALUE...] -- the copied decoder, PATH=python3 only
+                local out="$1"; shift
+                timeout 60 env -i HOME="$HOME" PATH="$AA_LONE/bin" "$@" \
+                    "$AA_LONE/bin/python3" "$AA_LONE/scripts/rsod-decode.py" "${AA_ARGS[@]}" \
+                    > "$out.raw" 2> "$out.err"
+                echo $? > "$out.rc"
+                norm < "$out.raw" > "$out"
+            }
+            aa_frame_ok() {   # OUT LABEL
+                if [[ "$(cat "$1.rc")" == 0 ]] && grep -qE \
+                        '^#0 deep_function \S*elfprobe\.c:1 \[0x[0-9a-f]+ \+ 0x[0-9a-f]+\]$' "$1"; then
+                    test_host_pass "$2"
+                else
+                    test_host_fail "$2 (exit $(cat "$1.rc"))"
+                    head -n 3 "$1.err" | sed 's/^/      /'
+                fi
+            }
+            aa_error_is() {   # OUT LABEL EXPECTED-STDERR
+                if [[ "$(cat "$1.rc")" == 1 && "$(cat "$1.err")" == "$3" ]]; then
+                    test_host_pass "$2"
+                else
+                    test_host_fail "$2 (exit $(cat "$1.rc"))"
+                    sed 's/^/      got: /' "$1.err" | head -n 6
+                    printf '%s\n' "$3" | sed 's/^/      want: /'
+                fi
+            }
+            AA_TRIED_PATH="  aarch64-none-elf- (on PATH)
+  aarch64-linux-gnu- (on PATH)"
+            AA_HINT="Install the SDK's toolchain (scripts/install-toolchain.sh aa64, installed as axl-install-toolchain), install gdb, or set AXL_AA64_BINUTILS_PREFIX."
+
+            # The SDK's toolchain, from the axl-toolchains.conf beside the
+            # decoder (the source tree's layout).
+            printf 'AXL_AA64_BINUTILS_PREFIX_DEFAULT=%s\n' "$AA_PREFIX" > "$AA_LONE/scripts/axl-toolchains.conf"
+            aa_lone "$WORK/aa-conf"
+            aa_frame_ok "$WORK/aa-conf" "AARCH64 binutils found from the axl-toolchains.conf beside the decoder"
+            rm "$AA_LONE/scripts/axl-toolchains.conf"
+
+            # ...and from <prefix>/share/axl/ (the installed SDK's layout:
+            # the decoder is <prefix>/libexec/axl/rsod-decode.py).
+            mkdir -p "$AA_LONE/inst/libexec/axl" "$AA_LONE/inst/share/axl"
+            cp "$AA_LONE/scripts/rsod-decode.py" "$AA_LONE/scripts/axl_version.py" "$AA_LONE/inst/libexec/axl/"
+            printf 'AXL_AA64_BINUTILS_PREFIX_DEFAULT="%s"\n' "$AA_PREFIX" > "$AA_LONE/inst/share/axl/axl-toolchains.conf"
+            timeout 60 env -i HOME="$HOME" PATH="$AA_LONE/bin" "$AA_LONE/bin/python3" \
+                "$AA_LONE/inst/libexec/axl/rsod-decode.py" "${AA_ARGS[@]}" \
+                > "$WORK/aa-inst.raw" 2> "$WORK/aa-inst.err"
+            echo $? > "$WORK/aa-inst.rc"; norm < "$WORK/aa-inst.raw" > "$WORK/aa-inst"
+            aa_frame_ok "$WORK/aa-inst" "AARCH64 binutils found from the installed SDK's share/axl/axl-toolchains.conf"
+
+            # An explicit prefix wins, with no conf anywhere.
+            aa_lone "$WORK/aa-env" AXL_AA64_BINUTILS_PREFIX="$AA_PREFIX"
+            aa_frame_ok "$WORK/aa-env" "AARCH64 binutils found from AXL_AA64_BINUTILS_PREFIX"
+
+            # An explicit prefix that names nothing is an error naming it --
+            # never a silent fall-back to something else.
+            aa_lone "$WORK/aa-envbad" AXL_AA64_BINUTILS_PREFIX="$WORK/nowhere/aarch64-none-elf-"
+            aa_error_is "$WORK/aa-envbad" "a missing AXL_AA64_BINUTILS_PREFIX is named, not passed over" \
+                "Error: AXL_AA64_BINUTILS_PREFIX=$WORK/nowhere/aarch64-none-elf- names no AARCH64 binutils (addr2line and nm); tried:
+  $WORK/nowhere/aarch64-none-elf- (AXL_AA64_BINUTILS_PREFIX)
+$AA_HINT"
+
+            # Nothing found: every place tried is named.
+            printf 'AXL_AA64_BINUTILS_PREFIX_DEFAULT=%s\n' "$WORK/gone/aarch64-none-elf-" \
+                > "$AA_LONE/scripts/axl-toolchains.conf"
+            aa_lone "$WORK/aa-none"
+            aa_error_is "$WORK/aa-none" "no AARCH64 binutils anywhere: every place tried is named" \
+                "Error: no AARCH64 binutils (addr2line and nm) found; tried:
+  $WORK/gone/aarch64-none-elf- ($AA_LONE/scripts/axl-toolchains.conf)
+$AA_TRIED_PATH
+$AA_HINT"
         fi
     fi
 fi

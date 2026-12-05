@@ -720,7 +720,7 @@ gates_of() {   # gates_of TREE artifact|source -> sorted names
     ctest --test-dir "$REPO/build/$1-debug" --show-only=json-v1 2>/dev/null \
         | jq -r --arg k "$2" '.tests[] | select(.name | startswith("gate.check-"))
               | ([.properties[]? | select(.name == "LABELS") | .value[]] | index("artifact")) as $a
-              | select(($k == "artifact") == ($a != null)) | .name' | sort
+              | select(($k == "artifact") == ($a != null)) | .name' | LC_ALL=C sort
 }
 art=$(gates_of x64 artifact | paste -sd' ')
 lintg=$(gates_of x64 source)
@@ -732,10 +732,10 @@ check_sel aa64 "$( (gates_of aa64 source; gates_of aa64 artifact) | sort | paste
 # Controls: there are gates to select, and the aa64 tree has its own.
 [[ $(wc -w <<<"$want_x64") -ge 30 && -n "$(gates_of aa64 artifact)" ]] \
     || bad "the trees register too few gates to make the selection checks mean anything"
-[[ "$(comm -12 <(tr ' ' '\n' <<<"$art" | sort) <(sed -n 's/^x64-ctest-test: //p' <<<"$pv" | sort) | paste -sd' ')" == "$art" ]] \
+[[ "$(LC_ALL=C comm -12 <(tr ' ' '\n' <<<"$art" | LC_ALL=C sort) <(sed -n 's/^x64-ctest-test: //p' <<<"$pv" | LC_ALL=C sort) | paste -sd' ')" == "$art" ]] \
     || bad "imggates does not run every artifact gate"
 pv=$("$V" --print-ctest --only=gates 2>&1)
-[[ -z "$(comm -12 <(tr ' ' '\n' <<<"$art" | sort) <(sed -n 's/^x64-ctest-test: //p' <<<"$pv" | sort))" ]] \
+[[ -z "$(LC_ALL=C comm -12 <(tr ' ' '\n' <<<"$art" | LC_ALL=C sort) <(sed -n 's/^x64-ctest-test: //p' <<<"$pv" | LC_ALL=C sort))" ]] \
     || bad "gates alone ran an artifact gate (those are imggates's)"
 nonope '^aa64-ctest-test: unit\.' "$pv" "a gates-only run selected aa64 unit tests"
 # --apps beside gates: the aa64 tree runs for its GATES only, so its missing

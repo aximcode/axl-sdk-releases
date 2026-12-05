@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """agent-cases.py -- tools/agent.c's protocol, case by case, against a live guest.
 
-Usage: agent-cases.py HOST PORT ARCH nonest|nested
+Usage: agent-cases.py HOST PORT ARCH nonest|nested SERIAL_LOG CONSOLE_INPUT
+
+SERIAL_LOG is the guest's console as it comes; CONSOLE_INPUT a FIFO whose
+bytes are typed on that console (the nonest cases drive a /console
+hand-over through it).
 
 Prints `  PASS: <case>` / `  FAIL: <case> ...` per case and a final
 `agent-cases: <p> passed, <f> failed`; exit status 1 on any failure. Every
@@ -66,7 +70,7 @@ def ran(stdout: str | None, stderr: str | None = "", status: str = "0x0",
     return (200, "ran", status, stdout, out_state, stderr, err_state)
 
 
-def nonest_cases(c: Cases, a: AgentClient, arch: str, serial: str) -> None:
+def nonest_cases(c: Cases, a: AgentClient, arch: str, serial: str, typed: str) -> None:
     info = a.info()
     c.check("/info: protocol, arch, -nonest, 1 ms tick, port, not parked",
             (info.get("agent"), info.get("arch"), info.get("nonest"), info.get("tick_us"),
@@ -246,6 +250,8 @@ def nonest_cases(c: Cases, a: AgentClient, arch: str, serial: str) -> None:
             (r.stdout, r.canary, r.shell_exiting), ("y\r\n", "ok", False))
     a.exec("alias -d set")
 
+    console_cases(c, a, serial, typed)
+
     # LAST: an `exit` inside a script poisons the Shell (measured: later
     # scripts are cut short reporting RAN 0, and the Shell exits when the
     # agent returns). The agent's canary sees it; nothing after it may
@@ -264,6 +270,61 @@ def nonest_cases(c: Cases, a: AgentClient, arch: str, serial: str) -> None:
             a.raw("POST", "/console", b""),
             (409, b"agent: the Shell is exiting (an exit ran): restore or reset the machine\n"))
     c.check("/quit answers before the agent stops", a.quit(), "bye\n")
+
+
+# The console hand-over's two lines, as `axlvmpool console` parses them
+# (axlvmpool cli/console.rs CONSOLE_MARKER / CONSOLE_END): the agent's
+# contract with the pool, CRLF included.
+CONSOLE_MARKER = b"AXL-AGENT-CONSOLE"
+CONSOLE_END = b"AXL-AGENT-CONSOLE-END"
+# A terminal escape sequence, and a Shell prompt at a line's start (`Shell> `
+# or `FS0:\> `), as `axlvmpool console` reads them.
+ANSI = re.compile(rb"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|[@-Z\\-_])")
+PROMPT = re.compile(rb"\n(?:Shell|[A-Za-z][A-Za-z0-9]*:[^\r\n]*)> ")
+
+
+def console_since(serial: str, start: int) -> bytes:
+    """The serial log from byte @start on, NULs and escape sequences dropped."""
+    return ANSI.sub(b"", Path(serial).read_bytes()[start:].replace(b"\x00", b""))
+
+
+def wait_console(serial: str, start: int, done: re.Pattern[bytes], within_s: float) -> bytes:
+    """The console since @start once @done matches it, or as it stands at the bound."""
+    end = time.monotonic() + within_s
+    while True:
+        text = console_since(serial, start)
+        if done.search(text) or time.monotonic() > end:
+            return text
+        time.sleep(0.1)
+
+
+def console_cases(c: Cases, a: AgentClient, serial: str, typed: str) -> None:
+    """POST /console: the marker line, a Shell on the console that a typed
+    `exit` ends, the end line, and the agent serving again. @typed is the
+    console's input (a FIFO the test's serial bridge reads)."""
+    start = len(Path(serial).read_bytes())
+    c.check("/console: 200, the console handed over", a.raw("POST", "/console", b""),
+            (200, b"console\n"))
+    marker = re.escape(CONSOLE_MARKER) + rb"\r\n"
+    text = wait_console(serial, start, re.compile(marker + rb"(?:.|\n)*" + PROMPT.pattern), 60.0)
+    lines = text.split(b"\n")
+    at = text.find(CONSOLE_MARKER + b"\r\n")
+    c.check("/console: `AXL-AGENT-CONSOLE` CRLF, a whole line, once -- then the Shell's prompt",
+            (lines.count(CONSOLE_MARKER + b"\r"), at >= 0 and bool(PROMPT.search(text, at))),
+            (1, True))
+    with open(typed, "wb") as f:
+        f.write(b"exit\r")
+    end = re.escape(CONSOLE_END) + rb"\r\n"
+    text = wait_console(serial, start, re.compile(end), 60.0)
+    lines = text.split(b"\n")
+    at = {k: lines.index(k + b"\r") if k + b"\r" in lines else -1 for k in (CONSOLE_MARKER, CONSOLE_END)}
+    c.check("a typed exit ends it: `AXL-AGENT-CONSOLE-END` CRLF, a whole line, once, after the marker",
+            (lines.count(CONSOLE_END + b"\r"), 0 <= at[CONSOLE_MARKER] < at[CONSOLE_END]), (1, True))
+    info = a.info()
+    c.check("... and the agent serves again, its Shell still -nonest",
+            (info.get("nonest"), info.get("shell_exiting")), (True, False))
+    r = a.exec("echo after-console")
+    c.check("... a line after the console runs as before", fields(r), ran("after-console\r\n"))
 
 
 def nested_cases(c: Cases, a: AgentClient, arch: str) -> None:
@@ -330,13 +391,14 @@ def park_cases(c: Cases, a: AgentClient) -> None:
 
 
 def main() -> int:
-    host, port, arch, mode, serial = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+    host, port, arch, mode = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+    serial, typed = sys.argv[5], sys.argv[6]
     c = Cases()
     a = AgentClient(host, port)
     try:
         a.wait_ready(120.0)
         if mode == "nonest":
-            nonest_cases(c, a, arch, serial)
+            nonest_cases(c, a, arch, serial, typed)
         else:
             nested_cases(c, a, arch)
     except Exception as e:  # a dead agent is a failure, reported, never a crash

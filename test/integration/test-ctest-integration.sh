@@ -289,7 +289,11 @@ check "AXL_IT_BACKSTOP replaces the computed backstop (the seam the case below u
 # limit sends a TERM too (30 s in), and that one must not pass for ctest's.
 S2="$WORK/stubs-hang"; mkdir -p "$S2/lib"
 cp "$SCRIPT_DIR"/lib/discover.sh "$SCRIPT_DIR"/lib/test-cache.sh "$S2/lib/"
-GUEST="$WORK/ctstub-guest"; cp "$(command -v sleep)" "$GUEST"
+# A copy of sleep(1) at a path of its own, so `pgrep -f "^$GUEST "` names it
+# alone -- and still CALLED sleep: uutils coreutils (Ubuntu 26.04) is one
+# multicall binary that picks the utility by its file name, so a copy renamed
+# ctstub-guest refused to run, exit 1, and the stub had no guest to hang on.
+GUEST="$WORK/ctstub-guest/sleep"; mkdir -p "${GUEST%/*}"; cp "$(command -v sleep)" "$GUEST"
 LEASE="$WORK/ctstub-lease"; MARK="$WORK/ctstub-mark"
 cat > "$S2/test-ctstub-hang.sh" <<SH
 #!/bin/bash
@@ -390,13 +394,13 @@ check "AXL_IT_CACHE_DIR: tests get it as their AXL_TEST_CACHE" \
 # (a mislabelled one would run before, or without, what it reads).
 check "the artifact gates, and only they, carry the artifact label (x64 tree)" \
     "$(ctest --test-dir "$PROJECT_DIR/build/x64-debug" -N -L '^artifact$' 2>/dev/null | sed -nE 's/.*Test +#[0-9]+: gate\.(check-.*)$/\1/p' | sort | paste -sd' ')" \
-    "check-bss-clear check-ctors check-libc-overlap check-log-linkage check-no-avx check-nx-compat check-pack-optin check-pe-stripped check-reloc-coverage check-size-gate-paths"
+    "check-bss-clear check-ctors check-libc-overlap check-log-linkage check-minimal-size check-no-avx check-nx-compat check-pack-optin check-pe-stripped check-reloc-coverage check-size-gate-paths"
 # aa64 reads its own images: everything above but the x86-only AVX scan and
-# the size gate (x64's derivation). pe-stripped joined once pe-set-debug
+# check-size-gate-paths (x64's derivation). pe-stripped joined once pe-set-debug
 # stopped leaving objcopy's string table for `.rela.dyn` behind.
 check "the artifact gates, and only they, carry the artifact label (aa64 tree)" \
     "$(ctest --test-dir "$PROJECT_DIR/build/aa64-debug" -N -L '^artifact$' 2>/dev/null | sed -nE 's/.*Test +#[0-9]+: gate\.(check-.*)$/\1/p' | sort | paste -sd' ')" \
-    "check-bss-clear check-ctors check-libc-overlap check-log-linkage check-nx-compat check-pack-optin check-pe-stripped check-reloc-coverage"
+    "check-bss-clear check-ctors check-libc-overlap check-log-linkage check-minimal-size check-nx-compat check-pack-optin check-pe-stripped check-reloc-coverage"
 
 echo "=== the one-boot unit run (verify.sh's x64/aa64 jobs) ==="
 # Every binary in ONE guest per arch, as test-axl.sh ran them for verify.sh:

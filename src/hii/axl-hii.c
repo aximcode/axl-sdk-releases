@@ -704,17 +704,6 @@ find_varstore(HiiFormSet *fs, uint16_t var_store_id)
     return NULL;
 }
 
-/* Free a buffer the firmware allocated (ConfigRouting/ConfigAccess
-   output strings) — these come from the UEFI pool, NOT axl_malloc, so
-   they must go back via FreePool. */
-static void
-free_pool(void *p)
-{
-    if (p != NULL) {
-        axl_efi_call(axl_bs()->FreePool, 1, p);  /* axl-pool-direct: ConfigRouting/ConfigAccess output string */
-    }
-}
-
 /* Locate the ConfigAccess protocol on the driver that owns this form
    set's HII package list. */
 static EFI_HII_CONFIG_ACCESS_PROTOCOL *
@@ -908,7 +897,7 @@ read_via_config_access(
         status = extract_value_from_resp(results, offset, width, value);
     }
 
-    free_pool(results);   /* firmware-allocated */
+    axl_backend_free(results);   /* firmware-allocated */
     axl_free(request);
     return status;
 }
@@ -951,14 +940,14 @@ write_via_config_access(
     axl_free(request);
 
     if (EFI_ERROR(status) || config_resp == NULL) {
-        free_pool(config_resp);
+        axl_backend_free(config_resp);
         return EFI_ERROR(status) ? status : EFI_UNSUPPORTED;
     }
 
     progress = NULL;
     status = ca->RouteConfig(ca, (EFI_STRING)config_resp,
                              (EFI_STRING *)&progress);
-    free_pool(config_resp);
+    axl_backend_free(config_resp);
     return status;
 }
 
@@ -1143,7 +1132,7 @@ read_string_via_config(
         }
     }
 
-    free_pool(results);
+    axl_backend_free(results);
     axl_free(request);
     return rc;
 }
@@ -1186,14 +1175,14 @@ write_string_via_config(
     axl_free(request);
 
     if (EFI_ERROR(status) || config_resp == NULL) {
-        free_pool(config_resp);
+        axl_backend_free(config_resp);
         return AXL_ERR;
     }
 
     progress = NULL;
     status = ca->RouteConfig(ca, (EFI_STRING)config_resp,
                              (EFI_STRING *)&progress);
-    free_pool(config_resp);
+    axl_backend_free(config_resp);
     return EFI_ERROR(status) ? AXL_ERR : AXL_OK;
 }
 

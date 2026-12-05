@@ -218,7 +218,8 @@ fi
 # `ctest --preset x64-suite` runs the units beside dozens of integration
 # guests, a contention a run-queue factor cannot see all of -- verify.sh
 # always declares one); a booted binary (its time includes its own boot); an
-# unmeasured one (no timestamps: never a 0 s pass); and one whose host
+# unmeasured one (no timestamps: never a 0 s pass -- and a FAIL when the
+# stamper, ts, is not installed at all); and one whose host
 # contention was not measured ("-": never an idle 1.00).
 # The verdict is folded into the exit AFTER the baseline write: a slow run is
 # not a short one -- every assertion ran and passed -- as common-test.sh's
@@ -236,6 +237,12 @@ elif [[ -z "${AXL_UNIT_BUDGET_SCALE:-}" ]]; then
     echo "unit budget: not judged -- no front end declared what the run shared the box with (AXL_UNIT_BUDGET_SCALE unset)"
 elif (( booted > 0 )); then
     echo "unit budget: not judged -- $booted of $n binaries ran booted (its guest time includes its own boot)"
+elif (( unmeasured > 0 )) && ! command -v "${AXL_TS:-ts}" >/dev/null 2>&1; then
+    # The stamper common-test.sh runs every run log through is missing, so
+    # no run could be measured -- this run or any other: a budget a front
+    # end asked for would never be judged, and nothing would say why.
+    echo "FAIL: unit budget: cannot be judged -- ts (moreutils) is not installed, so no run log carries the timestamps each binary is timed by: install moreutils (README.md, \"Run tests\")"
+    budget_rc=1
 elif (( unmeasured > 0 )); then
     echo "unit budget: not judged -- $unmeasured of $n binaries' guest time was not measured (a run log with no timestamps)"
 elif (( uncontended > 0 )); then

@@ -8,7 +8,9 @@
     holds element-only content (anywhere else the writer is told to add no
     layout, because layout would become part of a text value) -- and the
     one UTF-8 well-formedness classifier both the reader's
-    AXL_XML_UTF8_STRICT scan and reformat's Latin-1 view judge bytes by.
+    AXL_XML_UTF8_STRICT scan and reformat's Latin-1 view judge bytes by --
+    and the writer's pretty line break, which reformat's recovered layout
+    pass writes too.
     Kept internal until a consumer outside the module asks for them.
 **/
 
@@ -17,6 +19,8 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <axl/axl-string.h>
 #include <axl/axl-xml.h>
 
 /**
@@ -65,6 +69,43 @@ axl_xml_utf8_check(
     size_t        n,     ///< bytes available at @p s, >= 1
     bool         *open,  ///< [out] a valid prefix ran out of input
     const char  **why    ///< [out] the message, when 0 is returned
+);
+
+/** True when @p in starts with a UTF-8 byte order mark. */
+static inline bool
+axl_xml_utf8_bom(
+    const char  *in,   ///< input
+    size_t       len   ///< bytes at @p in
+)
+{
+    return len >= 3 && (unsigned char)in[0] == 0xEF &&
+           (unsigned char)in[1] == 0xBB && (unsigned char)in[2] == 0xBF;
+}
+
+/** True when @p in starts with a UTF-16 byte order mark, either order:
+ *  input the reader refuses by name. */
+static inline bool
+axl_xml_utf16_bom(
+    const char  *in,   ///< input
+    size_t       len   ///< bytes at @p in
+)
+{
+    const unsigned char *u = (const unsigned char *)in;
+    return len >= 2 && ((u[0] == 0xFF && u[1] == 0xFE) ||
+                        (u[0] == 0xFE && u[1] == 0xFF));
+}
+
+/**
+ * @brief Append a line break and @p levels x @p width spaces: the
+ *     writer's pretty layout, shared with reformat's recovered pass.
+ *
+ * @return false on allocation failure (what was appended stays).
+ */
+bool
+axl_xml_append_break(
+    AxlString  *out,     ///< destination
+    size_t      levels,  ///< indent levels
+    uint32_t    width    ///< spaces per level
 );
 
 #endif /* AXL_XML_INTERNAL_H */

@@ -488,7 +488,6 @@ test/integration/lib/pcap_tcp.py
 test/integration/lib/pe-sections.py
 test/integration/lib/pkg-outage.sh
 test/integration/lib/podman-run.sh
-test/integration/lib/pool-cases-lib.sh
 test/integration/lib/pool-census.py
 test/integration/lib/pool-check.sh
 test/integration/lib/pool-keys.sh
@@ -506,14 +505,11 @@ test/integration/lib/run-qemu-pooled-lib.sh
 test/integration/lib/runs-on-probe.py
 test/integration/lib/sdk-stage.sh
 test/integration/lib/shm-holders.sh
-test/integration/lib/ssh-channel-lib.sh
 test/integration/lib/ssh-guest-lib.sh
 test/integration/lib/ssh-hostile-cases.sh
 test/integration/lib/ssh-hostile-hooks-cases.sh
 test/integration/lib/ssh-hostile-lib.sh
 test/integration/lib/ssh-idle-cases.sh
-test/integration/lib/ssh-idle-hostile-cases.sh
-test/integration/lib/ssh-idle-lib.sh
 test/integration/lib/ssh-pcap-syns-cases.py
 test/integration/lib/ssh-pcap-syns.py
 test/integration/lib/sshd-console-lib.sh
@@ -975,9 +971,6 @@ test/integration/test-ssh-hostile-hooks-reenter-qemu.sh
 test/integration/test-ssh-hostile-qemu.sh
 test/integration/test-ssh-hostile-stall-qemu.sh
 test/integration/test-ssh-idle-alive-qemu.sh
-test/integration/test-ssh-idle-hostile-churn-qemu.sh
-test/integration/test-ssh-idle-hostile-control-qemu.sh
-test/integration/test-ssh-idle-hostile-pause-qemu.sh
 test/integration/test-ssh-idle-probe-qemu.sh
 test/integration/test-ssh-idle-unused-qemu.sh
 test/integration/test-ssh-live-flood-qemu.sh

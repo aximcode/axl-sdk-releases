@@ -151,7 +151,8 @@ template <class Node, bool Post>
 class subtree_iterator {
 public:
     using iterator_concept  = std::forward_iterator_tag;
-    /// @copydoc link_iterator::iterator_category
+    /* The same deliberately weaker C++17 tag as link_iterator's; its
+       comment says why. */
     using iterator_category = std::input_iterator_tag;
     using value_type        = Node *;
     using difference_type   = std::ptrdiff_t;
